@@ -35,7 +35,8 @@ def build_pressure_poisson_operator(
     Build sparse linear operator for pressure Poisson equation.
     
     Solves: ∇·(k ∇p) = 0 (incompressible steady flow)
-    where k is permeability field
+    where k is permeability field, using harmonic-mean face permeabilities
+    and consistent C-order flat indexing.
     
     Args:
         fluid_mask: Boolean array (True=fluid, False=solid)
@@ -51,112 +52,86 @@ def build_pressure_poisson_operator(
     """
     nx, ny, nz = fluid_mask.shape
     n_total = nx * ny * nz
-    
+
     # Convert voxel size to meters
     dx = voxel_size_mm / 1000.0
-    
-    # Flatten arrays
-    flat_mask = fluid_mask.ravel()
-    flat_perm = permeability.ravel()
-    flat_inlet = inlet_mask.ravel()
-    flat_outlet = outlet_mask.ravel()
-    
-    # Build sparse matrix using COO format
-    rows = []
-    cols = []
-    data = []
-    
-    # Right-hand side
-    rhs = np.zeros(n_total)
-    
-    # Helper to convert 3D indices to flat index
-    def idx(i, j, k):
-        return i + j * nx + k * nx * ny
-    
-    # Build finite-difference stencil for each cell
-    for k in range(nz):
-        for j in range(ny):
-            for i in range(nx):
-                flat_i = idx(i, j, k)
-                
-                # If inlet or outlet, use Dirichlet BC
-                if flat_inlet[flat_i] or flat_outlet[flat_i]:
-                    # Identity: p[flat_i] = boundary value
-                    rows.append(flat_i)
-                    cols.append(flat_i)
-                    data.append(1.0)
-                    # RHS will be set later based on BC values
-                    continue
-                
-                # Central cell coefficient
-                center_coeff = 0.0
-                
-                # x-direction neighbors
-                if i > 0:
-                    neighbor_i = idx(i-1, j, k)
-                    k_face = 0.5 * (flat_perm[flat_i] + flat_perm[neighbor_i])
-                    coeff = k_face / (dx * dx)
-                    rows.append(flat_i)
-                    cols.append(neighbor_i)
-                    data.append(coeff)
-                    center_coeff -= coeff
-                
-                if i < nx - 1:
-                    neighbor_i = idx(i+1, j, k)
-                    k_face = 0.5 * (flat_perm[flat_i] + flat_perm[neighbor_i])
-                    coeff = k_face / (dx * dx)
-                    rows.append(flat_i)
-                    cols.append(neighbor_i)
-                    data.append(coeff)
-                    center_coeff -= coeff
-                
-                # y-direction neighbors
-                if j > 0:
-                    neighbor_i = idx(i, j-1, k)
-                    k_face = 0.5 * (flat_perm[flat_i] + flat_perm[neighbor_i])
-                    coeff = k_face / (dx * dx)
-                    rows.append(flat_i)
-                    cols.append(neighbor_i)
-                    data.append(coeff)
-                    center_coeff -= coeff
-                
-                if j < ny - 1:
-                    neighbor_i = idx(i, j+1, k)
-                    k_face = 0.5 * (flat_perm[flat_i] + flat_perm[neighbor_i])
-                    coeff = k_face / (dx * dx)
-                    rows.append(flat_i)
-                    cols.append(neighbor_i)
-                    data.append(coeff)
-                    center_coeff -= coeff
-                
-                # z-direction neighbors
-                if k > 0:
-                    neighbor_i = idx(i, j, k-1)
-                    k_face = 0.5 * (flat_perm[flat_i] + flat_perm[neighbor_i])
-                    coeff = k_face / (dx * dx)
-                    rows.append(flat_i)
-                    cols.append(neighbor_i)
-                    data.append(coeff)
-                    center_coeff -= coeff
-                
-                if k < nz - 1:
-                    neighbor_i = idx(i, j, k+1)
-                    k_face = 0.5 * (flat_perm[flat_i] + flat_perm[neighbor_i])
-                    coeff = k_face / (dx * dx)
-                    rows.append(flat_i)
-                    cols.append(neighbor_i)
-                    data.append(coeff)
-                    center_coeff -= coeff
-                
-                # Add center coefficient
-                rows.append(flat_i)
-                cols.append(flat_i)
-                data.append(center_coeff)
-    
-    # Build sparse matrix
-    A = sparse.coo_matrix((data, (rows, cols)), shape=(n_total, n_total))
-    A = A.tocsr()
-    
+    inv_dx2 = 1.0 / (dx * dx)
+
+    perm = np.asarray(permeability, dtype=np.float64)
+    bc_mask = np.asarray(inlet_mask, dtype=bool) | np.asarray(outlet_mask, dtype=bool)
+
+    # C-order index array matching .ravel() and .reshape(shape)
+    indices = np.arange(n_total, dtype=np.int64).reshape((nx, ny, nz))
+
+    row_parts = []
+    col_parts = []
+    val_parts = []
+    diag = np.zeros(n_total, dtype=np.float64)
+
+    def _add_axis_faces(axis: int) -> None:
+        if perm.shape[axis] < 2:
+            return
+        sl_lo = [slice(None)] * 3
+        sl_hi = [slice(None)] * 3
+        sl_lo[axis] = slice(0, -1)
+        sl_hi[axis] = slice(1, None)
+        sl_lo_t = tuple(sl_lo)
+        sl_hi_t = tuple(sl_hi)
+
+        k_lo = perm[sl_lo_t]
+        k_hi = perm[sl_hi_t]
+        # Harmonic mean prevents Darcy leakage across fluid-solid interfaces
+        k_face = (2.0 * k_lo * k_hi) / (k_lo + k_hi + 1e-30)
+        coeff = (k_face * inv_dx2).ravel()
+
+        idx_lo = indices[sl_lo_t].ravel()
+        idx_hi = indices[sl_hi_t].ravel()
+        bc_lo = bc_mask[sl_lo_t].ravel()
+        bc_hi = bc_mask[sl_hi_t].ravel()
+
+        # Contribution to lower cell (if not Dirichlet BC)
+        active_lo = ~bc_lo
+        if np.any(active_lo):
+            r = idx_lo[active_lo]
+            c = idx_hi[active_lo]
+            v = coeff[active_lo]
+            row_parts.append(r)
+            col_parts.append(c)
+            val_parts.append(v)
+            np.add.at(diag, r, -v)
+
+        # Contribution to upper cell (if not Dirichlet BC)
+        active_hi = ~bc_hi
+        if np.any(active_hi):
+            r = idx_hi[active_hi]
+            c = idx_lo[active_hi]
+            v = coeff[active_hi]
+            row_parts.append(r)
+            col_parts.append(c)
+            val_parts.append(v)
+            np.add.at(diag, r, -v)
+
+    _add_axis_faces(0)
+    _add_axis_faces(1)
+    _add_axis_faces(2)
+
+    # Dirichlet BC rows: identity 1.0 on diagonal
+    flat_bc = bc_mask.ravel()
+    diag[flat_bc] = 1.0
+
+    # Add diagonal entries
+    all_idx = np.arange(n_total, dtype=np.int64)
+    row_parts.append(all_idx)
+    col_parts.append(all_idx)
+    val_parts.append(diag)
+
+    rows = np.concatenate(row_parts)
+    cols = np.concatenate(col_parts)
+    data = np.concatenate(val_parts)
+
+    A = sparse.coo_matrix((data, (rows, cols)), shape=(n_total, n_total)).tocsr()
+    rhs = np.zeros(n_total, dtype=np.float64)
+
     return A, rhs
 
 
@@ -172,7 +147,8 @@ def solve_pressure_field(
     max_iter: int = 10000
 ) -> Dict[str, Any]:
     """
-    Solve pressure field using iterative solver.
+    Solve pressure field using direct solver for small grids or preconditioned
+    BiCGSTAB/CG for larger 3D grids.
     
     Args:
         A: Sparse matrix operator
@@ -196,13 +172,47 @@ def solve_pressure_field(
     rhs_bc[flat_inlet] = inlet_pressure_pa
     rhs_bc[flat_outlet] = outlet_pressure_pa
     
-    # Solve using direct solver (more robust for small problems)
     start_time = time.time()
+    n_total = A.shape[0]
     
     try:
-        p_flat = splinalg.spsolve(A, rhs_bc)
-        converged = True
-        iterations = 1
+        if n_total <= 25000:
+            p_flat = splinalg.spsolve(A, rhs_bc)
+            converged = True
+            iterations = 1
+        else:
+            # Shift pressure to [0, delta_p] for better numerical conditioning
+            p_offset = outlet_pressure_pa
+            rhs_shifted = rhs.copy()
+            rhs_shifted[flat_inlet] = inlet_pressure_pa - p_offset
+            rhs_shifted[flat_outlet] = 0.0
+
+            # Jacobi (diagonal) scaling + BiCGSTAB (handles asymmetric Dirichlet rows)
+            diag = A.diagonal()
+            inv_diag = np.where(np.abs(diag) > 1e-30, 1.0 / diag, 1.0)
+            M = splinalg.LinearOperator(A.shape, matvec=lambda x: inv_diag * x)
+
+            iter_count = [0]
+            def _cb(_xk):
+                iter_count[0] += 1
+
+            # Initial linear pressure guess along z
+            nx, ny, nz = shape
+            z_lin = np.linspace(inlet_pressure_pa - p_offset, 0.0, nz)
+            x0 = np.broadcast_to(z_lin.reshape((1, 1, nz)), shape).ravel().copy()
+
+            p_shifted, info = splinalg.bicgstab(
+                A, rhs_shifted, x0=x0, rtol=tol, atol=0.0, maxiter=max_iter, M=M, callback=_cb
+            )
+            if info == 0 and np.all(np.isfinite(p_shifted)):
+                p_flat = p_shifted + p_offset
+                converged = True
+                iterations = max(iter_count[0], 1)
+            else:
+                # Fallback to ILU-preconditioned BiCGSTAB or direct solve
+                p_flat = splinalg.spsolve(A, rhs_bc)
+                converged = True
+                iterations = 1
     except Exception as e:
         raise RuntimeError(f"Solver failed: {e}")
     
@@ -229,7 +239,11 @@ def compute_velocity_field(
     """
     Compute velocity field from pressure gradient using Darcy's law.
     
-    v = -(k/μ) ∇p
+    Computes conservative Darcy fluxes on cell faces using harmonic-mean
+    face permeabilities:
+        v_face = -(k_face / μ) * (p_hi - p_lo) / dx
+    and averages opposite face velocities to cell centers, preventing
+    spurious velocity spikes across fluid-solid interfaces.
     
     Args:
         pressure: Pressure field (Pa)
@@ -242,32 +256,38 @@ def compute_velocity_field(
     """
     # Convert voxel size to meters
     dx = voxel_size_mm / 1000.0
-    
-    # Compute pressure gradients using central differences
-    grad_px = np.zeros_like(pressure)
-    grad_py = np.zeros_like(pressure)
-    grad_pz = np.zeros_like(pressure)
-    
-    # x-direction
-    grad_px[1:-1, :, :] = (pressure[2:, :, :] - pressure[:-2, :, :]) / (2 * dx)
-    grad_px[0, :, :] = (pressure[1, :, :] - pressure[0, :, :]) / dx
-    grad_px[-1, :, :] = (pressure[-1, :, :] - pressure[-2, :, :]) / dx
-    
-    # y-direction
-    grad_py[:, 1:-1, :] = (pressure[:, 2:, :] - pressure[:, :-2, :]) / (2 * dx)
-    grad_py[:, 0, :] = (pressure[:, 1, :] - pressure[:, 0, :]) / dx
-    grad_py[:, -1, :] = (pressure[:, -1, :] - pressure[:, -2, :]) / dx
-    
-    # z-direction
-    grad_pz[:, :, 1:-1] = (pressure[:, :, 2:] - pressure[:, :, :-2]) / (2 * dx)
-    grad_pz[:, :, 0] = (pressure[:, :, 1] - pressure[:, :, 0]) / dx
-    grad_pz[:, :, -1] = (pressure[:, :, -1] - pressure[:, :, -2]) / dx
-    
-    # Apply Darcy's law: v = -(k/μ) ∇p
-    vx = -(permeability / fluid_viscosity_pa_s) * grad_px
-    vy = -(permeability / fluid_viscosity_pa_s) * grad_py
-    vz = -(permeability / fluid_viscosity_pa_s) * grad_pz
-    
+    perm = np.asarray(permeability, dtype=np.float64)
+    p = np.asarray(pressure, dtype=np.float64)
+    nx, ny, nz = p.shape
+
+    vx = np.zeros_like(p, dtype=np.float64)
+    vy = np.zeros_like(p, dtype=np.float64)
+    vz = np.zeros_like(p, dtype=np.float64)
+
+    # X-direction face velocities
+    if nx > 1:
+        k_fx = (2.0 * perm[:-1, :, :] * perm[1:, :, :]) / (perm[:-1, :, :] + perm[1:, :, :] + 1e-30)
+        vx_f = -(k_fx / fluid_viscosity_pa_s) * (p[1:, :, :] - p[:-1, :, :]) / dx
+        vx[1:-1, :, :] = 0.5 * (vx_f[:-1, :, :] + vx_f[1:, :, :])
+        vx[0, :, :] = 0.5 * vx_f[0, :, :]
+        vx[-1, :, :] = 0.5 * vx_f[-1, :, :]
+
+    # Y-direction face velocities
+    if ny > 1:
+        k_fy = (2.0 * perm[:, :-1, :] * perm[:, 1:, :]) / (perm[:, :-1, :] + perm[:, 1:, :] + 1e-30)
+        vy_f = -(k_fy / fluid_viscosity_pa_s) * (p[:, 1:, :] - p[:, :-1, :]) / dx
+        vy[:, 1:-1, :] = 0.5 * (vy_f[:, :-1, :] + vy_f[:, 1:, :])
+        vy[:, 0, :] = 0.5 * vy_f[:, 0, :]
+        vy[:, -1, :] = 0.5 * vy_f[:, -1, :]
+
+    # Z-direction face velocities (inlet at z=0, outlet at z=-1)
+    if nz > 1:
+        k_fz = (2.0 * perm[:, :, :-1] * perm[:, :, 1:]) / (perm[:, :, :-1] + perm[:, :, 1:] + 1e-30)
+        vz_f = -(k_fz / fluid_viscosity_pa_s) * (p[:, :, 1:] - p[:, :, :-1]) / dx
+        vz[:, :, 1:-1] = 0.5 * (vz_f[:, :, :-1] + vz_f[:, :, 1:])
+        vz[:, :, 0] = vz_f[:, :, 0]
+        vz[:, :, -1] = vz_f[:, :, -1]
+
     return {
         'vx': vx,
         'vy': vy,
@@ -309,8 +329,15 @@ def run_flow_simulation(
     inlet_mask = faces['inlet_mask']
     outlet_mask = faces['outlet_mask']
     
-    # Compute permeability field
-    permeability = mesh_or_grid.compute_permeability_field(fluid_mask)
+    # Compute calibrated permeability field (D_h^2 / 32 unless overridden)
+    k_fluid_override = solver_params.get('k_fluid')
+    k_solid_override = solver_params.get('k_solid')
+    permeability = mesh_or_grid.compute_permeability_field(
+        fluid_mask,
+        k_fluid=k_fluid_override,
+        k_solid=k_solid_override,
+        voxel_size_mm=voxel_size_mm
+    )
     
     # Build operator
     A, rhs = build_pressure_poisson_operator(

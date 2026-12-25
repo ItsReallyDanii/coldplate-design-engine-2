@@ -310,17 +310,19 @@ class TestHotspotSuiteAndStage5FourFamilies:
         res_2d = s5_solver.solve_thermal_field(vol, k_field, 0.1, bc_2d_uniform, h_field)
         np.testing.assert_allclose(res_scalar["temperature"], res_2d["temperature"], rtol=1e-10)
 
-        # Localized hotspot near (i=8, j=8) produces higher peak T than uniform
+        # Localized hotspot near (y=8, z=8) on heated x_min face (normalized to matched total heat)
+        # produces higher peak T than uniform heating
         hotspot_map = np.full((10, 10), 0.2e6)
         hotspot_map[7:10, 7:10] = 8.0e6
+        hotspot_map *= 1e6 / float(np.mean(hotspot_map))
         bc_hot = s5_bc.get_matched_thermal_boundary_conditions(heat_flux_map_w_m2=hotspot_map)
         res_hot = s5_solver.solve_thermal_field(vol, k_field, 0.1, bc_hot, h_field)
         assert np.max(res_hot["temperature"]) > np.max(res_scalar["temperature"])
 
-        # Peak temperature on bottom face should be near the hotspot region
-        bottom_T = res_hot["temperature"][:, :, 0]
-        peak_i, peak_j = np.unravel_index(np.argmax(bottom_T), bottom_T.shape)
-        assert peak_i >= 6 and peak_j >= 6
+        # Peak temperature on heated x_min face should be near the hotspot region
+        heated_T = res_hot["temperature"][0, :, :]
+        peak_y, peak_z = np.unravel_index(np.argmax(heated_T), heated_T.shape)
+        assert peak_y >= 6 and peak_z >= 6
 
     def test_locked_hotspot_suite_read_only_and_split_isolation(self):
         # Default call hides held_out split during candidate selection

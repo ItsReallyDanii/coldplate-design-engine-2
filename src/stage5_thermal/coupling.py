@@ -40,7 +40,9 @@ def compute_convective_field(
     """
     Compute convective heat transfer coefficient field from velocity.
     
-    Uses Stage 4 velocity field to estimate local convective coefficients.
+    Uses Stage 4 velocity field and candidate hydraulic diameter D_h to
+    estimate local convective coefficients with a laminar-to-turbulent
+    Nusselt correlation.
     
     Args:
         velocity: Velocity field dict (vx, vy, vz)
@@ -51,8 +53,10 @@ def compute_convective_field(
     Returns:
         Convective coefficient field (W/m²·K)
     """
+    from stage4_sim import mesh_or_grid
+
     # Ensure volume is boolean
-    volume = volume.astype(bool)
+    volume = np.asarray(volume, dtype=bool)
     
     # Compute velocity magnitude
     vx = velocity['vx']
@@ -61,29 +65,32 @@ def compute_convective_field(
     
     v_mag = np.sqrt(vx**2 + vy**2 + vz**2)
     
-    # Length scale in meters
-    length_scale_m = voxel_size_mm / 1000.0
+    # Hydraulic diameter and flow length in meters
+    dx = voxel_size_mm / 1000.0
+    length_scale_m = mesh_or_grid.compute_hydraulic_diameter(
+        volume, voxel_size_mm=voxel_size_mm
+    )
+    channel_length_m = volume.shape[2] * dx
     
     # Get fluid properties
     fluid_props = {
         'rho_fluid_kg_m3': boundary_conditions.get('rho_fluid_kg_m3', 1000.0),
         'mu_fluid_pa_s': boundary_conditions.get('mu_fluid_pa_s', 0.001),
         'cp_fluid_j_kg_k': boundary_conditions.get('cp_fluid_j_kg_k', 4180.0),
-        'k_fluid_w_m_k': boundary_conditions.get('k_fluid_w_m_k', 0.6)
+        'k_fluid_w_m_k': boundary_conditions.get('k_fluid_w_m_k', 0.6),
+        'h_min_w_m2_k': boundary_conditions.get('h_min_w_m2_k', bc_module.H_MIN_W_M2_K),
+        'h_max_w_m2_k': boundary_conditions.get('h_max_w_m2_k', bc_module.H_MAX_W_M2_K),
     }
     
-    # Vectorized convective coefficient estimation
-    h_field = np.zeros_like(v_mag)
-    
-    for i in range(v_mag.shape[0]):
-        for j in range(v_mag.shape[1]):
-            for k in range(v_mag.shape[2]):
-                if volume[i, j, k]:  # Fluid region
-                    h_field[i, j, k] = bc_module.estimate_convective_coefficient(
-                        v_mag[i, j, k],
-                        fluid_props,
-                        length_scale_m
-                    )
+    # Vectorized convective coefficient estimation on fluid voxels
+    h_field = np.zeros_like(v_mag, dtype=np.float64)
+    if np.any(volume):
+        h_field[volume] = bc_module.estimate_convective_coefficient_array(
+            v_mag[volume],
+            fluid_props,
+            length_scale_m,
+            channel_length_m=channel_length_m
+        )
     
     return h_field
 
@@ -96,7 +103,8 @@ def run_coupled_thermal_simulation(
     """
     Run coupled flow-thermal simulation for a candidate.
     
-    Uses Stage 4 flow results to inform thermal simulation.
+    Passes the Stage 4 velocity vector field (vx, vy, vz) and convective
+    coefficient field h_field directly into the 3D advection-conduction solver.
     
     Args:
         candidate: Candidate dictionary from load_cases
@@ -129,15 +137,18 @@ def run_coupled_thermal_simulation(
             velocity, volume, voxel_size_mm, boundary_conditions
         )
     
-    # Solve thermal field
+    # Solve coupled 3D advection-conduction thermal field
     thermal_result = thermal_solver.solve_thermal_field(
         volume,
         k_field,
         voxel_size_mm,
         boundary_conditions,
         h_field,
-        solver_params
+        solver_params,
+        velocity=velocity
     )
+
+    thermal_result['h_field'] = h_field
     
     return thermal_result
 
@@ -175,7 +186,8 @@ def run_hotspot_suite_evaluation(
     volume = candidate['geometry']
     velocity = candidate['velocity']
     voxel_size_mm = candidate['grid_info']['voxel_size_mm']
-    nx, ny, _ = volume.shape
+    heated_face = (boundary_conditions or {}).get('heated_face', 'x_min')
+    _, face_shape = thermal_solver._get_heated_face_slice(volume.shape, heated_face)
 
     T_inlet = float(boundary_conditions.get('inlet_temperature_c', 25.0))
     if base_heat_flux_w_m2 is None:
@@ -184,7 +196,7 @@ def run_hotspot_suite_evaluation(
 
     include_held_out = 'held_out' in splits
     suite = hotspot_suite.get_locked_hotspot_suite(
-        shape_2d=(nx, ny),
+        shape_2d=face_shape,
         base_heat_flux_w_m2=base_heat_flux_w_m2,
         include_held_out=include_held_out,
     )
@@ -216,6 +228,7 @@ def run_hotspot_suite_evaluation(
         heat_flux_maps=all_maps,
         convective_coefficient=h_field,
         solver_params=solver_params,
+        velocity=velocity,
     )
 
     split_summaries: Dict[str, Any] = {}
