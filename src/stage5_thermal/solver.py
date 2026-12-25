@@ -74,9 +74,9 @@ def build_thermal_operator(
     # Build coefficient matrix using finite differences
     # Using 7-point stencil for 3D Laplacian
     
-    # Create index mapping
+    # Create index mapping (C-order)
     def idx(i, j, k):
-        return i + j * nx + k * nx * ny
+        return (i * ny + j) * nz + k
     
     # Lists for sparse matrix construction
     rows = []
@@ -98,12 +98,6 @@ def build_thermal_operator(
         for j in range(ny):
             for k in range(nz):
                 idx_c = idx(i, j, k)
-                
-                # Check if on boundary
-                on_bottom = (k == 0)
-                on_top = (k == nz - 1)
-                on_inlet = (k == 0)
-                on_outlet = (k == nz - 1)
                 
                 # Diagonal term (center)
                 diag = 0.0

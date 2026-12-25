@@ -24,6 +24,14 @@ from typing import Dict, Any, Tuple, Optional
 import time
 
 
+def _harmonic_mean(k_a: float, k_b: float) -> float:
+    """Compute harmonic mean of two permeability values, guarded against zero denominator."""
+    denom = k_a + k_b
+    if denom > 0.0:
+        return 2.0 * k_a * k_b / denom
+    return 0.0
+
+
 def build_pressure_poisson_operator(
     fluid_mask: np.ndarray,
     permeability: np.ndarray,
@@ -69,9 +77,9 @@ def build_pressure_poisson_operator(
     # Right-hand side
     rhs = np.zeros(n_total)
     
-    # Helper to convert 3D indices to flat index
+    # Helper to convert 3D indices to flat index (C-order)
     def idx(i, j, k):
-        return i + j * nx + k * nx * ny
+        return (i * ny + j) * nz + k
     
     # Build finite-difference stencil for each cell
     for k in range(nz):
@@ -94,7 +102,7 @@ def build_pressure_poisson_operator(
                 # x-direction neighbors
                 if i > 0:
                     neighbor_i = idx(i-1, j, k)
-                    k_face = 0.5 * (flat_perm[flat_i] + flat_perm[neighbor_i])
+                    k_face = _harmonic_mean(flat_perm[flat_i], flat_perm[neighbor_i])
                     coeff = k_face / (dx * dx)
                     rows.append(flat_i)
                     cols.append(neighbor_i)
@@ -103,7 +111,7 @@ def build_pressure_poisson_operator(
                 
                 if i < nx - 1:
                     neighbor_i = idx(i+1, j, k)
-                    k_face = 0.5 * (flat_perm[flat_i] + flat_perm[neighbor_i])
+                    k_face = _harmonic_mean(flat_perm[flat_i], flat_perm[neighbor_i])
                     coeff = k_face / (dx * dx)
                     rows.append(flat_i)
                     cols.append(neighbor_i)
@@ -113,7 +121,7 @@ def build_pressure_poisson_operator(
                 # y-direction neighbors
                 if j > 0:
                     neighbor_i = idx(i, j-1, k)
-                    k_face = 0.5 * (flat_perm[flat_i] + flat_perm[neighbor_i])
+                    k_face = _harmonic_mean(flat_perm[flat_i], flat_perm[neighbor_i])
                     coeff = k_face / (dx * dx)
                     rows.append(flat_i)
                     cols.append(neighbor_i)
@@ -122,7 +130,7 @@ def build_pressure_poisson_operator(
                 
                 if j < ny - 1:
                     neighbor_i = idx(i, j+1, k)
-                    k_face = 0.5 * (flat_perm[flat_i] + flat_perm[neighbor_i])
+                    k_face = _harmonic_mean(flat_perm[flat_i], flat_perm[neighbor_i])
                     coeff = k_face / (dx * dx)
                     rows.append(flat_i)
                     cols.append(neighbor_i)
@@ -132,7 +140,7 @@ def build_pressure_poisson_operator(
                 # z-direction neighbors
                 if k > 0:
                     neighbor_i = idx(i, j, k-1)
-                    k_face = 0.5 * (flat_perm[flat_i] + flat_perm[neighbor_i])
+                    k_face = _harmonic_mean(flat_perm[flat_i], flat_perm[neighbor_i])
                     coeff = k_face / (dx * dx)
                     rows.append(flat_i)
                     cols.append(neighbor_i)
@@ -141,7 +149,7 @@ def build_pressure_poisson_operator(
                 
                 if k < nz - 1:
                     neighbor_i = idx(i, j, k+1)
-                    k_face = 0.5 * (flat_perm[flat_i] + flat_perm[neighbor_i])
+                    k_face = _harmonic_mean(flat_perm[flat_i], flat_perm[neighbor_i])
                     coeff = k_face / (dx * dx)
                     rows.append(flat_i)
                     cols.append(neighbor_i)

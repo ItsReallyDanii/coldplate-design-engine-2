@@ -182,6 +182,39 @@ class TestThermalSolver:
             result1['temperature'], result2['temperature'], rtol=1e-6
         )
 
+    def test_bottom_heat_flux_applied_to_k0_face(self):
+        """Test maximum mean temperature occurs on heated k=0 face rather than i=0 on a uniform cube."""
+        n = 8
+        volume = np.ones((n, n, n), dtype=np.uint8)
+        k_field = np.full((n, n, n), 200.0, dtype=float)
+        h_field = np.full((n, n, n), 1000.0, dtype=float)
+        bc = bc_module.get_matched_thermal_boundary_conditions()
+
+        result = thermal_solver.solve_thermal_field(
+            volume, k_field, 0.1, bc, h_field
+        )
+        assert result['converged'] is True
+
+        temp = result['temperature']
+        mean_k0 = float(np.mean(temp[:, :, 0]))
+        mean_kn = float(np.mean(temp[:, :, -1]))
+        mean_i0 = float(np.mean(temp[0, :, :]))
+        mean_in = float(np.mean(temp[-1, :, :]))
+        mean_j0 = float(np.mean(temp[:, 0, :]))
+        mean_jn = float(np.mean(temp[:, -1, :]))
+
+        # Heated k=0 face must have strictly higher mean temperature than all other faces (including i=0)
+        assert mean_k0 > mean_i0
+        assert mean_k0 > mean_in
+        assert mean_k0 > mean_j0
+        assert mean_k0 > mean_jn
+        assert mean_k0 > mean_kn
+
+        # Temperature should be uniform across (i, j) on the heated k=0 face and decrease along +k
+        assert np.std(temp[:, :, 0]) < 1e-6
+        z_means = [float(np.mean(temp[:, :, k])) for k in range(n)]
+        assert all(z_means[k] > z_means[k + 1] for k in range(n - 1))
+
 
 class TestMetrics:
     """Test thermal metrics."""
