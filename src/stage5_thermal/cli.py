@@ -18,7 +18,8 @@ from stage5_thermal import (
     metrics as metrics_module,
     compare as compare_module,
     io as io_module,
-    provenance as prov_module
+    provenance as prov_module,
+    hotspot_suite as hotspot_suite_module
 )
 
 
@@ -27,7 +28,9 @@ def run_thermal_validation(
     output_dir: str,
     top_k: Optional[int] = None,
     family_filter: Optional[str] = None,
-    mode: str = 'full'
+    mode: str = 'full',
+    heat_flux_mode: str = 'uniform',
+    heat_flux_w_m2: float = 1e6
 ) -> Dict[str, Any]:
     """
     Run thermal validation on Stage 4 candidates.
@@ -38,6 +41,8 @@ def run_thermal_validation(
         top_k: Number of top candidates to evaluate
         family_filter: Filter by family name
         mode: Execution mode
+        heat_flux_mode: 'uniform' (legacy scalar flux) or 'hotspot_suite' (locked dev + held_out splits)
+        heat_flux_w_m2: Base heat flux in W/m^2
         
     Returns:
         Summary dictionary
@@ -46,6 +51,7 @@ def run_thermal_validation(
     print(f"Stage 4 directory: {stage4_dir}")
     print(f"Output directory: {output_dir}")
     print(f"Mode: {mode}")
+    print(f"Heat flux mode: {heat_flux_mode} (base={heat_flux_w_m2:.2e} W/m²)")
     print()
     
     # Create output directory
@@ -64,7 +70,16 @@ def run_thermal_validation(
         return {'status': 'failed', 'reason': 'no_candidates'}
     
     # Get matched boundary conditions
-    bc = bc_module.get_matched_thermal_boundary_conditions()
+    suite_meta = (
+        hotspot_suite_module.get_suite_metadata(base_heat_flux_w_m2=heat_flux_w_m2)
+        if heat_flux_mode == 'hotspot_suite'
+        else None
+    )
+    bc = bc_module.get_matched_thermal_boundary_conditions(
+        heat_flux_w_m2=heat_flux_w_m2,
+        heatmap_suite_id=suite_meta['suite_id'] if suite_meta else None,
+        heatmap_suite_hash=suite_meta['suite_hash'] if suite_meta else None,
+    )
     
     # Solver parameters
     solver_params = {'tol': 1e-6}
@@ -100,25 +115,42 @@ def run_thermal_validation(
             
             print(f"  Peak temperature: {T_max:.2f} °C")
             print(f"  Thermal resistance: {R_th:.6f} K/W")
+
+            hotspot_eval = None
+            if heat_flux_mode == 'hotspot_suite':
+                hotspot_eval = coupling.run_hotspot_suite_evaluation(
+                    candidate, bc, solver_params, splits=('dev', 'held_out'),
+                    base_heat_flux_w_m2=heat_flux_w_m2,
+                )
+                for split_name, split_data in hotspot_eval['splits'].items():
+                    print(
+                        f"  Hotspot split [{split_name}]: W = {split_data['W_c']:.2f} °C "
+                        f"(worst map: {split_data['worst_map_id']})"
+                    )
             
             # Create provenance
             prov = prov_module.create_stage5_provenance(
-                candidate, bc, solver_params, thermal_result
+                candidate, bc, solver_params, thermal_result,
+                hotspot_evaluation=hotspot_eval
             )
             
             # Save results
             io_module.save_candidate_results(
-                output_dir, cand_id, thermal_result, cand_metrics, prov, bc
+                output_dir, cand_id, thermal_result, cand_metrics, prov, bc,
+                hotspot_evaluation=hotspot_eval
             )
             
             # Store for comparison
-            results.append({
+            entry = {
                 'candidate_id': cand_id,
                 'thermal_result': thermal_result,
                 'metrics': cand_metrics,
                 'provenance': prov,
                 'boundary_conditions': bc
-            })
+            }
+            if hotspot_eval is not None:
+                entry['hotspot_evaluation'] = hotspot_eval
+            results.append(entry)
             
             print()
             
@@ -218,6 +250,18 @@ def main():
                           help='Number of top candidates to evaluate')
     run_parser.add_argument('--family', default=None,
                           help='Filter by family name')
+    run_parser.add_argument(
+        '--heat-flux-mode',
+        choices=['uniform', 'hotspot_suite'],
+        default='uniform',
+        help='Heat flux mode: uniform (legacy scalar) or hotspot_suite (locked dev + held_out splits)'
+    )
+    run_parser.add_argument(
+        '--heat-flux',
+        type=float,
+        default=1e6,
+        help='Base bottom heat flux in W/m^2 (default: 1e6)'
+    )
     
     args = parser.parse_args()
     
@@ -229,7 +273,9 @@ def main():
             args.output,
             args.top_k,
             args.family,
-            'full'
+            'full',
+            heat_flux_mode=args.heat_flux_mode,
+            heat_flux_w_m2=args.heat_flux,
         )
         sys.exit(0 if result['status'] == 'success' else 1)
     else:

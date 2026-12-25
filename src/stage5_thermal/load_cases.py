@@ -16,12 +16,15 @@ from typing import Dict, List, Any, Tuple, Optional
 
 # Import Stage 3 geometry generation for reconstruction
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from stage3_geometry import tpms3d
+from stage3_geometry import tpms3d, channels3d
 
 
 def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
     """
     Reconstruct 3D geometry from Stage 3 metadata.
+    
+    Supports TPMS families (diamond, gyroid, primitive) and non-TPMS channel
+    baselines (3d_straight_channel, 3d_serpentine_channel, 3d_pin_fin).
     
     Args:
         metadata: Volume metadata from Stage 3 provenance
@@ -29,30 +32,48 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
     Returns:
         Reconstructed volume array (uint8, 1=fluid, 0=solid)
     """
-    geom_type = metadata.get('type', '')
-    params = metadata.get('stage2_params', {})
+    geom_type = str(metadata.get('type', '')).lower()
+    # Merge top-level metadata with stage2_params so both raw channels3d/tpms3d
+    # metadata and promoted metadata work seamlessly.
+    stage2_params = metadata.get('stage2_params', {})
+    params = {**metadata, **(stage2_params if isinstance(stage2_params, dict) else {})}
     height_mm = metadata.get('height_mm', 2.0)
-    resolution = metadata.get('resolution', 50)
+    resolution = int(metadata.get('resolution', 50))
     
-    grid_config = {}  # Not used by tpms3d functions
+    grid_config = {}  # Not used by stage3_geometry generators
     
-    if 'diamond' in geom_type.lower():
+    if 'diamond' in geom_type:
         # Diamond TPMS
         volume, _ = tpms3d.generate_diamond_3d(
             params, grid_config, height_mm, resolution
         )
-    elif 'gyroid' in geom_type.lower():
+    elif 'gyroid' in geom_type:
         # Gyroid TPMS
         volume, _ = tpms3d.generate_gyroid_3d(
             params, grid_config, height_mm, resolution
         )
-    elif 'primitive' in geom_type.lower():
+    elif 'primitive' in geom_type:
         # Primitive TPMS
         volume, _ = tpms3d.generate_primitive_3d(
             params, grid_config, height_mm, resolution
         )
+    elif 'straight' in geom_type:
+        # 3D straight channel baseline
+        volume, _ = channels3d.generate_straight_channel_3d(
+            params, grid_config, height_mm, resolution
+        )
+    elif 'serpentine' in geom_type:
+        # 3D serpentine channel baseline
+        volume, _ = channels3d.generate_serpentine_channel_3d(
+            params, grid_config, height_mm, resolution
+        )
+    elif 'pin_fin' in geom_type or 'pinfin' in geom_type:
+        # 3D pin-fin baseline
+        volume, _ = channels3d.generate_pin_fin_3d(
+            params, grid_config, height_mm, resolution
+        )
     else:
-        raise ValueError(f"Unsupported geometry type: {geom_type}")
+        raise ValueError(f"Unsupported geometry type: {metadata.get('type', '')}")
     
     return volume
 
@@ -135,7 +156,10 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
         'solver_info': solver_info,
         'grid_info': {
             'shape': volume.shape,
-            'voxel_size_mm': provenance.get('stage3_source', {}).get('voxel_size_mm', 0.1),
+            'voxel_size_mm': provenance.get('simulation', {}).get('grid', {}).get(
+                'voxel_size_mm',
+                provenance.get('stage3_source', {}).get('voxel_size_mm', 0.1)
+            ),
             'porosity': metrics['geometric_quantities']['porosity']
         }
     }

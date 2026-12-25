@@ -74,9 +74,9 @@ def build_thermal_operator(
     # Build coefficient matrix using finite differences
     # Using 7-point stencil for 3D Laplacian
     
-    # Create index mapping
+    # Create index mapping (C-order, matching .flatten() and .reshape(volume.shape))
     def idx(i, j, k):
-        return i + j * nx + k * nx * ny
+        return (i * ny + j) * nz + k
     
     # Lists for sparse matrix construction
     rows = []
@@ -89,9 +89,11 @@ def build_thermal_operator(
     # Get BC parameters
     if boundary_conditions is None:
         boundary_conditions = {}
-    
+
+    from .boundary_conditions import resolve_bottom_heat_flux
+
     T_ref = boundary_conditions.get('inlet_temperature_c', 25.0)
-    heat_flux = boundary_conditions.get('heat_flux_w_m2', 1e6)
+    heat_flux_2d = resolve_bottom_heat_flux(boundary_conditions, (nx, ny))
     
     # Build operator
     for i in range(nx):
@@ -159,10 +161,10 @@ def build_thermal_operator(
                     vals.append(coeff)
                     diag -= coeff
                 else:
-                    # Bottom boundary - heat flux BC
+                    # Bottom boundary - heat flux BC (scalar or 2D spatially varying map)
                     # Heat flux: q = -k dT/dz => dT/dz = -q/k
                     # Modify RHS
-                    rhs[idx_c] -= heat_flux / dx
+                    rhs[idx_c] -= heat_flux_2d[i, j] / dx
                 
                 if k < nz - 1:
                     idx_u = idx(i, j, k+1)
@@ -261,3 +263,77 @@ def solve_thermal_field(
         'matrix_shape': A.shape,
         'matrix_nnz': A.nnz
     }
+
+
+def solve_thermal_fields_batch(
+    volume: np.ndarray,
+    thermal_conductivity: np.ndarray,
+    voxel_size_mm: float,
+    boundary_conditions: Dict[str, Any],
+    heat_flux_maps: Dict[str, np.ndarray],
+    convective_coefficient: Optional[np.ndarray] = None,
+    solver_params: Optional[Dict[str, Any]] = None
+) -> Dict[str, Dict[str, Any]]:
+    """Solve steady-state thermal fields for multiple 2D bottom heat flux maps.
+
+    Builds and factorizes the linear conduction/convection operator ``A`` once
+    (since ``A`` is independent of the bottom heat flux) and solves for each
+    map's RHS, yielding results mathematically identical to calling
+    ``solve_thermal_field`` per map.
+    """
+    from .boundary_conditions import resolve_bottom_heat_flux
+
+    nx, ny, nz = volume.shape
+    dx = voxel_size_mm / 1000.0
+
+    # Build base operator and convective-only RHS (zero heat flux)
+    base_bc = dict(boundary_conditions or {})
+    base_bc.pop('heat_flux_map_w_m2', None)
+    base_bc['heat_flux_w_m2'] = 0.0
+
+    A, rhs_base = build_thermal_operator(
+        volume, voxel_size_mm, thermal_conductivity,
+        convective_coefficient, base_bc
+    )
+
+    try:
+        lu = splinalg.splu(A.tocsc())
+    except Exception:
+        lu = None
+
+    # Precompute flat indices for k == 0 bottom face (C-order: (i * ny + j) * nz)
+    ii, jj = np.meshgrid(np.arange(nx), np.arange(ny), indexing='ij')
+    bottom_indices = ((ii * ny + jj) * nz).ravel()
+
+    results: Dict[str, Dict[str, Any]] = {}
+    for map_id, flux_map in heat_flux_maps.items():
+        start_time = time.time()
+        q_2d = resolve_bottom_heat_flux({'heat_flux_map_w_m2': flux_map}, (nx, ny))
+        rhs_map = rhs_base.copy()
+        rhs_map[bottom_indices] -= q_2d.ravel() / dx
+
+        try:
+            if lu is not None:
+                T_flat = lu.solve(rhs_map)
+            else:
+                T_flat = splinalg.spsolve(A, rhs_map)
+            converged = True
+            residual = float(np.linalg.norm(A @ T_flat - rhs_map))
+        except Exception as e:
+            print(f"Warning: Thermal solver failed for map {map_id}: {e}")
+            T_flat = np.zeros(volume.size)
+            converged = False
+            residual = float('inf')
+
+        solve_time = time.time() - start_time
+        results[map_id] = {
+            'temperature': T_flat.reshape(volume.shape),
+            'converged': converged,
+            'solve_time_s': solve_time,
+            'residual': residual,
+            'solver': 'direct_sparse_lu' if lu is not None else 'direct_sparse',
+            'matrix_shape': A.shape,
+            'matrix_nnz': A.nnz,
+        }
+
+    return results

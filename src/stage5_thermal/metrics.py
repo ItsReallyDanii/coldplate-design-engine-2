@@ -92,8 +92,9 @@ def compute_thermal_resistance(
     Returns:
         Dictionary with thermal resistance metrics
     """
+    from .boundary_conditions import resolve_bottom_heat_flux
+
     T_inlet = boundary_conditions.get('inlet_temperature_c', 25.0)
-    heat_flux = boundary_conditions.get('heat_flux_w_m2', 1e6)
     
     # Maximum temperature (typically in solid, near heat source)
     T_max = np.max(temperature)
@@ -101,13 +102,11 @@ def compute_thermal_resistance(
     # Temperature rise
     delta_T = T_max - T_inlet
     
-    # Total heat input (assuming heat flux applied to bottom surface)
-    # Get surface area from volume shape
-    nz, ny, nx = volume.shape  # Note: volume is (nz, ny, nx)
-    area_mm2 = nx * ny * (voxel_size_mm ** 2)
-    area_m2 = area_mm2 / 1e6
-    
-    Q_total_w = heat_flux * area_m2
+    # Total heat input integrated over bottom surface (i, j) at k == 0
+    nx_s, ny_s, _ = volume.shape
+    heat_flux_2d = resolve_bottom_heat_flux(boundary_conditions, (nx_s, ny_s))
+    dA_m2 = (voxel_size_mm / 1000.0) ** 2
+    Q_total_w = float(np.sum(heat_flux_2d) * dA_m2)
     
     # Thermal resistance (K/W)
     if Q_total_w > 0:

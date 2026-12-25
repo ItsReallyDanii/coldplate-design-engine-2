@@ -140,3 +140,131 @@ def run_coupled_thermal_simulation(
     )
     
     return thermal_result
+
+
+def run_hotspot_suite_evaluation(
+    candidate: Dict[str, Any],
+    boundary_conditions: Dict[str, Any],
+    solver_params: Optional[Dict[str, Any]] = None,
+    splits: tuple = ('dev', 'held_out'),
+    base_heat_flux_w_m2: Optional[float] = None
+) -> Dict[str, Any]:
+    """
+    Evaluate a candidate across the locked shifting-hotspot benchmark suite.
+
+    Computes ``T_peak(m) - T_inlet`` for every map ``m`` in each requested split
+    and summarizes each split by the worst-case peak temperature rise:
+    ``W = max_m (T_peak(m) - T_inlet)``.
+
+    Args:
+        candidate: Candidate dictionary from load_cases
+        boundary_conditions: Thermal BC dictionary
+        solver_params: Optional solver parameters
+        splits: Tuple of splits to evaluate (e.g., ('dev',) or ('dev', 'held_out'))
+        base_heat_flux_w_m2: Optional base mean heat flux (defaults to BC heat_flux_w_m2)
+
+    Returns:
+        Dictionary with locked suite metadata and per-split W metrics
+    """
+    from . import solver as thermal_solver
+    from . import hotspot_suite
+
+    if solver_params is None:
+        solver_params = {}
+
+    volume = candidate['geometry']
+    velocity = candidate['velocity']
+    voxel_size_mm = candidate['grid_info']['voxel_size_mm']
+    nx, ny, _ = volume.shape
+
+    T_inlet = float(boundary_conditions.get('inlet_temperature_c', 25.0))
+    if base_heat_flux_w_m2 is None:
+        q_bc = boundary_conditions.get('heat_flux_w_m2', hotspot_suite.DEFAULT_BASE_HEAT_FLUX_W_M2)
+        base_heat_flux_w_m2 = float(np.mean(q_bc))
+
+    include_held_out = 'held_out' in splits
+    suite = hotspot_suite.get_locked_hotspot_suite(
+        shape_2d=(nx, ny),
+        base_heat_flux_w_m2=base_heat_flux_w_m2,
+        include_held_out=include_held_out,
+    )
+
+    # Prepare k and h fields once for all maps
+    k_solid = boundary_conditions.get('k_solid_w_m_k', 200.0)
+    k_fluid = boundary_conditions.get('k_fluid_w_m_k', 0.6)
+    k_field = prepare_thermal_conductivity_field(volume, k_solid, k_fluid)
+
+    h_field = None
+    if boundary_conditions.get('use_flow_informed_h', True):
+        h_field = compute_convective_field(
+            velocity, volume, voxel_size_mm, boundary_conditions
+        )
+
+    # Collect all requested maps to solve in a single factorized batch
+    all_maps: Dict[str, np.ndarray] = {}
+    for split_name in splits:
+        if split_name not in suite['splits']:
+            raise ValueError(f"Requested split {split_name!r} not available in suite")
+        for map_id, flux_map in suite['splits'][split_name].items():
+            all_maps[map_id] = flux_map
+
+    batch_results = thermal_solver.solve_thermal_fields_batch(
+        volume=volume,
+        thermal_conductivity=k_field,
+        voxel_size_mm=voxel_size_mm,
+        boundary_conditions=boundary_conditions,
+        heat_flux_maps=all_maps,
+        convective_coefficient=h_field,
+        solver_params=solver_params,
+    )
+
+    split_summaries: Dict[str, Any] = {}
+    for split_name in splits:
+        per_map = {}
+        worst_W = float('-inf')
+        worst_map_id = None
+        worst_T_peak = float('-inf')
+        all_converged = True
+
+        for map_id in suite['splits'][split_name].keys():
+            res = batch_results[map_id]
+            T_field = res['temperature']
+            T_peak = float(np.max(T_field))
+            T_mean = float(np.mean(T_field))
+            delta_T_peak = T_peak - T_inlet
+            converged = bool(res['converged'])
+            all_converged = all_converged and converged
+
+            per_map[map_id] = {
+                'T_peak_c': T_peak,
+                'delta_T_peak_c': delta_T_peak,
+                'T_mean_c': T_mean,
+                'converged': converged,
+                'residual': float(res['residual']),
+                'solve_time_s': float(res['solve_time_s']),
+            }
+
+            if delta_T_peak > worst_W:
+                worst_W = delta_T_peak
+                worst_map_id = map_id
+                worst_T_peak = T_peak
+
+        split_summaries[split_name] = {
+            'W_c': float(worst_W),
+            'worst_case_peak_temp_rise_c': float(worst_W),
+            'worst_map_id': worst_map_id,
+            'T_peak_worst_c': float(worst_T_peak),
+            'n_maps': len(per_map),
+            'all_converged': all_converged,
+            'per_map': per_map,
+            'label': 'SIMULATED',
+        }
+
+    return {
+        'suite_id': suite['suite_id'],
+        'suite_hash': suite['suite_hash'],
+        'locked': True,
+        'base_heat_flux_w_m2': float(base_heat_flux_w_m2),
+        'inlet_temperature_c': T_inlet,
+        'splits': split_summaries,
+    }

@@ -8,42 +8,110 @@ import numpy as np
 from typing import List, Dict, Any
 
 
+def _extract_pumping_power_w(result: Dict[str, Any]) -> float:
+    """Extract hydraulic pumping power (W) from a Stage 4 result dictionary."""
+    sim_q = result.get('metrics', {}).get('simulated_quantities', {})
+    pp_dict = sim_q.get('pumping_power')
+    if isinstance(pp_dict, dict) and 'pumping_power_w' in pp_dict:
+        return float(pp_dict['pumping_power_w'])
+    dp = sim_q.get('pressure_drop', {}).get('pressure_drop_pa')
+    q = sim_q.get('flow_rate', {}).get('flow_rate_m3_s')
+    if dp is not None and q is not None:
+        return float(dp) * float(q)
+    return float('nan')
+
+
 def verify_matched_conditions(
-    results: List[Dict[str, Any]]
+    results: List[Dict[str, Any]],
+    pumping_power_rel_tol: float = 0.005
 ) -> Dict[str, Any]:
     """
     Verify that all candidates were simulated under matched conditions.
-    
+
+    In ``equal_pumping_power`` mode, verifies that all candidates share the
+    same target pumping power and that their simulated ``pumping_power_w``
+    values match the target and each other within ``pumping_power_rel_tol``.
+    In legacy ``fixed_pressure_drop`` mode, verifies identical inlet/outlet
+    pressures, fluid viscosity, and voxel size.
+
     Args:
         results: List of simulation result dictionaries
-        
+        pumping_power_rel_tol: Relative tolerance for pumping power matching
+            (default: 0.005 = 0.5%)
+
     Returns:
         Dictionary with verification status and any mismatches
     """
     if len(results) < 2:
         return {
             'matched': True,
+            'mismatches': [],
+            'verification': 'PASS',
+            'pumping_power_rel_tol': float(pumping_power_rel_tol),
             'note': 'Less than 2 candidates, no comparison needed'
         }
-    
-    # Check boundary conditions
-    bc_keys = ['inlet_pressure_pa', 'outlet_pressure_pa', 'fluid_viscosity_pa_s']
+
     mismatches = []
-    
-    for key in bc_keys:
-        values = [r['boundary_conditions'].get(key) for r in results]
-        if not all(v == values[0] for v in values):
-            mismatches.append(key)
-    
-    # Check grid resolution matching
+
+    # Check boundary condition mode consistency
+    modes = [
+        r['boundary_conditions'].get('bc_mode', 'fixed_pressure_drop')
+        for r in results
+    ]
+    if not all(m == modes[0] for m in modes):
+        mismatches.append('bc_mode')
+
+    # Always check fluid viscosity and voxel size
+    viscosities = [r['boundary_conditions'].get('fluid_viscosity_pa_s') for r in results]
+    if not all(v == viscosities[0] for v in viscosities):
+        mismatches.append('fluid_viscosity_pa_s')
+
     voxel_sizes = [r['grid']['voxel_size_mm'] for r in results]
     if not all(v == voxel_sizes[0] for v in voxel_sizes):
         mismatches.append('voxel_size_mm')
-    
+
+    # Extract pumping powers if available
+    pumping_powers = [_extract_pumping_power_w(r) for r in results]
+    has_valid_powers = all(np.isfinite(p) and p > 0 for p in pumping_powers)
+    max_rel_diff = None
+    if has_valid_powers:
+        mean_p = float(np.mean(pumping_powers))
+        max_rel_diff = float((max(pumping_powers) - min(pumping_powers)) / max(mean_p, 1e-15))
+
+    if modes[0] == 'equal_pumping_power':
+        targets = [r['boundary_conditions'].get('target_pumping_power_w') for r in results]
+        if any(t is None for t in targets) or not all(
+            abs(float(t) - float(targets[0])) <= pumping_power_rel_tol * max(abs(float(targets[0])), 1e-15)
+            for t in targets
+        ):
+            mismatches.append('target_pumping_power_w')
+        else:
+            target_p = float(targets[0])
+            if not has_valid_powers:
+                mismatches.append('pumping_power_w')
+            else:
+                within_target = all(
+                    abs(p - target_p) / max(abs(target_p), 1e-15) <= pumping_power_rel_tol
+                    for p in pumping_powers
+                )
+                within_spread = (max_rel_diff is not None) and (max_rel_diff <= pumping_power_rel_tol)
+                if not (within_target and within_spread):
+                    mismatches.append('pumping_power_w')
+    else:
+        # Legacy fixed-pressure-drop mode
+        for key in ('inlet_pressure_pa', 'outlet_pressure_pa'):
+            values = [r['boundary_conditions'].get(key) for r in results]
+            if not all(v == values[0] for v in values):
+                mismatches.append(key)
+
     return {
         'matched': len(mismatches) == 0,
         'mismatches': mismatches,
-        'verification': 'PASS' if len(mismatches) == 0 else 'FAIL'
+        'verification': 'PASS' if len(mismatches) == 0 else 'FAIL',
+        'bc_mode': modes[0],
+        'pumping_power_rel_tol': float(pumping_power_rel_tol),
+        'pumping_power_w_values': [float(p) if np.isfinite(p) else None for p in pumping_powers],
+        'pumping_power_max_rel_diff': max_rel_diff,
     }
 
 
@@ -103,6 +171,7 @@ def compute_comparison_metrics(
     pressure_drops = [r['metrics']['simulated_quantities']['pressure_drop']['pressure_drop_pa'] for r in results]
     flow_rates = [r['metrics']['simulated_quantities']['flow_rate']['flow_rate_m3_s'] for r in results]
     hydraulic_resistances = [r['metrics']['simulated_quantities']['hydraulic_resistance']['hydraulic_resistance_pa_s_m3'] for r in results]
+    pumping_powers = [_extract_pumping_power_w(r) for r in results]
     porosities = [r['metrics']['geometric_quantities']['porosity'] for r in results]
     
     # Rankings (lower pressure drop is better)
@@ -141,6 +210,14 @@ def compute_comparison_metrics(
             'worst_value': hydraulic_resistances[resistance_ranking[-1]],
             'mean': float(np.mean(hydraulic_resistances)),
             'std': float(np.std(hydraulic_resistances)),
+            'label': 'SIMULATED'
+        },
+        'pumping_power_w': {
+            'values': pumping_powers,
+            'min_value': float(np.min(pumping_powers)),
+            'max_value': float(np.max(pumping_powers)),
+            'mean': float(np.mean(pumping_powers)),
+            'std': float(np.std(pumping_powers)),
             'label': 'SIMULATED'
         },
         'porosity': {
@@ -212,6 +289,16 @@ def generate_comparison_summary(
     lines.append(f"- Std: {hr['std']:.2e} Pa·s/m³")
     lines.append("")
     
+    # Hydraulic pumping power comparison
+    if 'pumping_power_w' in comparison_metrics:
+        pp = comparison_metrics['pumping_power_w']
+        lines.append("## Hydraulic Pumping Power (SIMULATED)")
+        lines.append(f"- Min: {pp['min_value']:.6f} W")
+        lines.append(f"- Max: {pp['max_value']:.6f} W")
+        lines.append(f"- Mean: {pp['mean']:.6f} W")
+        lines.append(f"- Std: {pp['std']:.6f} W")
+        lines.append("")
+
     # Porosity (geometric)
     lines.append("## Porosity (GEOMETRIC)")
     por = comparison_metrics['porosity']

@@ -104,14 +104,26 @@ def run_smoke(args):
         
         # Validate (use config voxel size)
         voxel_size = config['voxel_size_mm']
+        is_serpentine = metadata.get('type') == '3d_serpentine_channel'
         is_valid, val_results, errors = validate.validate_geometry(
-            volume, voxel_size=voxel_size, require_connected=False
+            volume,
+            voxel_size=voxel_size,
+            require_connected=is_serpentine,
+            require_inlet_outlet_connected=is_serpentine
         )
         
         print(f"Validation: {'PASS' if is_valid else 'FAIL'}")
         if errors:
             for err in errors:
                 print(f"  - {err}")
+
+        if is_serpentine and not val_results['inlet_outlet_connectivity']['is_single_continuous_path']:
+            print("FAILED: Serpentine volume failed single continuous inlet-to-outlet path check; skipping artifact export")
+            prov = provenance.create_candidate_provenance(
+                candidate, metadata, val_results, {}, errors
+            )
+            provenance_records.append(prov)
+            continue
         
         # Export
         export_paths = {}
@@ -214,11 +226,23 @@ def run_promote(args):
         )
         
         # Validate (use config voxel size)
+        is_serpentine = metadata.get('type') == '3d_serpentine_channel'
         is_valid, val_results, errors = validate.validate_geometry(
-            volume, voxel_size=voxel_size_mm, require_connected=False
+            volume,
+            voxel_size=voxel_size_mm,
+            require_connected=is_serpentine,
+            require_inlet_outlet_connected=is_serpentine
         )
         
         print(f"Validation: {'PASS' if is_valid else 'FAIL'}")
+
+        if is_serpentine and not val_results['inlet_outlet_connectivity']['is_single_continuous_path']:
+            print("FAILED: Serpentine volume failed single continuous inlet-to-outlet path check; skipping artifact export")
+            prov = provenance.create_candidate_provenance(
+                candidate, metadata, val_results, {}, errors
+            )
+            provenance_records.append(prov)
+            continue
         
         # Export
         export_paths = {}

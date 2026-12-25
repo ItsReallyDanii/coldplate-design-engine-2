@@ -3,7 +3,7 @@ Boundary conditions for Stage 4 flow simulation.
 """
 
 import numpy as np
-from typing import Dict, Any, Tuple
+from typing import Dict, Any, Tuple, Optional
 
 
 def apply_pressure_boundary_conditions(
@@ -36,24 +36,75 @@ def apply_pressure_boundary_conditions(
     }
 
 
-def get_matched_boundary_conditions() -> Dict[str, Any]:
+def get_matched_boundary_conditions(
+    mode: str = 'fixed_pressure_drop',
+    target_pumping_power_w: Optional[float] = None,
+    reference_pressure_drop_pa: float = 1000.0,
+    outlet_pressure_pa: float = 101325.0
+) -> Dict[str, Any]:
     """
     Get matched boundary conditions for fair comparison across candidates.
-    
-    All candidates are simulated with:
-    - Same inlet/outlet pressure drop
-    - Same fluid properties
-    - Same domain orientation
-    
+
+    Supports two modes:
+    - ``fixed_pressure_drop`` (legacy default): All candidates use the same
+      imposed inlet/outlet pressure drop.
+    - ``equal_pumping_power``: All candidates are solved at the reference
+      pressure drop and linearly scaled to match ``target_pumping_power_w``
+      (P_pump = dP * Q).
+
+    Args:
+        mode: Boundary condition mode ('fixed_pressure_drop' or 'equal_pumping_power')
+        target_pumping_power_w: Target hydraulic pumping power in Watts (required/used
+            for 'equal_pumping_power' mode; defaults to 1.0 W if omitted in that mode)
+        reference_pressure_drop_pa: Reference pressure drop in Pa for linear solve
+        outlet_pressure_pa: Outlet reference pressure in Pa
+
     Returns:
         Dictionary with matched boundary conditions
     """
-    return {
-        'inlet_pressure_pa': 101325.0 + 1000.0,  # 1 kPa pressure drop
-        'outlet_pressure_pa': 101325.0,
-        'pressure_drop_pa': 1000.0,
+    if mode not in ('fixed_pressure_drop', 'equal_pumping_power'):
+        raise ValueError(
+            f"Unsupported boundary condition mode: {mode!r}. "
+            "Expected 'fixed_pressure_drop' or 'equal_pumping_power'."
+        )
+
+    if reference_pressure_drop_pa <= 0:
+        raise ValueError(
+            f"reference_pressure_drop_pa must be positive, got {reference_pressure_drop_pa}"
+        )
+
+    bc: Dict[str, Any] = {
+        'inlet_pressure_pa': outlet_pressure_pa + reference_pressure_drop_pa,
+        'outlet_pressure_pa': outlet_pressure_pa,
+        'pressure_drop_pa': float(reference_pressure_drop_pa),
+        'reference_pressure_drop_pa': float(reference_pressure_drop_pa),
         'fluid_density_kg_m3': 1000.0,  # Water
         'fluid_viscosity_pa_s': 0.001,  # Water at 20°C
         'flow_direction': 'z',  # Flow in z-direction
-        'matched_conditions': True
+        'matched_conditions': True,
+        'bc_mode': mode,
     }
+
+    if mode == 'equal_pumping_power':
+        power_w = 1.0 if target_pumping_power_w is None else float(target_pumping_power_w)
+        if power_w <= 0:
+            raise ValueError(
+                f"target_pumping_power_w must be positive, got {power_w}"
+            )
+        bc['target_pumping_power_w'] = power_w
+
+    return bc
+
+
+def get_equal_pumping_power_boundary_conditions(
+    target_pumping_power_w: float = 1.0,
+    reference_pressure_drop_pa: float = 1000.0,
+    outlet_pressure_pa: float = 101325.0
+) -> Dict[str, Any]:
+    """Convenience helper for equal-pumping-power matched boundary conditions."""
+    return get_matched_boundary_conditions(
+        mode='equal_pumping_power',
+        target_pumping_power_w=target_pumping_power_w,
+        reference_pressure_drop_pa=reference_pressure_drop_pa,
+        outlet_pressure_pa=outlet_pressure_pa,
+    )
