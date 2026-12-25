@@ -198,6 +198,73 @@ def smoke_test():
         sys.exit(1)
 
 
+def run_two_regime_cli(
+    benchmark_path: Optional[str] = None,
+    output_dir: str = 'results/stage5_two_regime',
+    run_cht_gate: bool = False,
+) -> Dict[str, Any]:
+    """
+    Run the two-regime fixed cold plate selection rule on the shifting-hotspot
+    benchmark and optionally execute the reproducible matched-power CHT CFD gate.
+    """
+    from stage4_cfd import cht_gate
+
+    os.makedirs(output_dir, exist_ok=True)
+    cmd_str = " ".join(sys.argv) if sys.argv else "python src/stage5_thermal/cli.py two-regime"
+
+    if benchmark_path:
+        benchmark = load_cases.load_shifting_hotspot_benchmark(benchmark_path)
+    else:
+        benchmark = load_cases.get_reference_18_candidate_benchmark()
+
+    darcy_decision = compare_module.evaluate_two_regime_selection(
+        benchmark["candidates"],
+        command=cmd_str,
+    )
+
+    cht_bundle = None
+    cht_decision = None
+    if run_cht_gate:
+        cht_bundle = cht_gate.run_matched_power_cht_gate_benchmark(command=cmd_str)
+        cht_decision = cht_bundle["decision"]
+
+    report_md = compare_module.generate_two_regime_decision_report(
+        darcy_decision=darcy_decision,
+        cht_decision=cht_decision,
+        command=cmd_str,
+    )
+
+    report_path = os.path.join(output_dir, "two_regime_decision_report.md")
+    with open(report_path, "w") as f:
+        f.write(report_md)
+
+    darcy_json_path = os.path.join(output_dir, "darcy_two_regime_decision.json")
+    with open(darcy_json_path, "w") as f:
+        json.dump(darcy_decision, f, indent=2)
+
+    if cht_bundle is not None:
+        cht_json_path = os.path.join(output_dir, "cht_gate_verification.json")
+        with open(cht_json_path, "w") as f:
+            json.dump(cht_bundle, f, indent=2)
+
+    print(f"=== Two-Regime Selection Complete ===")
+    print(f"Darcy Verdict: {darcy_decision['two_regime_verdict']}")
+    print(
+        f"Surviving Finalists: {[c['candidate_id'] for c in darcy_decision['surviving_finalists']]}"
+    )
+    print(f"Rejected Candidates: {darcy_decision['n_rejected']}")
+    if cht_decision is not None:
+        print(f"CHT Gate Verdict: {cht_decision['two_regime_verdict']}")
+    print(f"Report saved to: {report_path}")
+
+    return {
+        "status": "success",
+        "darcy_decision": darcy_decision,
+        "cht_decision": cht_decision,
+        "report_path": report_path,
+    }
+
+
 def main():
     """Main CLI entry point."""
     parser = argparse.ArgumentParser(
@@ -218,6 +285,27 @@ def main():
                           help='Number of top candidates to evaluate')
     run_parser.add_argument('--family', default=None,
                           help='Filter by family name')
+
+    # Two-regime shifting-hotspot comparison + optional CHT CFD gate
+    tr_parser = subparsers.add_parser(
+        'two-regime',
+        help='Run two-regime matched-power selection rule and optional CHT CFD gate',
+    )
+    tr_parser.add_argument(
+        '--benchmark',
+        default=None,
+        help='Path to benchmark_shifting_hotspots.json or .csv (defaults to locked 18-candidate benchmark)',
+    )
+    tr_parser.add_argument(
+        '--output', '-o',
+        default='results/stage5_two_regime',
+        help='Output directory for decision JSON and Markdown report',
+    )
+    tr_parser.add_argument(
+        '--run-cht-gate',
+        action='store_true',
+        help='Execute the reproducible matched-power CHT CFD verification gate on the finalists',
+    )
     
     args = parser.parse_args()
     
@@ -230,6 +318,13 @@ def main():
             args.top_k,
             args.family,
             'full'
+        )
+        sys.exit(0 if result['status'] == 'success' else 1)
+    elif args.command == 'two-regime':
+        result = run_two_regime_cli(
+            benchmark_path=args.benchmark,
+            output_dir=args.output,
+            run_cht_gate=args.run_cht_gate,
         )
         sys.exit(0 if result['status'] == 'success' else 1)
     else:

@@ -4,8 +4,321 @@ Fair comparison of Stage 4 simulation results across candidates.
 Ensures matched conditions and honest relative ranking.
 """
 
+import subprocess
 import numpy as np
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional, Tuple
+
+
+# Locked matched-power and two-regime screening defaults
+DEFAULT_TARGET_PUMPING_POWER_W = 0.15
+DEFAULT_PUMPING_POWER_TOLERANCE = 0.02  # 2% tolerance on P_pump = dP * Q
+DEFAULT_MAX_PRESSURE_DROP_PA = 30000.0  # 30 kPa common dP_max ceiling
+DEFAULT_MIN_FLOW_RATE_LPM = 2.0         # Rejects flow-starved serpentines (1.67 / 1.28 LPM)
+DEFAULT_MIN_WETTED_AREA_CM2 = 8.75      # Rejects sparse pin-fins (<= 8.75 cm^2)
+
+EVIDENCE_TIER_DARCY = "EXPLORATORY_DARCY"
+EVIDENCE_TIER_CHT = "CALIBRATED_NAVIER_STOKES_CHT"
+
+LOCKED_PHYSICAL_ENVELOPE: Dict[str, Any] = {
+    "size_mm": (20.0, 20.0, 4.0),
+    "k_solid_w_m_k": 385.0,
+    "fluid": "water",
+    "inlet_temperature_c": 25.0,
+    "total_heat_load_w": 100.0,
+    "target_pumping_power_w": DEFAULT_TARGET_PUMPING_POWER_W,
+    "max_pressure_drop_pa": DEFAULT_MAX_PRESSURE_DROP_PA,
+    "pumping_power_tolerance": DEFAULT_PUMPING_POWER_TOLERANCE,
+}
+
+
+def _get_git_commit() -> str:
+    """Return current git HEAD SHA or 'unknown' if unavailable."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except Exception:
+        pass
+    return "unknown"
+
+
+def compute_pumping_power_w(
+    pressure_drop_pa: float,
+    flow_rate_m3_s: Optional[float] = None,
+    flow_rate_lpm: Optional[float] = None,
+) -> float:
+    """
+    Compute hydraulic pumping power P_pump = dP * Q in Watts.
+
+    Args:
+        pressure_drop_pa: Pressure drop across the cold plate (Pa)
+        flow_rate_m3_s: Volumetric flow rate in m^3/s (optional if flow_rate_lpm given)
+        flow_rate_lpm: Volumetric flow rate in L/min (optional if flow_rate_m3_s given)
+
+    Returns:
+        Pumping power in Watts (J/s)
+    """
+    if flow_rate_m3_s is None:
+        if flow_rate_lpm is None:
+            raise ValueError("Either flow_rate_m3_s or flow_rate_lpm must be provided")
+        flow_rate_m3_s = float(flow_rate_lpm) / 60000.0
+    return float(pressure_drop_pa) * float(flow_rate_m3_s)
+
+
+def _extract_hydraulic_record(result: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Normalize hydraulic and geometric fields from either a nested Stage 4 result
+    dictionary or a flat benchmark candidate record.
+    """
+    candidate_id = result.get("candidate_id") or result.get("id") or result.get("name") or "unknown"
+    metrics = result.get("metrics", {})
+    sim_q = metrics.get("simulated_quantities", {})
+    flow_q = metrics.get("flow_simulated_quantities", {})
+    geom_q = metrics.get("geometric_quantities", {})
+
+    # Pressure drop (Pa)
+    dp_pa = result.get("pressure_drop_pa", result.get("dP_pa"))
+    if dp_pa is None:
+        dp_pa = sim_q.get("pressure_drop", {}).get("pressure_drop_pa")
+    if dp_pa is None:
+        dp_pa = flow_q.get("pressure_drop", {}).get("pressure_drop_pa")
+
+    # Flow rate (m^3/s and LPM)
+    q_m3_s = result.get("flow_rate_m3_s", result.get("Q_m3_s"))
+    q_lpm = result.get("flow_rate_lpm", result.get("Q_lpm"))
+    if q_m3_s is None:
+        q_m3_s = sim_q.get("flow_rate", {}).get("flow_rate_m3_s")
+    if q_m3_s is None:
+        q_m3_s = flow_q.get("flow_rate", {}).get("flow_rate_m3_s")
+    if q_lpm is None:
+        q_lpm = sim_q.get("flow_rate", {}).get("flow_rate_lpm")
+    if q_lpm is None:
+        q_lpm = flow_q.get("flow_rate", {}).get("flow_rate_lpm")
+
+    if q_m3_s is None and q_lpm is not None:
+        q_m3_s = float(q_lpm) / 60000.0
+    elif q_lpm is None and q_m3_s is not None:
+        q_lpm = float(q_m3_s) * 60000.0
+
+    # Wetted area (cm^2)
+    wetted_area_cm2 = result.get("wetted_area_cm2")
+    if wetted_area_cm2 is None:
+        wetted_area_cm2 = geom_q.get("wetted_area_cm2")
+
+    p_pump_w = None
+    if dp_pa is not None and q_m3_s is not None:
+        p_pump_w = compute_pumping_power_w(float(dp_pa), flow_rate_m3_s=float(q_m3_s))
+
+    evidence_tier = (
+        result.get("evidence_tier")
+        or metrics.get("evidence_tier")
+        or EVIDENCE_TIER_DARCY
+    )
+
+    return {
+        "candidate_id": candidate_id,
+        "family": result.get("family", "unknown"),
+        "pressure_drop_pa": float(dp_pa) if dp_pa is not None else None,
+        "flow_rate_m3_s": float(q_m3_s) if q_m3_s is not None else None,
+        "flow_rate_lpm": float(q_lpm) if q_lpm is not None else None,
+        "pumping_power_w": p_pump_w,
+        "wetted_area_cm2": float(wetted_area_cm2) if wetted_area_cm2 is not None else None,
+        "evidence_tier": evidence_tier,
+    }
+
+
+def verify_matched_pumping_power(
+    results: List[Dict[str, Any]],
+    target_pumping_power_w: float = DEFAULT_TARGET_PUMPING_POWER_W,
+    tolerance: float = DEFAULT_PUMPING_POWER_TOLERANCE,
+    max_pressure_drop_pa: float = DEFAULT_MAX_PRESSURE_DROP_PA,
+) -> Dict[str, Any]:
+    """
+    Verify that all candidates operate at matched pumping power
+    (P_pump = dP * Q within `tolerance`) under a common `dP_max` ceiling.
+
+    Args:
+        results: List of Stage 4 or benchmark candidate dictionaries
+        target_pumping_power_w: Target pumping power in Watts (default 0.15 W)
+        tolerance: Fractional tolerance on pumping power (default 0.02 = 2%)
+        max_pressure_drop_pa: Common pressure-drop ceiling in Pa (default 30000 Pa)
+
+    Returns:
+        Dictionary with per-candidate checks, max error, and PASS/FAIL status
+    """
+    per_candidate: List[Dict[str, Any]] = []
+    violations: List[str] = []
+    max_rel_error = 0.0
+
+    for raw in results:
+        rec = _extract_hydraulic_record(raw)
+        cid = rec["candidate_id"]
+        dp_pa = rec["pressure_drop_pa"]
+        q_lpm = rec["flow_rate_lpm"]
+        p_pump_w = rec["pumping_power_w"]
+
+        cand_violations: List[str] = []
+        rel_error: Optional[float] = None
+
+        if p_pump_w is None or dp_pa is None or q_lpm is None:
+            cand_violations.append("missing_hydraulic_quantities")
+        else:
+            rel_error = abs(p_pump_w - target_pumping_power_w) / max(target_pumping_power_w, 1e-12)
+            max_rel_error = max(max_rel_error, rel_error)
+            if rel_error > tolerance:
+                cand_violations.append(
+                    f"pumping_power_out_of_tolerance ({p_pump_w:.4f} W vs {target_pumping_power_w:.4f} W, err={rel_error*100:.2f}%)"
+                )
+            if dp_pa > max_pressure_drop_pa:
+                cand_violations.append(
+                    f"exceeds_dp_max ({dp_pa:.2f} Pa > {max_pressure_drop_pa:.2f} Pa)"
+                )
+
+        if cand_violations:
+            violations.append(f"{cid}: " + "; ".join(cand_violations))
+
+        per_candidate.append({
+            "candidate_id": cid,
+            "pressure_drop_pa": dp_pa,
+            "flow_rate_lpm": q_lpm,
+            "pumping_power_w": p_pump_w,
+            "pumping_power_rel_error": rel_error,
+            "within_power_tolerance": (rel_error is not None and rel_error <= tolerance),
+            "within_dp_ceiling": (dp_pa is not None and dp_pa <= max_pressure_drop_pa),
+            "passed": len(cand_violations) == 0,
+            "violations": cand_violations,
+        })
+
+    matched = len(violations) == 0
+    return {
+        "matched": matched,
+        "verification": "PASS" if matched else "FAIL",
+        "target_pumping_power_w": target_pumping_power_w,
+        "pumping_power_tolerance": tolerance,
+        "max_pressure_drop_pa": max_pressure_drop_pa,
+        "max_observed_power_rel_error": max_rel_error,
+        "violations": violations,
+        "per_candidate": per_candidate,
+    }
+
+
+def evaluate_two_regime_hydraulic_screen(
+    results: List[Dict[str, Any]],
+    target_pumping_power_w: float = DEFAULT_TARGET_PUMPING_POWER_W,
+    pumping_power_tolerance: float = DEFAULT_PUMPING_POWER_TOLERANCE,
+    max_pressure_drop_pa: float = DEFAULT_MAX_PRESSURE_DROP_PA,
+    min_flow_rate_lpm: float = DEFAULT_MIN_FLOW_RATE_LPM,
+    min_wetted_area_cm2: float = DEFAULT_MIN_WETTED_AREA_CM2,
+    command: Optional[str] = None,
+    commit: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Apply the two-regime hydraulic-capacity and wetted-area screening rule at
+    matched pumping power under a common dP_max ceiling.
+
+    Screening guards:
+    1. Matched pumping power: |dP * Q - P_target| / P_target <= tolerance (2%)
+    2. Pressure-drop ceiling: dP <= dP_max (30 kPa)
+    3. Hydraulic-capacity / flow-starvation guard: Q >= min_flow_rate_lpm (2.0 LPM)
+       -> automatically rejects high-resistance serpentines (1.67 LPM, 1.28 LPM)
+    4. Wetted-area guard: wetted_area_cm2 > min_wetted_area_cm2 (8.75 cm^2)
+       -> automatically rejects sparse pin-fins (<= 8.75 cm^2)
+
+    Args:
+        results: List of Stage 4 or benchmark candidate dictionaries
+        target_pumping_power_w: Target pumping power in Watts (default 0.15 W)
+        pumping_power_tolerance: Fractional tolerance (default 0.02)
+        max_pressure_drop_pa: Common dP_max ceiling in Pa (default 30000 Pa)
+        min_flow_rate_lpm: Minimum acceptable coolant flow rate in LPM (default 2.0)
+        min_wetted_area_cm2: Wetted-area rejection threshold in cm^2 (<= fails; default 8.75)
+        command: Optional CLI command string recorded for provenance
+        commit: Optional git commit SHA recorded for provenance
+
+    Returns:
+        Structured two-regime hydraulic screening report dictionary
+    """
+    evidence_tiers = sorted({
+        _extract_hydraulic_record(r)["evidence_tier"] for r in results
+    })
+    if len(evidence_tiers) > 1:
+        raise ValueError(
+            f"Mixed evidence tiers are forbidden in a single screening batch: {evidence_tiers}"
+        )
+    evidence_tier = evidence_tiers[0] if evidence_tiers else EVIDENCE_TIER_DARCY
+
+    power_check = verify_matched_pumping_power(
+        results,
+        target_pumping_power_w=target_pumping_power_w,
+        tolerance=pumping_power_tolerance,
+        max_pressure_drop_pa=max_pressure_drop_pa,
+    )
+
+    surviving: List[Dict[str, Any]] = []
+    rejected: List[Dict[str, Any]] = []
+
+    for raw in results:
+        rec = _extract_hydraulic_record(raw)
+        reasons: List[str] = []
+
+        dp_pa = rec["pressure_drop_pa"]
+        q_lpm = rec["flow_rate_lpm"]
+        p_pump_w = rec["pumping_power_w"]
+        wetted = rec["wetted_area_cm2"]
+
+        if dp_pa is None or q_lpm is None or p_pump_w is None:
+            reasons.append("missing_hydraulic_quantities")
+        else:
+            rel_err = abs(p_pump_w - target_pumping_power_w) / max(target_pumping_power_w, 1e-12)
+            if rel_err > pumping_power_tolerance:
+                reasons.append("pumping_power_mismatch")
+            if dp_pa > max_pressure_drop_pa:
+                reasons.append("exceeds_dp_max")
+            if q_lpm < min_flow_rate_lpm:
+                reasons.append("flow_starvation")
+
+        if wetted is None:
+            reasons.append("missing_wetted_area")
+        elif wetted <= min_wetted_area_cm2:
+            reasons.append("low_wetted_area")
+
+        entry = {
+            **rec,
+            "passed_hydraulic_screen": len(reasons) == 0,
+            "rejection_reasons": reasons,
+        }
+        if len(reasons) == 0:
+            surviving.append(entry)
+        else:
+            rejected.append(entry)
+
+    # Sort surviving candidates by flow rate descending (higher hydraulic capacity first)
+    surviving.sort(key=lambda x: -(x["flow_rate_lpm"] or 0.0))
+
+    return {
+        "commit": commit or _get_git_commit(),
+        "command": command or "stage4_sim.compare.evaluate_two_regime_hydraulic_screen",
+        "evidence_tier": evidence_tier,
+        "thresholds": {
+            "target_pumping_power_w": target_pumping_power_w,
+            "pumping_power_tolerance": pumping_power_tolerance,
+            "max_pressure_drop_pa": max_pressure_drop_pa,
+            "min_flow_rate_lpm": min_flow_rate_lpm,
+            "min_wetted_area_cm2": min_wetted_area_cm2,
+        },
+        "matched_pumping_power": power_check,
+        "n_total": len(results),
+        "n_surviving": len(surviving),
+        "n_rejected": len(rejected),
+        "surviving_candidates": surviving,
+        "rejected_candidates": rejected,
+        "verdict": "PASS" if len(surviving) > 0 and power_check["matched"] else "FAIL",
+    }
 
 
 def verify_matched_conditions(
