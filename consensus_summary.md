@@ -1,8 +1,8 @@
 # consensus_summary.md — Reconciled Three-Role Output
 
-**Date:** 2026-03-30  
-**Roles reconciled:** Experimental Auditor · Skeptical Reviewer · Lab Manager / PI Lens  
-**Evidence standard:** Per AGENT_MISSION.md  
+**Date:** 2026-03-30
+**Roles reconciled:** Experimental Auditor · Skeptical Reviewer · Lab Manager / PI Lens
+**Evidence standard:** Per AGENT_MISSION.md
 
 ---
 

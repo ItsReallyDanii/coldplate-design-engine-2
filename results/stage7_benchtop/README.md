@@ -1,10 +1,10 @@
 # Stage 7 Benchtop Validation Campaign — candidate_02_diamond_2d_s1045
 
-**Campaign status:** NOT STARTED — fabrication not yet procured  
-**Primary candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)  
-**Specimen IDs:** S7-C02-001 (primary), S7-C02-002 (repeat)  
-**Target test date:** TBD — to be populated when AM vendor confirms delivery of S7-C02-001  
-**Operator:** TBD  
+**Campaign status:** NOT STARTED — fabrication not yet procured
+**Primary candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)
+**Specimen IDs:** S7-C02-001 (primary), S7-C02-002 (repeat)
+**Target test date:** TBD — to be populated when AM vendor confirms delivery of S7-C02-001
+**Operator:** TBD
 
 ---
 

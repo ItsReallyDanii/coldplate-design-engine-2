@@ -1,8 +1,8 @@
 # bench_hidden_assumptions.md — Hidden Assumptions and Failure Modes
 
-**Date:** 2026-03-30  
-**Role:** Skeptical Reviewer  
-**Evidence standard:** Per AGENT_MISSION.md  
+**Date:** 2026-03-30
+**Role:** Skeptical Reviewer
+**Evidence standard:** Per AGENT_MISSION.md
 
 ---
 

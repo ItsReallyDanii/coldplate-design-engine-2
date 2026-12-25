@@ -26,7 +26,7 @@ DEFAULT_HEIGHT_MM = 2.0  # Coldplate thickness (mm)
 # Feature size expectations
 # These are DERIVED from voxel size, not independently configurable
 EXPECTED_MIN_FEATURE_MM = 2 * VOXEL_SIZE_MM  # 2 voxels minimum = 0.5mm
-EXPECTED_MIN_WALL_MM = 2 * VOXEL_SIZE_MM     # 2 voxels minimum = 0.5mm
+EXPECTED_MIN_WALL_MM = 2 * VOXEL_SIZE_MM  # 2 voxels minimum = 0.5mm
 
 # Validation thresholds
 # Match Stage 6 manufacturability requirements
@@ -43,48 +43,48 @@ PRIOR_SMOKE_RESOLUTION = 50  # Previous smoke test resolution
 def get_smoke_config():
     """Get smoke test configuration dictionary."""
     return {
-        'resolution': SMOKE_RESOLUTION,
-        'voxel_size_mm': VOXEL_SIZE_MM,
-        'height_mm': DEFAULT_HEIGHT_MM,
-        'domain_mm': SMOKE_DOMAIN_MM,
-        'expected_min_feature_mm': EXPECTED_MIN_FEATURE_MM,
+        "resolution": SMOKE_RESOLUTION,
+        "voxel_size_mm": VOXEL_SIZE_MM,
+        "height_mm": DEFAULT_HEIGHT_MM,
+        "domain_mm": SMOKE_DOMAIN_MM,
+        "expected_min_feature_mm": EXPECTED_MIN_FEATURE_MM,
     }
 
 
 def get_full_config():
     """Get full run configuration dictionary."""
     return {
-        'resolution': DEFAULT_RESOLUTION,
-        'voxel_size_mm': VOXEL_SIZE_MM,
-        'height_mm': DEFAULT_HEIGHT_MM,
-        'domain_mm': DEFAULT_DOMAIN_MM,
-        'expected_min_feature_mm': EXPECTED_MIN_FEATURE_MM,
+        "resolution": DEFAULT_RESOLUTION,
+        "voxel_size_mm": VOXEL_SIZE_MM,
+        "height_mm": DEFAULT_HEIGHT_MM,
+        "domain_mm": DEFAULT_DOMAIN_MM,
+        "expected_min_feature_mm": EXPECTED_MIN_FEATURE_MM,
     }
 
 
 def get_remediation_info():
     """Get remediation provenance information."""
     return {
-        'version': REMEDIATION_VERSION,
-        'reason': REMEDIATION_REASON,
-        'prior_voxel_size_mm': PRIOR_VOXEL_SIZE_MM,
-        'prior_smoke_resolution': PRIOR_SMOKE_RESOLUTION,
-        'new_voxel_size_mm': VOXEL_SIZE_MM,
-        'new_smoke_resolution': SMOKE_RESOLUTION,
-        'expected_min_feature_mm': EXPECTED_MIN_FEATURE_MM,
+        "version": REMEDIATION_VERSION,
+        "reason": REMEDIATION_REASON,
+        "prior_voxel_size_mm": PRIOR_VOXEL_SIZE_MM,
+        "prior_smoke_resolution": PRIOR_SMOKE_RESOLUTION,
+        "new_voxel_size_mm": VOXEL_SIZE_MM,
+        "new_smoke_resolution": SMOKE_RESOLUTION,
+        "expected_min_feature_mm": EXPECTED_MIN_FEATURE_MM,
     }
 
 
 def validate_configuration():
     """
     Validate that configuration meets manufacturability requirements.
-    
+
     Returns:
         Tuple of (is_valid, messages)
     """
     messages = []
     is_valid = True
-    
+
     # Check minimum feature size achievable
     achievable_min_mm = 2 * VOXEL_SIZE_MM
     if achievable_min_mm < MIN_FEATURE_SIZE_MM:
@@ -104,7 +104,7 @@ def validate_configuration():
             f"> required ({MIN_FEATURE_SIZE_MM}mm) "
             f"(margin: {achievable_min_mm - MIN_FEATURE_SIZE_MM:.3f}mm)"
         )
-    
+
     # Check domain size reasonable
     if SMOKE_DOMAIN_MM < 1.0:
         messages.append(f"WARNING: Smoke domain too small ({SMOKE_DOMAIN_MM:.1f}mm)")
@@ -114,18 +114,18 @@ def validate_configuration():
         is_valid = False
     else:
         messages.append(f"OK: Smoke domain size = {SMOKE_DOMAIN_MM:.1f}mm")
-    
+
     # Check resolution not too coarse
     if SMOKE_RESOLUTION < 10:
         messages.append(f"WARNING: Resolution too coarse ({SMOKE_RESOLUTION})")
         is_valid = False
     else:
         messages.append(f"OK: Smoke resolution = {SMOKE_RESOLUTION}")
-    
+
     return is_valid, messages
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     """Configuration validation check."""
     print("=== Stage 3 Geometry Configuration ===")
     print(f"Voxel size: {VOXEL_SIZE_MM} mm")
@@ -135,12 +135,12 @@ if __name__ == '__main__':
     print(f"Full domain: {DEFAULT_DOMAIN_MM:.1f} mm")
     print(f"\nExpected min feature: {EXPECTED_MIN_FEATURE_MM} mm")
     print(f"Required min feature: {MIN_FEATURE_SIZE_MM} mm")
-    
+
     print("\n=== Validation ===")
     is_valid, messages = validate_configuration()
     for msg in messages:
         print(f"  {msg}")
-    
+
     if is_valid:
         print("\n[OK] Configuration valid")
     else:

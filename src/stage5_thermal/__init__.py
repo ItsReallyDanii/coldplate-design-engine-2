@@ -39,25 +39,25 @@ __version__ = "1.0.0"
 __stage__ = "stage5_thermal"
 
 from . import (
-    load_cases,
     boundary_conditions,
-    solver,
-    coupling,
-    metrics,
+    cli,
     compare,
+    coupling,
     io,
+    load_cases,
+    metrics,
     provenance,
-    cli
+    solver,
 )
 
 __all__ = [
-    'load_cases',
-    'boundary_conditions',
-    'solver',
-    'coupling',
-    'metrics',
-    'compare',
-    'io',
-    'provenance',
-    'cli'
+    "load_cases",
+    "boundary_conditions",
+    "solver",
+    "coupling",
+    "metrics",
+    "compare",
+    "io",
+    "provenance",
+    "cli",
 ]

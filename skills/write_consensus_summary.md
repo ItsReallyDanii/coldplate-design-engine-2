@@ -44,4 +44,3 @@ Short bullets.
 - Prefer explicit thresholds over prose
 - Preserve disagreements; do not blur them away
 - If a threshold cannot be defended, label it provisional
-

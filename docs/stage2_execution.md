@@ -75,7 +75,7 @@ After running, the output directory contains:
 
 ### Best Candidates
 - `random_best.csv`: Top 10 from random search
-- `genetic_best.csv`: Top 10 from genetic algorithm  
+- `genetic_best.csv`: Top 10 from genetic algorithm
 - `best_candidates.csv`: Combined top 20 from both methods
 
 CSV columns include:

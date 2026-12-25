@@ -9,16 +9,13 @@ from typing import Optional
 
 def get_git_sha() -> Optional[str]:
     """Get current git commit SHA.
-    
+
     Returns:
         Git SHA string or None if not in git repo
     """
     try:
         result = subprocess.run(
-            ['git', 'rev-parse', 'HEAD'],
-            capture_output=True,
-            text=True,
-            check=True
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
         )
         return result.stdout.strip()
     except (subprocess.CalledProcessError, FileNotFoundError):
@@ -27,20 +24,17 @@ def get_git_sha() -> Optional[str]:
 
 def get_git_status() -> str:
     """Get git status (clean or dirty).
-    
+
     Returns:
         'clean', 'dirty', or 'unknown'
     """
     try:
         result = subprocess.run(
-            ['git', 'status', '--porcelain'],
-            capture_output=True,
-            text=True,
-            check=True
+            ["git", "status", "--porcelain"], capture_output=True, text=True, check=True
         )
         if result.stdout.strip():
-            return 'dirty'
+            return "dirty"
         else:
-            return 'clean'
+            return "clean"
     except (subprocess.CalledProcessError, FileNotFoundError):
-        return 'unknown'
+        return "unknown"

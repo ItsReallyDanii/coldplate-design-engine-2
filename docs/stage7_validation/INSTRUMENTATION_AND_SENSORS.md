@@ -1,9 +1,9 @@
 # Stage 7 Instrumentation and Sensors
 
-**Document ID:** STAGE7-INS-001  
-**Date:** 2026-03-06  
-**Status:** PROPOSED — RECONCILED PER AUDIT MEMO STAGE7-AUD-001  
-**Companion to:** BENCHTOP_VALIDATION_PLAN.md, TEST_MATRIX.md  
+**Document ID:** STAGE7-INS-001
+**Date:** 2026-03-06
+**Status:** PROPOSED — RECONCILED PER AUDIT MEMO STAGE7-AUD-001
+**Companion to:** BENCHTOP_VALIDATION_PLAN.md, TEST_MATRIX.md
 
 > **Reconciliation note (STAGE7-AUD-001, 2026-03-06):** Section 2.3 corrects the flow
 > meter specification.  The original 0–100 LPM range was based on the Stage 4 predicted

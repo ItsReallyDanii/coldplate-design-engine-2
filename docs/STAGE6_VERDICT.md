@@ -1,7 +1,7 @@
 # Stage 6: Structural and Manufacturability Screening - VERDICT
 
-**Date:** 2026-03-06  
-**Stage:** 6 - Structural and Manufacturability Screening  
+**Date:** 2026-03-06
+**Stage:** 6 - Structural and Manufacturability Screening
 **Status:** **PASS**
 
 ---
@@ -158,12 +158,12 @@ This is a **gate** to prevent obviously bad designs from consuming prototype res
 
 All quantities are labeled according to their source:
 
-✓ **STRUCTURAL_SCREENED** - Structural screening outputs from Stage 6  
-✓ **MANUFACTURABILITY_SCREENED** - Manufacturability checks from Stage 6  
-✓ **ANALYTICAL** - Analytical approximations (not full FEA)  
-✓ **GEOMETRIC** - Geometry-derived quantities  
-✓ **LITERATURE** - Material properties from handbooks  
-✓ **SIMULATED** - Carried from Stage 5 (thermal solver)  
+✓ **STRUCTURAL_SCREENED** - Structural screening outputs from Stage 6
+✓ **MANUFACTURABILITY_SCREENED** - Manufacturability checks from Stage 6
+✓ **ANALYTICAL** - Analytical approximations (not full FEA)
+✓ **GEOMETRIC** - Geometry-derived quantities
+✓ **LITERATURE** - Material properties from handbooks
+✓ **SIMULATED** - Carried from Stage 5 (thermal solver)
 ✓ **FLOW_SIMULATED** - Carried from Stage 4 (flow solver)
 
 ### Quantity Inventory
@@ -192,9 +192,9 @@ All quantities are labeled according to their source:
 
 ### Smoke Test Results
 
-**Candidates processed:** 2  
-**Structural pass:** 2  
-**Manufacturability pass:** 0  
+**Candidates processed:** 2
+**Structural pass:** 2
+**Manufacturability pass:** 0
 **Overall pass:** 0
 
 **Common failure modes:**
@@ -225,21 +225,21 @@ Failed candidates ranked last regardless of score.
 
 ## 7. TEST STATUS
 
-**Total tests:** 25  
-**Passed:** 25  
-**Failed:** 0  
+**Total tests:** 25
+**Passed:** 25
+**Failed:** 0
 **Success rate:** 100%
 
 ### Test Coverage
 
-✓ Load case loading and definition (4 tests)  
-✓ Material property definitions (3 tests)  
-✓ Manufacturability checks (4 tests)  
-✓ Structural screening (4 tests)  
-✓ Comparison logic (3 tests)  
-✓ Determinism (2 tests)  
-✓ Error handling (2 tests)  
-✓ Schema stability (2 tests)  
+✓ Load case loading and definition (4 tests)
+✓ Material property definitions (3 tests)
+✓ Manufacturability checks (4 tests)
+✓ Structural screening (4 tests)
+✓ Comparison logic (3 tests)
+✓ Determinism (2 tests)
+✓ Error handling (2 tests)
+✓ Schema stability (2 tests)
 ✓ Smoke run (1 test)
 
 **All tests pass.** No regressions in existing stages.
@@ -285,10 +285,10 @@ Per candidate:
 
 ### Reproducibility
 
-✓ Deterministic material properties  
-✓ Deterministic analytical calculations  
-✓ Deterministic geometric analysis  
-✓ Git SHA tracking in provenance  
+✓ Deterministic material properties
+✓ Deterministic analytical calculations
+✓ Deterministic geometric analysis
+✓ Git SHA tracking in provenance
 ✓ Timestamped outputs
 
 **Note:** Volume reconstruction from Stage 3 metadata is simplified for screening. For production use, actual voxel data should be loaded.

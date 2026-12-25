@@ -1,12 +1,12 @@
 # Port-Edit Execution Report — candidate_02_solid_phase.stl
 
-**Document ID:** STAGE7-PE-003  
-**Date:** 2026-03-06  
-**Candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)  
-**Companion documents:**  
-- STAGE7-PE-001 — STL_PORT_EDIT_PLAN.md  
-- STAGE7-PE-002 — PORT_EDIT_EXECUTION_PACKET.md  
-- STAGE7-FH-001 — FABRICATION_HANDOFF_READY.md (v1.1)  
+**Document ID:** STAGE7-PE-003
+**Date:** 2026-03-06
+**Candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)
+**Companion documents:**
+- STAGE7-PE-001 — STL_PORT_EDIT_PLAN.md
+- STAGE7-PE-002 — PORT_EDIT_EXECUTION_PACKET.md
+- STAGE7-FH-001 — FABRICATION_HANDOFF_READY.md (v1.1)
 - STAGE7-STL-C02-001 — stl_export_manifest.json
 
 ---
@@ -109,7 +109,7 @@ edge-manifold analysis (numpy 2.4.2, scikit-image 0.26.0).
 | Fabrication handoff readiness | `docs/stage7_validation/FABRICATION_HANDOFF_READY.md` | Section 6 gate items marked ☑; Section 1 summary updated; Section 2.2 STL row updated; Section 3 updated to COMPLETE state; Section 5 V-01 status READY; document version 1.1 |
 | This report | `docs/stage7_validation/PORT_EDIT_EXECUTION_REPORT.md` | New document |
 
-**Not committed (gitignored):**  
+**Not committed (gitignored):**
 `results/stage7_benchtop/fabrication/candidate_02_solid_phase.stl` — deliver
 out-of-band to AM vendor with `stl_export_manifest.json` as the integrity
 record.  Verify with `post_edit_sha256` on receipt.

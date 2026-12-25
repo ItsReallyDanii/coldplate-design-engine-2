@@ -1,8 +1,8 @@
 # Remediated Pipeline Execution Summary
 
-**Date:** 2026-03-06  
-**Engineer:** Execution & Audit Lead  
-**Task:** Execute remediated pipeline and report measured results  
+**Date:** 2026-03-06
+**Engineer:** Execution & Audit Lead
+**Task:** Execute remediated pipeline and report measured results
 
 ---
 
@@ -95,13 +95,18 @@ Required min feature: 0.5 mm
 #### Bug Fix Applied
 ```python
 # BEFORE (WRONG - reads empty dict, defaults to 0.1mm voxel)
-voxel_size_mm = stage3_metadata.get('validation', {}).get('feature_sizes', {}).get('min_channel_diameter_mm', 0.2) / 2.0
+voxel_size_mm = (
+    stage3_metadata.get("validation", {})
+    .get("feature_sizes", {})
+    .get("min_channel_diameter_mm", 0.2)
+    / 2.0
+)
 
 # AFTER (CORRECT - reads from nested provenance)
-stage3_prov = stage3_metadata.get('provenance', {})
-validation = stage3_prov.get('validation', {})
-feature_sizes = validation.get('feature_sizes', {})
-min_channel = feature_sizes.get('min_channel_diameter_mm', 0.0)
+stage3_prov = stage3_metadata.get("provenance", {})
+validation = stage3_prov.get("validation", {})
+feature_sizes = validation.get("feature_sizes", {})
+min_channel = feature_sizes.get("min_channel_diameter_mm", 0.0)
 if min_channel > 0:
     voxel_size_mm = min_channel / 2.0
 else:
@@ -197,10 +202,10 @@ else:
 - **Root cause resolution:** Voxel size increased to 0.25mm → 0.5mm minimum features
 
 ### Stage 7 Gate Criteria
-✓ At least one candidate passes structural screening  
-✓ At least one candidate passes manufacturability screening  
-✓ Geometry provenance traceable to Stage 3  
-✓ Load cases derived from Stage 4/5 simulations  
+✓ At least one candidate passes structural screening
+✓ At least one candidate passes manufacturability screening
+✓ Geometry provenance traceable to Stage 3
+✓ Load cases derived from Stage 4/5 simulations
 
 **Verdict:** Stage 7 benchtop validation is **READY TO PROCEED**
 
@@ -308,6 +313,6 @@ Git SHA: `6fce850f5e63bff80b8838eb2128bffa56b4c83a` (includes Stage 6 bug fix an
 
 ---
 
-**Signed:** Execution Engineer  
-**Date:** 2026-03-06  
+**Signed:** Execution Engineer
+**Date:** 2026-03-06
 **Status:** Execution complete, blocker resolved

@@ -2,9 +2,9 @@
 
 ## Quick Summary
 
-**Purpose:** Planning and scaffolding for Stage 7 manufacturability blocker resolution  
-**Status:** Implementation complete, no execution performed  
-**Risk level:** LOW (parameters only, no algorithm changes)  
+**Purpose:** Planning and scaffolding for Stage 7 manufacturability blocker resolution
+**Status:** Implementation complete, no execution performed
+**Risk level:** LOW (parameters only, no algorithm changes)
 
 ## What's Changed
 
@@ -95,11 +95,11 @@ print('✓ All checks pass')
 
 ## What Was NOT Done (Intentional)
 
-❌ No Stage 3 smoke test execution  
-❌ No Stage 4/5/6 pipeline rerun  
-❌ No actual feature size measurements  
-❌ No verdict changes to existing documents  
-❌ No claims about manufacturability passing  
+❌ No Stage 3 smoke test execution
+❌ No Stage 4/5/6 pipeline rerun
+❌ No actual feature size measurements
+❌ No verdict changes to existing documents
+❌ No claims about manufacturability passing
 
 **Reason:** Separation of concerns. This PR = planning + scaffolding. Next PR = execution + results.
 

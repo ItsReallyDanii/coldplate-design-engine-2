@@ -1,9 +1,9 @@
 # Wave 0 Closure Summary — Stage 7
 
-**Document ID:** STAGE7-AP-001-W0-CLOSE  
-**Date:** 2026-03-06  
-**Scope:** Wave 0 repo/doc closure pass against WAVE0_WAVE1_ACTION_PACKET.md (STAGE7-AP-001)  
-**Candidate:** candidate_02_diamond_2d_s1045  
+**Document ID:** STAGE7-AP-001-W0-CLOSE
+**Date:** 2026-03-06
+**Scope:** Wave 0 repo/doc closure pass against WAVE0_WAVE1_ACTION_PACKET.md (STAGE7-AP-001)
+**Candidate:** candidate_02_diamond_2d_s1045
 **PR branch:** copilot/fix-56597633-1174213630-2c0308d8-bb95-418f-81e3-cd92f43674e8
 
 ---

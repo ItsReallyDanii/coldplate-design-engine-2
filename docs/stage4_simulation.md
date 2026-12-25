@@ -126,7 +126,7 @@ All outputs follow a strict schema with honest labeling:
 
 Every quantity is labeled as:
 - **SIMULATED**: Computed from actual flow solver
-- **GEOMETRIC**: Derived from geometry only  
+- **GEOMETRIC**: Derived from geometry only
 - **PROXY**: Simplified estimate (none in Stage 4)
 - **NOT_COMPUTED**: Not yet implemented
 
@@ -166,14 +166,14 @@ This is **NOT** suitable for:
 
 ## Stage 4 Pass Criteria
 
-✓ Executable code exists  
-✓ Smoke test runs successfully  
-✓ Tests pass (24/24)  
-✓ Stage 3 candidates load correctly  
-✓ Solver converges  
-✓ Outputs are reproducible  
-✓ Quantities are labeled honestly  
-✓ Comparisons use matched conditions  
+✓ Executable code exists
+✓ Smoke test runs successfully
+✓ Tests pass (24/24)
+✓ Stage 3 candidates load correctly
+✓ Solver converges
+✓ Outputs are reproducible
+✓ Quantities are labeled honestly
+✓ Comparisons use matched conditions
 ✓ Documentation states limitations clearly
 
 ## What's Next (Stage 4.5+)

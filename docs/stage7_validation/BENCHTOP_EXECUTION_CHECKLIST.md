@@ -1,11 +1,11 @@
 # Stage 7 Benchtop Execution Checklist — First Physical Run
 
-**Document ID:** STAGE7-EC-001  
-**Date:** 2026-03-06  
-**Status:** READY FOR USE  
-**Candidate:** candidate_02_diamond_2d_s1045  
+**Document ID:** STAGE7-EC-001
+**Date:** 2026-03-06
+**Status:** READY FOR USE
+**Candidate:** candidate_02_diamond_2d_s1045
 **Companion documents:** PREFLIGHT_VERIFICATION.md, RUN_SHEET_CANDIDATE_02.md,
-ARTIFACT_CHECKLIST_PRE_TEST.md, POST_RUN_DATA_INGEST_CHECKLIST.md  
+ARTIFACT_CHECKLIST_PRE_TEST.md, POST_RUN_DATA_INGEST_CHECKLIST.md
 
 > **Scope:** This checklist covers the sequence of actions for the first physical
 > benchtop run only (Phases A and B of the test matrix).  Phases C, D, E are
@@ -16,9 +16,9 @@ ARTIFACT_CHECKLIST_PRE_TEST.md, POST_RUN_DATA_INGEST_CHECKLIST.md
 
 ## 0. Pre-Day Prerequisites (Must Be Complete Before Arriving at Bench)
 
-All items in ARTIFACT_CHECKLIST_PRE_TEST.md must be checked off.  
+All items in ARTIFACT_CHECKLIST_PRE_TEST.md must be checked off.
 PREFLIGHT_VERIFICATION.md Section 1 (instrumentation availability) must be
-complete.  
+complete.
 If any prerequisite is open, **do not proceed**.
 
 ---
@@ -106,11 +106,11 @@ detailed step-by-step procedure.
 
 **Immediate-stop criteria (any trigger → power off, stop flow, document):**
 
-- Visible leak from specimen, fittings, or fixture  
-- T_heater > 95 °C (heater malfunction risk)  
-- R_th > 3× simulation value (> 33.8 K/W)  
-- ΔP > 5× simulation value (> 5000 Pa)  
-- Energy balance η < 80% (severe instrumentation or loss problem)  
+- Visible leak from specimen, fittings, or fixture
+- T_heater > 95 °C (heater malfunction risk)
+- R_th > 3× simulation value (> 33.8 K/W)
+- ΔP > 5× simulation value (> 5000 Pa)
+- Energy balance η < 80% (severe instrumentation or loss problem)
 
 ---
 

@@ -1,9 +1,9 @@
 # Stage 7 Benchtop Validation Plan
 
-**Document ID:** STAGE7-BVP-001  
-**Date:** 2026-03-06  
-**Status:** PROPOSED — RECONCILED PER AUDIT MEMO STAGE7-AUD-001  
-**Author:** Validation Planning Engineer  
+**Document ID:** STAGE7-BVP-001
+**Date:** 2026-03-06
+**Status:** PROPOSED — RECONCILED PER AUDIT MEMO STAGE7-AUD-001
+**Author:** Validation Planning Engineer
 
 > **Reconciliation note (STAGE7-AUD-001, 2026-03-06):** This document has been
 > updated to correct three factual mismatches identified in the audit:
@@ -241,7 +241,7 @@ Both candidates pass manufacturability at the exact threshold (0.5 mm measured =
 | Power meter | ±1% reading | ±0.11 K/W (~1%)² | — |
 | Combined (RSS) | — | ~±1.0% | ~±5.1% |
 
-¹ R_th = (T_heater − T_in) / P_elec. Two TCs in numerator: δR_th = √(2) × 0.5 / P_elec. At P_elec = 25 W: δR_th = 0.028 K/W. As fraction of predicted R_th = 11.27 K/W: 0.25%.  
+¹ R_th = (T_heater − T_in) / P_elec. Two TCs in numerator: δR_th = √(2) × 0.5 / P_elec. At P_elec = 25 W: δR_th = 0.028 K/W. As fraction of predicted R_th = 11.27 K/W: 0.25%.
 ² δR_th / R_th = δP_elec / P_elec = 1%.
 
 ### 8.2 Repeat Count

@@ -81,21 +81,21 @@ Stage 4 is **OPERATIONAL** and meets all acceptance criteria with clearly stated
 ## 4. SIMULATION SCOPE
 
 ### What IS Simulated (Honest)
-✓ **Flow field**: Pressure and velocity from Poisson solver  
-✓ **Pressure drop**: Inlet-to-outlet difference  
-✓ **Flow rate**: Volume flux through domain  
-✓ **Hydraulic resistance**: Flow resistance metric  
-✓ **Flow distribution**: Uniformity and maldistribution  
-✓ **Relative comparison**: Fair ranking across candidates  
+✓ **Flow field**: Pressure and velocity from Poisson solver
+✓ **Pressure drop**: Inlet-to-outlet difference
+✓ **Flow rate**: Volume flux through domain
+✓ **Hydraulic resistance**: Flow resistance metric
+✓ **Flow distribution**: Uniformity and maldistribution
+✓ **Relative comparison**: Fair ranking across candidates
 
 **Method**: Finite-difference pressure Poisson equation with Darcy permeability
 
 ### What is NOT Simulated (Limitations)
-✗ **Thermal coupling**: No heat transfer yet  
-✗ **Turbulence**: Laminar flow assumption  
-✗ **Compressibility**: Incompressible assumption  
-✗ **Transient dynamics**: Steady-state only  
-✗ **Complex physics**: Simplified Darcy model in porous regions  
+✗ **Thermal coupling**: No heat transfer yet
+✗ **Turbulence**: Laminar flow assumption
+✗ **Compressibility**: Incompressible assumption
+✗ **Transient dynamics**: Steady-state only
+✗ **Complex physics**: Simplified Darcy model in porous regions
 
 **Stage 4 is NOT a full CFD solver**. It provides:
 - Comparative performance assessment
@@ -304,13 +304,13 @@ None of these are **blockers** for Stage 4 completion. Stage 4 delivers what it 
 
 Stage 4 successfully advances the repo from verified Stage 3 to real Stage 4 completion with:
 
-✓ Executable flow simulation code  
-✓ Working commands and interface  
-✓ Tests covering all functionality  
-✓ Reproducible outputs with provenance  
-✓ Honest quantity labeling (SIMULATED/GEOMETRIC/NOT_COMPUTED)  
-✓ Fair comparison under matched conditions  
-✓ Clear documentation of scope and limitations  
+✓ Executable flow simulation code
+✓ Working commands and interface
+✓ Tests covering all functionality
+✓ Reproducible outputs with provenance
+✓ Honest quantity labeling (SIMULATED/GEOMETRIC/NOT_COMPUTED)
+✓ Fair comparison under matched conditions
+✓ Clear documentation of scope and limitations
 
 **No fabrication. No overclaims. No disguised proxies.**
 

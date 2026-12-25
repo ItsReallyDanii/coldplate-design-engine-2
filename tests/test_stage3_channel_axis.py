@@ -14,8 +14,9 @@ These tests exist because the original generate_straight_channel_3d placed
 channels as cross-sections in axis 2, perpendicular to flow. Fixed 2026-04-29.
 """
 
-import sys
 import os
+import sys
+
 import numpy as np
 import pytest
 
@@ -23,16 +24,16 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stage3_geometry.channels3d import (
-    generate_straight_channel_3d,
-    generate_serpentine_channel_3d,
     generate_pin_fin_3d,
+    generate_serpentine_channel_3d,
+    generate_straight_channel_3d,
 )
 from stage4_sim.mesh_or_grid import get_inlet_outlet_faces
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _check_inlet_outlet(volume: np.ndarray, label: str):
     """Assert nonzero fluid at inlet and outlet faces."""
@@ -63,8 +64,15 @@ def _check_flow_connectivity(volume: np.ndarray, label: str):
     # Flood fill through 6-connected neighbors
     while stack:
         cz, cy, cx = stack.pop()
-        for dz, dy, dx in [(-1,0,0),(1,0,0),(0,-1,0),(0,1,0),(0,0,-1),(0,0,1)]:
-            nz_, ny_, nx_ = cz+dz, cy+dy, cx+dx
+        for dz, dy, dx in [
+            (-1, 0, 0),
+            (1, 0, 0),
+            (0, -1, 0),
+            (0, 1, 0),
+            (0, 0, -1),
+            (0, 0, 1),
+        ]:
+            nz_, ny_, nx_ = cz + dz, cy + dy, cx + dx
             if 0 <= nz_ < nz and 0 <= ny_ < ny and 0 <= nx_ < nx:
                 if fluid[nz_, ny_, nx_] and not visited[nz_, ny_, nx_]:
                     visited[nz_, ny_, nx_] = True
@@ -81,6 +89,7 @@ def _check_flow_connectivity(volume: np.ndarray, label: str):
 # ---------------------------------------------------------------------------
 # Straight channel tests
 # ---------------------------------------------------------------------------
+
 
 class TestStraightChannelAxis:
     """Regression tests for straight channel flow-axis alignment."""
@@ -151,16 +160,20 @@ class TestStraightChannelAxis:
         outlet_mask = faces["outlet_mask"]
 
         # Inlet/outlet should overlap with fluid
-        assert np.any(vol[inlet_mask]), "No fluid at inlet face per mesh_or_grid convention"
-        assert np.any(vol[outlet_mask]), "No fluid at outlet face per mesh_or_grid convention"
+        assert np.any(vol[inlet_mask]), (
+            "No fluid at inlet face per mesh_or_grid convention"
+        )
+        assert np.any(vol[outlet_mask]), (
+            "No fluid at outlet face per mesh_or_grid convention"
+        )
 
 
 # ---------------------------------------------------------------------------
 # Serpentine channel tests (axis alignment -- no bug, but verify)
 # ---------------------------------------------------------------------------
 
-class TestSerpentineChannelAxis:
 
+class TestSerpentineChannelAxis:
     def test_inlet_outlet_have_fluid(self):
         vol, _ = generate_serpentine_channel_3d(
             params={"channel_width_px": 3, "num_passes": 3},
@@ -182,8 +195,8 @@ class TestSerpentineChannelAxis:
 # Pin-fin tests (axis alignment -- no bug, but verify)
 # ---------------------------------------------------------------------------
 
-class TestPinFinAxis:
 
+class TestPinFinAxis:
     def test_inlet_outlet_have_fluid(self):
         vol, _ = generate_pin_fin_3d(
             params={"pin_diameter_px": 3, "nx_pins": 3, "ny_pins": 3},
@@ -207,30 +220,77 @@ class TestPinFinAxis:
 
 if __name__ == "__main__":
     print("Running channel-axis regression tests...\n")
-    
+
     # Quick inline runner for environments without pytest
     passed = 0
     failed = 0
-    
+
     tests = [
-        ("straight_10_inlet", lambda: TestStraightChannelAxis().test_inlet_has_fluid(10)),
-        ("straight_10_outlet", lambda: TestStraightChannelAxis().test_outlet_has_fluid(10)),
-        ("straight_10_connected", lambda: TestStraightChannelAxis().test_flow_connectivity(10)),
-        ("straight_20_inlet", lambda: TestStraightChannelAxis().test_inlet_has_fluid(20)),
-        ("straight_20_outlet", lambda: TestStraightChannelAxis().test_outlet_has_fluid(20)),
-        ("straight_20_connected", lambda: TestStraightChannelAxis().test_flow_connectivity(20)),
-        ("straight_40_inlet", lambda: TestStraightChannelAxis().test_inlet_has_fluid(40)),
-        ("straight_40_outlet", lambda: TestStraightChannelAxis().test_outlet_has_fluid(40)),
-        ("straight_40_connected", lambda: TestStraightChannelAxis().test_flow_connectivity(40)),
-        ("straight_span_flow_axis", lambda: TestStraightChannelAxis().test_channels_span_flow_axis()),
-        ("straight_porosity", lambda: TestStraightChannelAxis().test_porosity_reasonable()),
-        ("straight_mesh_convention", lambda: TestStraightChannelAxis().test_consistent_with_mesh_or_grid_convention()),
-        ("serpentine_inlet_outlet", lambda: TestSerpentineChannelAxis().test_inlet_outlet_have_fluid()),
-        ("serpentine_connected", lambda: TestSerpentineChannelAxis().test_flow_connectivity()),
-        ("pin_fin_inlet_outlet", lambda: TestPinFinAxis().test_inlet_outlet_have_fluid()),
+        (
+            "straight_10_inlet",
+            lambda: TestStraightChannelAxis().test_inlet_has_fluid(10),
+        ),
+        (
+            "straight_10_outlet",
+            lambda: TestStraightChannelAxis().test_outlet_has_fluid(10),
+        ),
+        (
+            "straight_10_connected",
+            lambda: TestStraightChannelAxis().test_flow_connectivity(10),
+        ),
+        (
+            "straight_20_inlet",
+            lambda: TestStraightChannelAxis().test_inlet_has_fluid(20),
+        ),
+        (
+            "straight_20_outlet",
+            lambda: TestStraightChannelAxis().test_outlet_has_fluid(20),
+        ),
+        (
+            "straight_20_connected",
+            lambda: TestStraightChannelAxis().test_flow_connectivity(20),
+        ),
+        (
+            "straight_40_inlet",
+            lambda: TestStraightChannelAxis().test_inlet_has_fluid(40),
+        ),
+        (
+            "straight_40_outlet",
+            lambda: TestStraightChannelAxis().test_outlet_has_fluid(40),
+        ),
+        (
+            "straight_40_connected",
+            lambda: TestStraightChannelAxis().test_flow_connectivity(40),
+        ),
+        (
+            "straight_span_flow_axis",
+            lambda: TestStraightChannelAxis().test_channels_span_flow_axis(),
+        ),
+        (
+            "straight_porosity",
+            lambda: TestStraightChannelAxis().test_porosity_reasonable(),
+        ),
+        (
+            "straight_mesh_convention",
+            lambda: (
+                TestStraightChannelAxis().test_consistent_with_mesh_or_grid_convention()
+            ),
+        ),
+        (
+            "serpentine_inlet_outlet",
+            lambda: TestSerpentineChannelAxis().test_inlet_outlet_have_fluid(),
+        ),
+        (
+            "serpentine_connected",
+            lambda: TestSerpentineChannelAxis().test_flow_connectivity(),
+        ),
+        (
+            "pin_fin_inlet_outlet",
+            lambda: TestPinFinAxis().test_inlet_outlet_have_fluid(),
+        ),
         ("pin_fin_connected", lambda: TestPinFinAxis().test_flow_connectivity()),
     ]
-    
+
     for name, fn in tests:
         try:
             fn()
@@ -239,9 +299,16 @@ if __name__ == "__main__":
         except AssertionError as e:
             print(f"  FAIL  {name}: {e}")
             failed += 1
-        except Exception as e:
+        except (
+            RuntimeError,
+            ValueError,
+            TypeError,
+            KeyError,
+            IndexError,
+            OSError,
+        ) as e:
             print(f"  ERROR {name}: {type(e).__name__}: {e}")
             failed += 1
-    
+
     print(f"\n{passed} passed, {failed} failed out of {len(tests)} tests")
     sys.exit(1 if failed > 0 else 0)

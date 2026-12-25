@@ -4,13 +4,14 @@ Defines data structures for configuration, geometry parameters,
 metric results, and sweep outputs.
 """
 
-from dataclasses import dataclass, field, asdict
-from typing import Dict, List, Optional, Any
+from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any, Dict, List, Optional
 
 
 class BaselineFamily(Enum):
     """Baseline geometry families."""
+
     STRAIGHT_CHANNEL = "straight_channel"
     SERPENTINE_CHANNEL = "serpentine_channel"
     PIN_FIN = "pin_fin"
@@ -21,6 +22,7 @@ class BaselineFamily(Enum):
 
 class MetricCategory(Enum):
     """Metric categories for honest labeling."""
+
     GEOMETRIC = "geometric"
     FLOW_PROXY = "flow_proxy"
     HEAT_PROXY = "heat_proxy"
@@ -29,16 +31,17 @@ class MetricCategory(Enum):
 @dataclass
 class GridConfig:
     """Grid configuration for 2D mask generation."""
+
     nx: int
     ny: int
     dx: float  # meters
     dy: float  # meters
-    
+
     @property
     def width(self) -> float:
         """Grid width in meters."""
         return self.nx * self.dx
-    
+
     @property
     def height(self) -> float:
         """Grid height in meters."""
@@ -48,11 +51,12 @@ class GridConfig:
 @dataclass
 class BaselineParams:
     """Parameters for baseline geometry generation."""
+
     family: BaselineFamily
     grid: GridConfig
     seed: int
     params: Dict[str, Any] = field(default_factory=dict)
-    
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
         result = {
@@ -72,6 +76,7 @@ class BaselineParams:
 @dataclass
 class MetricDefinition:
     """Definition of a single metric."""
+
     name: str
     category: MetricCategory
     units: Optional[str]
@@ -79,7 +84,7 @@ class MetricDefinition:
     is_proxy: bool
     assumptions: List[str] = field(default_factory=list)
     limitations: List[str] = field(default_factory=list)
-    
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
         return {
@@ -96,9 +101,10 @@ class MetricDefinition:
 @dataclass
 class MetricResult:
     """Result for a single metric."""
+
     value: float
     definition: MetricDefinition
-    
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
         return {
@@ -113,17 +119,20 @@ class MetricResult:
 @dataclass
 class EvaluationResult:
     """Complete evaluation result for a single mask."""
+
     mask_id: str
     baseline_params: Optional[BaselineParams]
     metrics: Dict[str, MetricResult]
     timestamp: str
     warnings: List[str] = field(default_factory=list)
-    
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
         return {
             "mask_id": self.mask_id,
-            "baseline_params": self.baseline_params.to_dict() if self.baseline_params else None,
+            "baseline_params": self.baseline_params.to_dict()
+            if self.baseline_params
+            else None,
             "metrics": {k: v.to_dict() for k, v in self.metrics.items()},
             "timestamp": self.timestamp,
             "warnings": self.warnings,
@@ -133,13 +142,14 @@ class EvaluationResult:
 @dataclass
 class SweepConfig:
     """Configuration for a parameter sweep."""
+
     output_dir: str
     grid: GridConfig
     families: List[BaselineFamily]
     param_ranges: Dict[str, List[Any]]
     seed_start: int = 0
     num_samples_per_config: int = 1
-    
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
         return {
@@ -160,12 +170,13 @@ class SweepConfig:
 @dataclass
 class SweepManifest:
     """Manifest for a completed sweep run."""
+
     timestamp: str
     git_sha: Optional[str]
     config: SweepConfig
     num_evaluations: int
     metric_schema_version: str
-    
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
         return {

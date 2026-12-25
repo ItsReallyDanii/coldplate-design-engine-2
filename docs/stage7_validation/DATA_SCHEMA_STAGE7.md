@@ -1,9 +1,9 @@
 # Stage 7 Data Schema
 
-**Document ID:** STAGE7-DS-001  
-**Date:** 2026-03-06  
-**Status:** PROPOSED — RECONCILED PER AUDIT MEMO STAGE7-AUD-001  
-**Companion to:** BENCHTOP_VALIDATION_PLAN.md, ARTIFACT_LAYOUT.md  
+**Document ID:** STAGE7-DS-001
+**Date:** 2026-03-06
+**Status:** PROPOSED — RECONCILED PER AUDIT MEMO STAGE7-AUD-001
+**Companion to:** BENCHTOP_VALIDATION_PLAN.md, ARTIFACT_LAYOUT.md
 
 > **Reconciliation note (STAGE7-AUD-001, 2026-03-06):** Section 6 (simulation reference
 > schema) adds `heat_flux_w_m2`, `total_power_w`, and `simulation_domain_mm` fields to

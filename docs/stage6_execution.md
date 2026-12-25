@@ -179,9 +179,9 @@ Edit requirements in `cli.py`:
 
 ```python
 requirements = {
-    'min_wall_thickness_mm': 0.5,  # Minimum wall thickness
-    'min_feature_size_mm': 0.5,    # Minimum channel diameter
-    'max_unsupported_mm': 10.0     # Maximum unsupported span
+    "min_wall_thickness_mm": 0.5,  # Minimum wall thickness
+    "min_feature_size_mm": 0.5,  # Minimum channel diameter
+    "max_unsupported_mm": 10.0,  # Maximum unsupported span
 }
 ```
 
@@ -192,9 +192,9 @@ Edit `src/stage6_structural/material_models.py`:
 ```python
 def get_custom_material() -> Dict[str, Any]:
     return {
-        'name': 'Custom Material',
-        'E_gpa': ...,
-        'yield_strength_mpa': ...,
+        "name": "Custom Material",
+        "E_gpa": ...,
+        "yield_strength_mpa": ...,
         # etc.
     }
 ```

@@ -1,11 +1,11 @@
 # Stage 7 Post-Run Data Ingest Checklist
 
-**Document ID:** STAGE7-DI-001  
-**Date:** 2026-03-06  
-**Status:** READY FOR USE  
-**Candidate:** candidate_02_diamond_2d_s1045  
+**Document ID:** STAGE7-DI-001
+**Date:** 2026-03-06
+**Status:** READY FOR USE
+**Candidate:** candidate_02_diamond_2d_s1045
 **Companion documents:** ARTIFACT_LAYOUT.md, DATA_SCHEMA_STAGE7.md,
-BENCHTOP_EXECUTION_CHECKLIST.md  
+BENCHTOP_EXECUTION_CHECKLIST.md
 
 > **Purpose:** Define exactly what must be saved back to the repository after
 > each test session.  Complete this checklist immediately after leaving the

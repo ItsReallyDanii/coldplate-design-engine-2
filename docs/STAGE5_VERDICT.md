@@ -81,23 +81,23 @@ Stage 5 is **OPERATIONAL** and meets all acceptance criteria with clearly stated
 
 ### What IS Simulated (Honest)
 
-✓ **Temperature field**: From thermal conduction solver with convection  
-✓ **Peak temperature**: Maximum temperature in domain  
-✓ **Average temperature**: Mean solid/fluid temperatures  
-✓ **Thermal resistance**: Effective R_th from heat input  
-✓ **Temperature uniformity**: Spread and coefficient of variation  
-✓ **Flow-informed convection**: Using Stage 4 velocity field  
+✓ **Temperature field**: From thermal conduction solver with convection
+✓ **Peak temperature**: Maximum temperature in domain
+✓ **Average temperature**: Mean solid/fluid temperatures
+✓ **Thermal resistance**: Effective R_th from heat input
+✓ **Temperature uniformity**: Spread and coefficient of variation
+✓ **Flow-informed convection**: Using Stage 4 velocity field
 
 **Method**: Finite-difference thermal conduction with flow-informed convective coupling
 
 ### What is NOT Simulated (Limitations)
 
-✗ **Fluid energy equation**: Coolant temperature assumed constant  
-✗ **Full conjugate heat transfer**: Simplified convection only  
-✗ **Radiation**: No radiative heat transfer  
-✗ **Turbulence**: Simplified convective correlation  
-✗ **Transient dynamics**: Steady-state only  
-✗ **Phase change**: No boiling or condensation  
+✗ **Fluid energy equation**: Coolant temperature assumed constant
+✗ **Full conjugate heat transfer**: Simplified convection only
+✗ **Radiation**: No radiative heat transfer
+✗ **Turbulence**: Simplified convective correlation
+✗ **Transient dynamics**: Steady-state only
+✗ **Phase change**: No boiling or condensation
 
 **Stage 5 is NOT a full CHT solver**. It provides:
 - Comparative thermal performance ranking
@@ -114,28 +114,28 @@ Stage 5 is **OPERATIONAL** and meets all acceptance criteria with clearly stated
 ## 5. REPORTED QUANTITIES AND LABELING CHECK
 
 ### SIMULATED Thermal Quantities (from Stage 5 solver)
-✓ Temperature statistics (peak, mean, solid/fluid)  
-✓ Thermal resistance (K/W)  
-✓ Temperature uniformity (CV, spread)  
-✓ All labeled with `"label": "SIMULATED"` and `method` field  
+✓ Temperature statistics (peak, mean, solid/fluid)
+✓ Thermal resistance (K/W)
+✓ Temperature uniformity (CV, spread)
+✓ All labeled with `"label": "SIMULATED"` and `method` field
 
 ### FLOW_SIMULATED Quantities (from Stage 4)
-✓ Pressure drop  
-✓ Flow rate  
-✓ Hydraulic resistance  
-✓ Velocity statistics  
-✓ Flow uniformity  
-✓ All carried forward with `"label": "FLOW_SIMULATED"` preserved  
+✓ Pressure drop
+✓ Flow rate
+✓ Hydraulic resistance
+✓ Velocity statistics
+✓ Flow uniformity
+✓ All carried forward with `"label": "FLOW_SIMULATED"` preserved
 
 ### GEOMETRIC Quantities (from Stage 3)
-✓ Porosity  
-✓ Domain/fluid volumes  
-✓ All carried forward with `"label": "GEOMETRIC"` preserved  
+✓ Porosity
+✓ Domain/fluid volumes
+✓ All carried forward with `"label": "GEOMETRIC"` preserved
 
 ### NOT_COMPUTED Quantities
 ✗ None misrepresented - all limitations clearly documented
 
-**Labeling Check: PASS**  
+**Labeling Check: PASS**
 All quantities honestly labeled. No proxies disguised as simulated results.
 
 ---
@@ -154,45 +154,45 @@ All quantities honestly labeled. No proxies disguised as simulated results.
 **Winner:** candidate_02_diamond_2d_s1045 (0.5% lower thermal resistance)
 
 ### Matched Conditions Verified
-✓ Same heat flux (1 MW/m²)  
-✓ Same inlet temperature (25°C)  
-✓ Same material properties  
-✓ Same convective coupling method  
-✓ Same solver settings  
+✓ Same heat flux (1 MW/m²)
+✓ Same inlet temperature (25°C)
+✓ Same material properties
+✓ Same convective coupling method
+✓ Same solver settings
 
 ---
 
 ## 7. TEST STATUS
 
-**Tests implemented:** 14  
-**Tests passing:** 14  
+**Tests implemented:** 14
+**Tests passing:** 14
 **Pass rate:** 100%
 
 ### Test Categories
-1. **Case Loading** (3 tests): PASS  
+1. **Case Loading** (3 tests): PASS
    - Stage 4 summary loading
    - Candidate loading with geometry reconstruction
    - Top-k candidate selection
 
-2. **Boundary Conditions** (3 tests): PASS  
+2. **Boundary Conditions** (3 tests): PASS
    - Matched thermal BC retrieval
    - Convective coefficient estimation
    - Matched condition verification
 
-3. **Thermal Solver** (2 tests): PASS  
+3. **Thermal Solver** (2 tests): PASS
    - Smoke test with convergence
    - Deterministic behavior verification
 
-4. **Metrics** (2 tests): PASS  
+4. **Metrics** (2 tests): PASS
    - Temperature statistics computation
    - Thermal resistance calculation
 
-5. **Comparison** (3 tests): PASS  
+5. **Comparison** (3 tests): PASS
    - Candidate ranking
    - Comparison metrics computation
    - Matched condition verification
 
-6. **Integration** (1 test): PASS  
+6. **Integration** (1 test): PASS
    - Full end-to-end pipeline
 
 ---
@@ -221,19 +221,19 @@ pytest tests/test_stage5_thermal.py -v
 
 ## 9. STAGE GATE CHECKLIST
 
-✅ **Executable Stage 5 code exists**: 11 modules implemented  
-✅ **Documented commands work**: Smoke test passes, CLI functional  
-✅ **Candidates can be thermally evaluated**: 2/2 candidates successfully processed  
-✅ **Outputs are reproducible**: Deterministic solver confirmed by tests  
-✅ **Tests exist and pass**: 14/14 tests passing  
-✅ **Quantities labeled honestly**: All labels verified (SIMULATED/FLOW_SIMULATED/GEOMETRIC)  
-✅ **Comparisons are fair**: Matched conditions enforced and verified  
+✅ **Executable Stage 5 code exists**: 11 modules implemented
+✅ **Documented commands work**: Smoke test passes, CLI functional
+✅ **Candidates can be thermally evaluated**: 2/2 candidates successfully processed
+✅ **Outputs are reproducible**: Deterministic solver confirmed by tests
+✅ **Tests exist and pass**: 14/14 tests passing
+✅ **Quantities labeled honestly**: All labels verified (SIMULATED/FLOW_SIMULATED/GEOMETRIC)
+✅ **Comparisons are fair**: Matched conditions enforced and verified
 
 ### Additional Criteria Met
-✅ **Thermal solver functional**: Converges reliably on test cases  
-✅ **Flow coupling implemented**: Uses Stage 4 velocity for convection  
-✅ **Documentation complete**: Honest scope and limitations clearly stated  
-✅ **Provenance maintained**: Full traceability chain from Stage 2→5  
+✅ **Thermal solver functional**: Converges reliably on test cases
+✅ **Flow coupling implemented**: Uses Stage 4 velocity for convection
+✅ **Documentation complete**: Honest scope and limitations clearly stated
+✅ **Provenance maintained**: Full traceability chain from Stage 2→5
 
 **STAGE GATE: PASS**
 

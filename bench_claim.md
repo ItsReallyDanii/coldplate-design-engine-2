@@ -1,7 +1,7 @@
 # bench_claim.md — Strongest Honest Testable Claim
 
-**Date:** 2026-03-30  
-**Evidence standard:** Per AGENT_MISSION.md  
+**Date:** 2026-03-30
+**Evidence standard:** Per AGENT_MISSION.md
 
 ---
 

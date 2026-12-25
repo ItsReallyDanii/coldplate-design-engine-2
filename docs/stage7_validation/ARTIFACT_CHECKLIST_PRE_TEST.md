@@ -1,10 +1,10 @@
 # Stage 7 Artifact Checklist — Pre-Test Day Requirements
 
-**Document ID:** STAGE7-AC-001  
-**Date:** 2026-03-06  
-**Status:** READY FOR USE  
-**Candidate:** candidate_02_diamond_2d_s1045  
-**Companion documents:** BENCHTOP_EXECUTION_CHECKLIST.md, ARTIFACT_LAYOUT.md  
+**Document ID:** STAGE7-AC-001
+**Date:** 2026-03-06
+**Status:** READY FOR USE
+**Candidate:** candidate_02_diamond_2d_s1045
+**Companion documents:** BENCHTOP_EXECUTION_CHECKLIST.md, ARTIFACT_LAYOUT.md
 
 > **Scope:** Every item below must exist and be verified before test day.
 > Nothing here implies fabrication is complete; items marked NOT PROCURED /

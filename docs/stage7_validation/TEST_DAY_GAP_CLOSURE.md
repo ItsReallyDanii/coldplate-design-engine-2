@@ -1,11 +1,11 @@
 # Stage 7 Test-Day Gap-Closure Memo
 
-**Document ID:** STAGE7-GC-001  
-**Date:** 2026-03-06  
-**Status:** DRAFT — FOR REVIEW BEFORE TEST DAY  
-**Candidate:** candidate_02_diamond_2d_s1045  
+**Document ID:** STAGE7-GC-001
+**Date:** 2026-03-06
+**Status:** DRAFT — FOR REVIEW BEFORE TEST DAY
+**Candidate:** candidate_02_diamond_2d_s1045
 **Companion documents:** ARTIFACT_CHECKLIST_PRE_TEST.md, PREFLIGHT_VERIFICATION.md,
-INSTRUMENTATION_AND_SENSORS.md, DATA_SCHEMA_STAGE7.md  
+INSTRUMENTATION_AND_SENSORS.md, DATA_SCHEMA_STAGE7.md
 
 > **Scope:** This memo identifies which of the 24 outstanding items in
 > ARTIFACT_CHECKLIST_PRE_TEST.md (as of 2026-03-06) block test execution, which
@@ -216,7 +216,7 @@ All six blocks must be GO to proceed.  One NO in any block halts the session.
 | F-4 | η_fixture ≥ 80% at 50 W | η_fixture_50 = _____ % | ☐ |
 | F-5 | Results recorded in `calibration/fixture_loss_cal.json` | File exists and is committed or staged | ☐ |
 
-**Block F verdict:** ☐ GO  ☐ NO-GO  
+**Block F verdict:** ☐ GO  ☐ NO-GO
 (If any η_fixture < 80%, fix fixture and re-run calibration before installing specimen.)
 
 ---

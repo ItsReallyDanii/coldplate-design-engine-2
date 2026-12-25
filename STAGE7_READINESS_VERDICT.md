@@ -1,8 +1,8 @@
 # Stage 7 Readiness Verdict: Benchtop Validation Planning
 
-**Date:** 2026-03-06  
-**Reviewer:** Prototype-Readiness Lead  
-**Task:** Determine benchtop validation readiness from Stage 6 screening results  
+**Date:** 2026-03-06
+**Reviewer:** Prototype-Readiness Lead
+**Task:** Determine benchtop validation readiness from Stage 6 screening results
 
 ---
 
@@ -102,7 +102,7 @@ Current smoke test shows manufacturability failures, but these are artifacts of 
 **To be determined.** Both candidates show excellent structural and thermal performance. Final prototype shortlist depends on manufacturability screening with actual geometry.
 
 **Best-case scenario:** Both candidates pass real manufacturability screening → 2 prototypes
-**Expected scenario:** At least one candidate passes → 1-2 prototypes  
+**Expected scenario:** At least one candidate passes → 1-2 prototypes
 **Worst-case scenario:** Both fail real manufacturability → iterate geometry parameters in Stage 3
 
 ---
@@ -676,10 +676,10 @@ Required deliverables:
 
 ## SIGNATURE
 
-**Prepared by:** Prototype-Readiness Lead  
-**Date:** 2026-03-06  
-**Review Status:** Ready for stakeholder review  
-**Next Review:** After Stage 6 real geometry screening complete  
+**Prepared by:** Prototype-Readiness Lead
+**Date:** 2026-03-06
+**Review Status:** Ready for stakeholder review
+**Next Review:** After Stage 6 real geometry screening complete
 
 ---
 
@@ -693,14 +693,14 @@ Required deliverables:
 def reconstruct_volume_from_stage3(stage3_metadata: Dict[str, Any]) -> np.ndarray:
     """
     Reconstruct volume array from Stage 3 geometry metadata.
-    
+
     This is a SIMPLIFIED reconstruction for screening purposes.
     For real geometry, we would load the actual voxel data.
     """
     # For screening, create synthetic volume with correct porosity
     # In real implementation, would load actual geometry
     volume = np.random.random((nx, ny, nz)) < porosity
-    
+
     return volume
 ```
 

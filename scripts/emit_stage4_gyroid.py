@@ -15,10 +15,10 @@ Run from coldplate-design-engine root:
     python scripts/emit_stage4_gyroid.py
 """
 
-import sys
 import json
-import time
 import subprocess
+import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,26 +29,26 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from stage3_geometry import tpms3d
 from stage4_sim import (
-    mesh_or_grid,
-    solver,
     boundary_conditions,
+    mesh_or_grid,
     metrics,
+    solver,
 )
 
 # === Constants — identical to Diamond full-run ===
-GRID_SHAPE   = (50, 50, 50)   # nx, ny, nz
-VOXEL_SIZE   = 0.1            # mm
-RESOLUTION   = 50
-OUTPUT_ROOT  = Path("results/stage4_sim_full")
+GRID_SHAPE = (50, 50, 50)  # nx, ny, nz
+VOXEL_SIZE = 0.1  # mm
+RESOLUTION = 50
+OUTPUT_ROOT = Path("results/stage4_sim_full")
 CANDIDATE_ID = "candidate_gyroid_3d_s0000"
-TIMESTAMP    = datetime.now(timezone.utc).isoformat()
+TIMESTAMP = datetime.now(timezone.utc).isoformat()
 
 # === Gyroid parameters (tuned to hit porosity gate) ===
 # threshold=0.0 on 50x50x50, wavelength_px=15.5 → solid fraction ≈ 0.44 at 3D level
 # Validated below before running solver.
 GYROID_PARAMS = {
-    "threshold":    -0.24,
-    "wavelength_px": 15.513267309547823,   # identical to Diamond cand01 wavelength
+    "threshold": -0.24,
+    "wavelength_px": 15.513267309547823,  # identical to Diamond cand01 wavelength
 }
 
 # === Porosity inclusion gate (spec §3 criterion 2) ===
@@ -61,14 +61,15 @@ def get_git_sha():
     try:
         r = subprocess.run(
             ["git", "rev-parse", "HEAD"],
-            capture_output=True, text=True, timeout=5,
-            cwd=str(Path(__file__).parent.parent)
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+            cwd=str(Path(__file__).parent.parent),
         )
-        if r.returncode == 0:
-            return r.stdout.strip()
-    except Exception:
-        pass
-    return "unknown"
+        return r.stdout.strip()
+    except (subprocess.SubprocessError, OSError):
+        return "unknown"
 
 
 def compute_solid_fraction_z25(vx: np.ndarray, vy: np.ndarray) -> float:
@@ -78,7 +79,9 @@ def compute_solid_fraction_z25(vx: np.ndarray, vy: np.ndarray) -> float:
     return float(solid_mask.sum()) / solid_mask.size
 
 
-def compute_transverse_max_ratio(vx: np.ndarray, vy: np.ndarray, vz: np.ndarray) -> float:
+def compute_transverse_max_ratio(
+    vx: np.ndarray, vy: np.ndarray, vz: np.ndarray
+) -> float:
     """transverse_max_ratio = max(|vx|, |vy|) / mean(|vz|) at z=25."""
     vx25 = vx[:, :, 25]
     vy25 = vy[:, :, 25]
@@ -113,7 +116,6 @@ def main():
     # volume is (nz, ny, nx), values: 1=fluid, 0=solid
     n_total = volume.size
     n_fluid = int(np.sum(volume == 1))
-    n_solid = int(np.sum(volume == 0))
     vol_porosity = n_fluid / n_total
     print(f"  Volume shape: {volume.shape}")
     print(f"  3D porosity (fluid fraction): {vol_porosity:.4f}")
@@ -124,7 +126,7 @@ def main():
     # tpms3d returns (nz, ny, nx); mesh_or_grid expects (nx, ny, nz)
     # ------------------------------------------------------------------
     print("\n[2] Setting up simulation grid...")
-    volume_for_grid = np.transpose(volume, (2, 1, 0))   # (nz,ny,nx) -> (nx,ny,nz)
+    volume_for_grid = np.transpose(volume, (2, 1, 0))  # (nz,ny,nx) -> (nx,ny,nz)
     grid = mesh_or_grid.setup_simulation_grid(volume_for_grid, voxel_size_mm=VOXEL_SIZE)
     print(f"  Grid shape   : {grid['shape']}")
     print(f"  Grid porosity: {grid['porosity']:.4f}")
@@ -162,8 +164,12 @@ def main():
     porosity_pass = sf_lo <= solid_frac_z25 <= sf_hi
     transverse_pass = transverse_ratio > 1e-4
 
-    print(f"  solid_fraction@z=25   : {solid_frac_z25:.4f}  gate [{sf_lo},{sf_hi}]  -> {'PASS' if porosity_pass else 'FAIL'}")
-    print(f"  transverse_max_ratio  : {transverse_ratio:.6f}  gate >1e-4            -> {'PASS' if transverse_pass else 'FAIL'}")
+    print(
+        f"  solid_fraction@z=25   : {solid_frac_z25:.4f}  gate [{sf_lo},{sf_hi}]  -> {'PASS' if porosity_pass else 'FAIL'}"
+    )
+    print(
+        f"  transverse_max_ratio  : {transverse_ratio:.6f}  gate >1e-4            -> {'PASS' if transverse_pass else 'FAIL'}"
+    )
 
     if not porosity_pass:
         print("\n  FAIL: POROSITY GATE FAILED. Artifact NOT written.")
@@ -227,7 +233,11 @@ def main():
                         "porosity": vol_porosity,
                         "height_mm": RESOLUTION * VOXEL_SIZE,
                         "resolution": RESOLUTION,
-                        "dimensions": {"nx": RESOLUTION, "ny": RESOLUTION, "nz": RESOLUTION},
+                        "dimensions": {
+                            "nx": RESOLUTION,
+                            "ny": RESOLUTION,
+                            "nz": RESOLUTION,
+                        },
                         "candidate_rank": None,
                         "candidate_seed": 0,
                         "candidate_family": "gyroid_2d",

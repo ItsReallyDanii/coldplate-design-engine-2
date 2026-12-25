@@ -1,18 +1,18 @@
 # Stage 7 Preflight Verification List
 
-**Document ID:** STAGE7-PF-001  
-**Date:** 2026-03-06  
-**Status:** READY FOR USE — complete before test day  
-**Candidate:** candidate_02_diamond_2d_s1045  
-**Companion documents:** BENCHTOP_EXECUTION_CHECKLIST.md, RUN_SHEET_CANDIDATE_02.md  
+**Document ID:** STAGE7-PF-001
+**Date:** 2026-03-06
+**Status:** READY FOR USE — complete before test day
+**Candidate:** candidate_02_diamond_2d_s1045
+**Companion documents:** BENCHTOP_EXECUTION_CHECKLIST.md, RUN_SHEET_CANDIDATE_02.md
 
 > **Purpose:** Confirm that all bench-side readiness conditions are satisfied
 > before the first heater power-on.  All five sections must be signed off.
 > This document is a one-time pre-test check, not a recurring procedure.
 
-Completed by: _____________________________  
-Date: _____________________________  
-Countersigned by: _____________________________  
+Completed by: _____________________________
+Date: _____________________________
+Countersigned by: _____________________________
 
 ---
 
@@ -165,9 +165,9 @@ installing the specimen.  Do not proceed to Phase A until η_fixture ≥ 80%.
 **Section 4 sign-off:** Fixture-loss calibration complete; results in
 `calibration/fixture_loss_cal.json`; η_fixture ≥ 80% at all power levels.
 
-η_fixture_10 = _____ %  
-η_fixture_25 = _____ %  
-η_fixture_50 = _____ %  
+η_fixture_10 = _____ %
+η_fixture_25 = _____ %
+η_fixture_50 = _____ %
 
 Signature: _____________________________  Date/Time: _____________________________
 

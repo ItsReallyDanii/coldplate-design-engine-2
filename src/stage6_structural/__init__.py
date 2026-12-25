@@ -31,4 +31,4 @@ Fail criteria: Candidates show clear structural failure modes, extreme
 deflections, or manufacturability problems that invalidate the design.
 """
 
-__version__ = '1.0.0'
+__version__ = "1.0.0"

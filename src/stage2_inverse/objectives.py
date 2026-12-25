@@ -4,31 +4,32 @@ All objectives are based on Stage 1 proxy metrics.
 Proxy metrics are clearly labeled and limitations documented.
 """
 
-from dataclasses import dataclass, field
-from typing import Dict, List, Any, Callable
-import numpy as np
-import sys
 import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+import sys
+from dataclasses import dataclass, field
+from typing import Any, Dict, List
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from stage1_2d.schemas import MetricResult
 
 
 @dataclass
 class ObjectiveTerm:
     """Single objective term."""
+
     name: str
     metric_name: str
     weight: float
     goal: str  # "maximize" or "minimize"
     is_proxy: bool = True
     description: str = ""
-    
+
     def compute_score(self, metric_value: float) -> float:
         """Compute score contribution.
-        
+
         For maximization: score = weight * value
         For minimization: score = -weight * value
-        
+
         Returns:
             Contribution to total score (higher is better)
         """
@@ -38,7 +39,7 @@ class ObjectiveTerm:
             return -self.weight * metric_value
         else:
             raise ValueError(f"Invalid goal: {self.goal}")
-    
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
         return {
@@ -54,6 +55,7 @@ class ObjectiveTerm:
 @dataclass
 class Constraint:
     """Single constraint definition."""
+
     name: str
     metric_name: str
     constraint_type: str  # "min", "max", or "range"
@@ -62,10 +64,10 @@ class Constraint:
     hard: bool = True  # If True, violation means invalid; if False, apply penalty
     penalty_weight: float = 1000.0  # Penalty weight for soft constraints
     description: str = ""
-    
+
     def check(self, metric_value: float) -> bool:
         """Check if constraint is satisfied.
-        
+
         Returns:
             True if satisfied, False if violated
         """
@@ -77,19 +79,19 @@ class Constraint:
             return self.threshold_min <= metric_value <= self.threshold_max
         else:
             raise ValueError(f"Invalid constraint type: {self.constraint_type}")
-    
+
     def compute_penalty(self, metric_value: float) -> float:
         """Compute penalty for constraint violation.
-        
+
         Returns:
             Penalty value (0 if satisfied, positive if violated)
         """
         if self.check(metric_value):
             return 0.0
-        
+
         if self.hard:
-            return float('inf')  # Hard constraint violation
-        
+            return float("inf")  # Hard constraint violation
+
         # Soft constraint - compute penalty based on violation magnitude
         if self.constraint_type == "min":
             violation = self.threshold_min - metric_value
@@ -102,9 +104,9 @@ class Constraint:
                 violation = metric_value - self.threshold_max
         else:
             violation = 0.0
-        
+
         return self.penalty_weight * abs(violation)
-    
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
         return {
@@ -122,17 +124,18 @@ class Constraint:
 @dataclass
 class ObjectiveFunction:
     """Complete objective function with terms and constraints."""
+
     objective_terms: List[ObjectiveTerm]
     constraints: List[Constraint] = field(default_factory=list)
     name: str = "stage2_objective"
     description: str = ""
-    
+
     def evaluate(self, metrics: Dict[str, MetricResult]) -> Dict[str, Any]:
         """Evaluate objective function on metrics.
-        
+
         Args:
             metrics: Dictionary of metric results from Stage 1
-            
+
         Returns:
             Dictionary with:
                 - total_score: Overall score (higher is better)
@@ -143,7 +146,7 @@ class ObjectiveFunction:
         """
         objective_breakdown = {}
         total_objective = 0.0
-        
+
         # Compute objective terms
         for term in self.objective_terms:
             if term.metric_name not in metrics:
@@ -157,35 +160,39 @@ class ObjectiveFunction:
                 "goal": term.goal,
             }
             total_objective += score
-        
+
         # Check constraints
         constraint_violations = []
         total_penalty = 0.0
         is_valid = True
-        
+
         for constraint in self.constraints:
             if constraint.metric_name not in metrics:
-                raise ValueError(f"Metric {constraint.metric_name} not found in results")
+                raise ValueError(
+                    f"Metric {constraint.metric_name} not found in results"
+                )
             metric_value = metrics[constraint.metric_name].value
             penalty = constraint.compute_penalty(metric_value)
-            
+
             if penalty > 0:
-                constraint_violations.append({
-                    "name": constraint.name,
-                    "metric": constraint.metric_name,
-                    "value": metric_value,
-                    "threshold_min": constraint.threshold_min,
-                    "threshold_max": constraint.threshold_max,
-                    "penalty": penalty,
-                    "hard": constraint.hard,
-                })
+                constraint_violations.append(
+                    {
+                        "name": constraint.name,
+                        "metric": constraint.metric_name,
+                        "value": metric_value,
+                        "threshold_min": constraint.threshold_min,
+                        "threshold_max": constraint.threshold_max,
+                        "penalty": penalty,
+                        "hard": constraint.hard,
+                    }
+                )
                 total_penalty += penalty
                 if constraint.hard:
                     is_valid = False
-        
+
         # Final score = objective - penalties
         total_score = total_objective - total_penalty
-        
+
         return {
             "total_score": total_score,
             "total_objective": total_objective,
@@ -194,7 +201,7 @@ class ObjectiveFunction:
             "total_penalty": total_penalty,
             "is_valid": is_valid,
         }
-    
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
         return {
@@ -207,7 +214,7 @@ class ObjectiveFunction:
 
 def create_default_objective() -> ObjectiveFunction:
     """Create default objective function for Stage 2.
-    
+
     Default objective:
     - Maximize heat_exchange_area_proxy (primary goal)
     - Minimize hydraulic_resistance_proxy (secondary goal)
@@ -215,7 +222,7 @@ def create_default_objective() -> ObjectiveFunction:
     - Constrain: porosity in reasonable range
     - Constrain: no excessive dead zones
     - Constrain: minimum feature sizes above manufacturing threshold
-    
+
     Returns:
         ObjectiveFunction configured with default Stage 2 goals
     """
@@ -226,7 +233,7 @@ def create_default_objective() -> ObjectiveFunction:
             weight=1.0,
             goal="maximize",
             is_proxy=True,
-            description="Maximize heat exchange area proxy (NOT real heat transfer)"
+            description="Maximize heat exchange area proxy (NOT real heat transfer)",
         ),
         ObjectiveTerm(
             name="hydraulic_performance",
@@ -234,10 +241,10 @@ def create_default_objective() -> ObjectiveFunction:
             weight=0.5,
             goal="minimize",
             is_proxy=True,
-            description="Minimize hydraulic resistance proxy (NOT real pressure drop)"
+            description="Minimize hydraulic resistance proxy (NOT real pressure drop)",
         ),
     ]
-    
+
     constraints = [
         Constraint(
             name="flow_connected",
@@ -245,7 +252,7 @@ def create_default_objective() -> ObjectiveFunction:
             constraint_type="min",
             threshold_min=0.5,
             hard=True,
-            description="Flow must be reasonably connected from inlet to outlet"
+            description="Flow must be reasonably connected from inlet to outlet",
         ),
         Constraint(
             name="porosity_range",
@@ -254,7 +261,7 @@ def create_default_objective() -> ObjectiveFunction:
             threshold_min=0.3,
             threshold_max=0.8,
             hard=True,
-            description="Porosity must be in reasonable range for cold plate"
+            description="Porosity must be in reasonable range for cold plate",
         ),
         Constraint(
             name="dead_zone_limit",
@@ -263,7 +270,7 @@ def create_default_objective() -> ObjectiveFunction:
             threshold_max=0.3,
             hard=False,
             penalty_weight=500.0,
-            description="Penalize excessive dead zones (soft constraint)"
+            description="Penalize excessive dead zones (soft constraint)",
         ),
         Constraint(
             name="min_fluid_feature",
@@ -272,14 +279,14 @@ def create_default_objective() -> ObjectiveFunction:
             threshold_min=2.0,
             hard=False,
             penalty_weight=200.0,
-            description="Penalize features below manufacturing threshold (soft)"
+            description="Penalize features below manufacturing threshold (soft)",
         ),
     ]
-    
+
     return ObjectiveFunction(
         objective_terms=objective_terms,
         constraints=constraints,
         name="default_stage2_objective",
         description="Default Stage 2 objective: maximize heat_exchange_area_proxy, "
-                    "minimize hydraulic_resistance_proxy, enforce basic constraints"
+        "minimize hydraulic_resistance_proxy, enforce basic constraints",
     )

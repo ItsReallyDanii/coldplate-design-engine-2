@@ -1,9 +1,9 @@
 # Stage 7 Artifact Layout
 
-**Document ID:** STAGE7-AL-001  
-**Date:** 2026-03-06  
-**Status:** PROPOSED  
-**Companion to:** DATA_SCHEMA_STAGE7.md  
+**Document ID:** STAGE7-AL-001
+**Date:** 2026-03-06
+**Status:** PROPOSED
+**Companion to:** DATA_SCHEMA_STAGE7.md
 
 ---
 

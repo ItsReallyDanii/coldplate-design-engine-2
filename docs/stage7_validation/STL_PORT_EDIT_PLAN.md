@@ -1,9 +1,9 @@
 # STL Port-Edit Readiness Plan — candidate_02_diamond_2d_s1045
 
-**Document ID:** STAGE7-PE-001  
-**Date:** 2026-03-06  
-**Status:** ACTIVE — blocking AM vendor transmission  
-**Candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)  
+**Document ID:** STAGE7-PE-001
+**Date:** 2026-03-06
+**Status:** ACTIVE — blocking AM vendor transmission
+**Candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)
 **Companion documents:** FABRICATION_HANDOFF_READY.md (STAGE7-FH-001),
 AM_BUILD_SPECIFICATION.md (STAGE7-AM-001), WAVE0_CLOSURE_SUMMARY.md (STAGE7-AP-001-W0-CLOSE)
 
@@ -95,7 +95,7 @@ objectives are imposed.
 
 ### 3.1 Preparation
 
-1. Reproduce the STL from the repo if the file is not already present locally:  
+1. Reproduce the STL from the repo if the file is not already present locally:
    Run `python src/stage3_geometry/cli.py smoke` then execute the solid-phase
    export step documented in `stl_export_manifest.json`
    (`generation_method` field).  Verify the SHA-256 of the output matches
@@ -125,14 +125,14 @@ objectives are imposed.
 
 ### 3.3 Port geometry addition
 
-6. For each port (inlet and outlet):  
+6. For each port (inlet and outlet):
    a. Add a cylindrical boss (≥ 3 mm inner diameter, wall thickness and
       height per test-team discretion) positioned at the selected face,
-      centered on the channel entry point identified in step 4–5.  
-   b. Merge the boss with the existing solid body (Boolean union).  
+      centered on the channel entry point identified in step 4–5.
+   b. Merge the boss with the existing solid body (Boolean union).
    c. Remove the solid material at the bore to open the connection to the
       internal channel (Boolean subtract of the bore cylinder from the
-      solid body).  
+      solid body).
    d. Verify the bore passes through the exterior face and connects to the
       enclosed void region.
 

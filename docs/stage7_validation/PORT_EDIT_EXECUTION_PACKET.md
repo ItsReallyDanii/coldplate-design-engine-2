@@ -1,13 +1,13 @@
 # Port Edit Execution Packet — candidate_02_diamond_2d_s1045
 
-**Document ID:** STAGE7-PE-002  
-**Date:** 2026-03-06  
-**Status:** ACTIVE — execution readiness package for STL port addition  
-**Candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)  
-**Companion documents:**  
-- STL_PORT_EDIT_PLAN.md (STAGE7-PE-001) — source plan this packet translates  
-- FABRICATION_HANDOFF_READY.md (STAGE7-FH-001)  
-- AM_BUILD_SPECIFICATION.md (STAGE7-AM-001)  
+**Document ID:** STAGE7-PE-002
+**Date:** 2026-03-06
+**Status:** ACTIVE — execution readiness package for STL port addition
+**Candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)
+**Companion documents:**
+- STL_PORT_EDIT_PLAN.md (STAGE7-PE-001) — source plan this packet translates
+- FABRICATION_HANDOFF_READY.md (STAGE7-FH-001)
+- AM_BUILD_SPECIFICATION.md (STAGE7-AM-001)
 - WAVE0_CLOSURE_SUMMARY.md (STAGE7-AP-001-W0-CLOSE)
 
 > **Scope discipline:** This document translates STAGE7-PE-001 into a

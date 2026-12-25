@@ -1,12 +1,12 @@
 # AM Build Specification — candidate_02_diamond_2d_s1045
 
-**Document ID:** STAGE7-AM-001  
-**Date:** 2026-03-06  
-**Status:** DRAFT — for vendor RFQ and order placement (OI-05)  
-**Candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)  
-**Specimen IDs:** S7-C02-001 (primary), S7-C02-002 (repeat)  
-**STL reference:** `results/stage7_benchtop/fabrication/candidate_02_solid_phase.stl`  
-**STL manifest:** `results/stage7_benchtop/fabrication/stl_export_manifest.json`  
+**Document ID:** STAGE7-AM-001
+**Date:** 2026-03-06
+**Status:** DRAFT — for vendor RFQ and order placement (OI-05)
+**Candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)
+**Specimen IDs:** S7-C02-001 (primary), S7-C02-002 (repeat)
+**STL reference:** `results/stage7_benchtop/fabrication/candidate_02_solid_phase.stl`
+**STL manifest:** `results/stage7_benchtop/fabrication/stl_export_manifest.json`
 **Companion documents:** WAVE0_WAVE1_ACTION_PACKET.md (STAGE7-AP-001),
 BENCHTOP_VALIDATION_PLAN.md, OPEN_ITEMS_CLOSURE_ORDER.md (STAGE7-OI-001)
 

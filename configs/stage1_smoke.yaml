@@ -22,25 +22,25 @@ param_ranges:
   straight_channel:
     num_channels: [4]
     channel_width_fraction: [0.5]
-  
+
   serpentine_channel:
     channel_width_px: [10]
     turn_radius_px: [15]
     num_passes: [3]
-  
+
   pin_fin:
     pin_diameter_px: [8]
     pin_spacing_px: [25]
     offset_rows: [true]
-  
+
   gyroid_2d:
     wavelength_px: [25]
     threshold: [0.0]
-  
+
   diamond_2d:
     wavelength_px: [25]
     threshold: [0.0]
-  
+
   primitive_2d:
     wavelength_px: [25]
     threshold: [0.0]

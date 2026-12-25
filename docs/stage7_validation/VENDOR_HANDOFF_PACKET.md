@@ -1,10 +1,10 @@
 # Vendor Handoff Packet — candidate_02_diamond_2d_s1045
 
-**Document ID:** STAGE7-VHP-001  
-**Date:** 2026-03-06  
-**Auditor:** Release-audit engineer (automated verification pass)  
-**Candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)  
-**Specimen IDs:** S7-C02-001 (primary), S7-C02-002 (repeat)  
+**Document ID:** STAGE7-VHP-001
+**Date:** 2026-03-06
+**Auditor:** Release-audit engineer (automated verification pass)
+**Candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)
+**Specimen IDs:** S7-C02-001 (primary), S7-C02-002 (repeat)
 **Repo HEAD at audit:** `f4b7d8f8767e667c2788dbf0b12caf0032488200`
 
 ---

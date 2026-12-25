@@ -1,13 +1,13 @@
 # Run Sheet — candidate_02_diamond_2d_s1045 — Stage 7 Benchtop
 
-**Document ID:** STAGE7-RS-C02-001  
-**Date:** 2026-03-06  
-**Status:** READY FOR USE — test has not yet been performed  
-**Candidate:** candidate_02_diamond_2d_s1045  
-**Specimen ID:** S7-C02-001 (primary), S7-C02-002 (backup if needed)  
-**Operator:** ___________________________  
-**Date of run:** ___________________________  
-**Bench location:** ___________________________  
+**Document ID:** STAGE7-RS-C02-001
+**Date:** 2026-03-06
+**Status:** READY FOR USE — test has not yet been performed
+**Candidate:** candidate_02_diamond_2d_s1045
+**Specimen ID:** S7-C02-001 (primary), S7-C02-002 (backup if needed)
+**Operator:** ___________________________
+**Date of run:** ___________________________
+**Bench location:** ___________________________
 
 ---
 

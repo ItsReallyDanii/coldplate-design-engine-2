@@ -1,9 +1,9 @@
 # Camber Stage 7 Workload Template
 
-**Document ID:** STAGE7-CW-001  
-**Date:** 2026-03-06  
-**Status:** PROPOSED (DEFERRED — see Section 4)  
-**Companion to:** BENCHTOP_VALIDATION_PLAN.md  
+**Document ID:** STAGE7-CW-001
+**Date:** 2026-03-06
+**Status:** PROPOSED (DEFERRED — see Section 4)
+**Companion to:** BENCHTOP_VALIDATION_PLAN.md
 
 ---
 

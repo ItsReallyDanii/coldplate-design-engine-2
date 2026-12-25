@@ -102,14 +102,14 @@ Stage 5 uses **matched thermal boundary conditions** for fair comparison:
 
 ```python
 {
-    'heat_flux_w_m2': 1e6,          # 1 MW/m² heat flux (chip side)
-    'inlet_temperature_c': 25.0,     # 25°C coolant inlet
-    'k_solid_w_m_k': 200.0,          # Aluminum thermal conductivity
-    'k_fluid_w_m_k': 0.6,            # Water thermal conductivity
-    'rho_fluid_kg_m3': 1000.0,       # Water density
-    'cp_fluid_j_kg_k': 4180.0,       # Water specific heat
-    'mu_fluid_pa_s': 0.001,          # Water viscosity
-    'use_flow_informed_h': True      # Use Stage 4 velocity for convection
+    "heat_flux_w_m2": 1e6,  # 1 MW/m² heat flux (chip side)
+    "inlet_temperature_c": 25.0,  # 25°C coolant inlet
+    "k_solid_w_m_k": 200.0,  # Aluminum thermal conductivity
+    "k_fluid_w_m_k": 0.6,  # Water thermal conductivity
+    "rho_fluid_kg_m3": 1000.0,  # Water density
+    "cp_fluid_j_kg_k": 4180.0,  # Water specific heat
+    "mu_fluid_pa_s": 0.001,  # Water viscosity
+    "use_flow_informed_h": True,  # Use Stage 4 velocity for convection
 }
 ```
 

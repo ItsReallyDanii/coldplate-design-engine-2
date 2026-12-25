@@ -20,4 +20,3 @@
 
 ## Geometry rules to promote to hard constraints
 - Track rules that should become design constraints (e.g., overhang angles, aspect ratios, fillet radii, minimum ligament between channels).
-

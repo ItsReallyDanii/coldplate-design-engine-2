@@ -40,4 +40,3 @@ After all three outputs exist:
 - roles disagree on what counts as success
 - no one can state the minimum measurement set
 - the lab request requires resources beyond the defined test
-

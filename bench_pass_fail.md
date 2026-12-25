@@ -1,8 +1,8 @@
 # bench_pass_fail.md — Pass / Ambiguous / Fail Thresholds
 
-**Date:** 2026-03-30  
-**Evidence standard:** Per AGENT_MISSION.md  
-**Threshold basis:** ASSUMED (provisional) — see justification below  
+**Date:** 2026-03-30
+**Evidence standard:** Per AGENT_MISSION.md
+**Threshold basis:** ASSUMED (provisional) — see justification below
 
 ---
 
@@ -30,7 +30,7 @@ The tighter bands are not defensible at this stage. The bands below reflect what
 | **FAIL** | > 338 K/W or unmeasurable | > 30× | Pipeline's physics model is fundamentally misleading at this geometry scale. |
 | **IMMEDIATE STOP** | T_base > 150 °C at 4 W | — | Thermal runaway. Disconnect heater. Root cause before retry. |
 
-**What PASS means:** The geometry works and the simulation is in the right ballpark. Justifies investment in higher-fidelity modeling.  
+**What PASS means:** The geometry works and the simulation is in the right ballpark. Justifies investment in higher-fidelity modeling.
 **What PASS does NOT mean:** The simulation is quantitatively accurate or production-ready.
 
 ---
@@ -74,18 +74,18 @@ The tighter bands are not defensible at this stage. The bands below reflect what
 ```
 IF structural_integrity == FAIL:
     VERDICT = FAIL (fabrication/design defect)
-    
+
 ELIF flow_continuity == FAIL:
     VERDICT = FAIL (geometry non-functional)
-    
+
 ELIF R_th in PASS band AND ΔP == PASS:
     VERDICT = PASS (pipeline is directionally useful)
-    
+
 ELIF R_th in AMBIGUOUS band:
     VERDICT = AMBIGUOUS (further investigation needed)
-    ACTION = Re-run simulation at fabrication domain, 
+    ACTION = Re-run simulation at fabrication domain,
              add contact resistance, compare
-    
+
 ELIF R_th in FAIL band:
     VERDICT = FAIL (pipeline physics model misleading)
     ACTION = Root cause analysis required

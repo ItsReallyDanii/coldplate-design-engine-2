@@ -1,9 +1,9 @@
 # Stage 7 Test Matrix
 
-**Document ID:** STAGE7-TM-001  
-**Date:** 2026-03-06  
-**Status:** PROPOSED — RECONCILED PER AUDIT MEMO STAGE7-AUD-001  
-**Companion to:** BENCHTOP_VALIDATION_PLAN.md  
+**Document ID:** STAGE7-TM-001
+**Date:** 2026-03-06
+**Status:** PROPOSED — RECONCILED PER AUDIT MEMO STAGE7-AUD-001
+**Companion to:** BENCHTOP_VALIDATION_PLAN.md
 
 > **Reconciliation note (STAGE7-AUD-001, 2026-03-06):** Section 1 corrects the simulation
 > domain (2 mm, not 5 mm).  Section 5.1 adds a non-physicality caveat to the 44.02 LPM

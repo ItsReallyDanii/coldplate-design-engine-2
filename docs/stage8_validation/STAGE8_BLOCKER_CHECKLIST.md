@@ -1,9 +1,9 @@
 # Stage 8 Blocker Checklist — candidate_02_diamond_2d_s1045
 
-**Document ID:** STAGE8-BLK-001  
-**Date:** 2026-03-06  
-**Candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)  
-**Source:** STAGE8-EP-001 (STAGE8_ENTRY_PACKET.md §3, §4, §6)  
+**Document ID:** STAGE8-BLK-001
+**Date:** 2026-03-06
+**Candidate:** candidate_02_diamond_2d_s1045 (Diamond TPMS, 2D-promoted)
+**Source:** STAGE8-EP-001 (STAGE8_ENTRY_PACKET.md §3, §4, §6)
 **Verdict at source:** BLOCKED — physical testing cannot begin until all items below are resolved
 
 ---

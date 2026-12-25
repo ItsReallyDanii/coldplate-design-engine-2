@@ -3,68 +3,66 @@
 Handles saving/loading results, manifests, and comparisons.
 """
 
-import json
 import csv
+import json
 import os
-from typing import List, Dict, Any
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Dict, List
 
 
 def save_jsonl(results: List[Dict[str, Any]], filepath: str):
     """Save results as JSONL (one JSON object per line).
-    
+
     Args:
         results: List of result dictionaries
         filepath: Output file path
     """
     os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    
-    with open(filepath, 'w') as f:
+
+    with open(filepath, "w") as f:
         for result in results:
             json.dump(result, f)
-            f.write('\n')
-    
+            f.write("\n")
+
     print(f"Saved {len(results)} results to {filepath}")
 
 
 def save_json(data: Dict[str, Any], filepath: str):
     """Save dictionary as JSON.
-    
+
     Args:
         data: Dictionary to save
         filepath: Output file path
     """
     os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    
-    with open(filepath, 'w') as f:
+
+    with open(filepath, "w") as f:
         json.dump(data, f, indent=2)
-    
+
     print(f"Saved JSON to {filepath}")
 
 
 def save_text(text: str, filepath: str):
     """Save text to file.
-    
+
     Args:
         text: Text content
         filepath: Output file path
     """
     os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    
-    with open(filepath, 'w') as f:
+
+    with open(filepath, "w") as f:
         f.write(text)
-    
+
     print(f"Saved text to {filepath}")
 
 
 def save_best_candidates_csv(
-    candidates: List[Dict[str, Any]],
-    filepath: str,
-    method_name: str = ""
+    candidates: List[Dict[str, Any]], filepath: str, method_name: str = ""
 ):
     """Save best candidates to CSV.
-    
+
     Args:
         candidates: List of candidate result dictionaries
         filepath: Output CSV path
@@ -73,10 +71,10 @@ def save_best_candidates_csv(
     if not candidates:
         print(f"No candidates to save to {filepath}")
         return
-    
+
     os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    
-    with open(filepath, 'w', newline='') as f:
+
+    with open(filepath, "w", newline="") as f:
         # Determine columns
         fieldnames = [
             "rank",
@@ -90,7 +88,7 @@ def save_best_candidates_csv(
             "seed",
             "mask_id",
         ]
-        
+
         # Add parameter columns (collect all unique param names)
         all_param_names = set()
         for cand in candidates:
@@ -98,7 +96,7 @@ def save_best_candidates_csv(
                 all_param_names.update(cand["params"].keys())
         param_names = sorted(all_param_names)
         fieldnames.extend([f"param_{p}" for p in param_names])
-        
+
         # Add key metrics
         key_metrics = [
             "porosity",
@@ -108,10 +106,10 @@ def save_best_candidates_csv(
             "dead_zone_fraction",
         ]
         fieldnames.extend(key_metrics)
-        
-        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction='ignore')
+
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
-        
+
         for i, cand in enumerate(candidates):
             row = {
                 "rank": i + 1,
@@ -125,19 +123,19 @@ def save_best_candidates_csv(
                 "seed": cand.get("seed", ""),
                 "mask_id": cand.get("mask_id", ""),
             }
-            
+
             # Add parameters
             if "params" in cand:
                 for param_name in param_names:
                     row[f"param_{param_name}"] = cand["params"].get(param_name, "")
-            
+
             # Add metrics
             if "metrics" in cand:
                 for metric in key_metrics:
                     row[metric] = cand["metrics"].get(metric, "")
-            
+
             writer.writerow(row)
-    
+
     print(f"Saved {len(candidates)} candidates to {filepath}")
 
 
@@ -148,10 +146,10 @@ def create_run_manifest(
     budget: int,
     seed: int,
     num_evaluations: int,
-    git_sha: str = None
+    git_sha: str = None,
 ) -> Dict[str, Any]:
     """Create run manifest.
-    
+
     Args:
         method_name: Name of optimization method
         search_space_dict: Search space configuration
@@ -160,7 +158,7 @@ def create_run_manifest(
         seed: Random seed
         num_evaluations: Actual number of evaluations performed
         git_sha: Git commit SHA
-        
+
     Returns:
         Manifest dictionary
     """
@@ -175,21 +173,21 @@ def create_run_manifest(
         "search_space": search_space_dict,
         "objective": objective_dict,
     }
-    
+
     return manifest
 
 
 def load_jsonl(filepath: str) -> List[Dict[str, Any]]:
     """Load JSONL file.
-    
+
     Args:
         filepath: Path to JSONL file
-        
+
     Returns:
         List of dictionaries
     """
     results = []
-    with open(filepath, 'r') as f:
+    with open(filepath) as f:
         for line in f:
             if line.strip():
                 results.append(json.loads(line))
@@ -198,7 +196,7 @@ def load_jsonl(filepath: str) -> List[Dict[str, Any]]:
 
 def ensure_output_dir(output_dir: str):
     """Ensure output directory exists.
-    
+
     Args:
         output_dir: Output directory path
     """

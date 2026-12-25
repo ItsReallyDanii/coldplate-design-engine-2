@@ -1,15 +1,15 @@
 # Stage 7 Wave 0 / Wave 1 Action Packet
 
-**Document ID:** STAGE7-AP-001  
-**Date:** 2026-03-06  
-**Status:** ACTIVE — first-closure packet  
+**Document ID:** STAGE7-AP-001
+**Date:** 2026-03-06
+**Status:** ACTIVE — first-closure packet
 **Scope:** Converts OPEN_ITEMS_CLOSURE_ORDER.md (STAGE7-OI-001) Wave 0 and Wave 1
 items into per-item closure actions with owner assignments, dependencies, and
-verifiable closure evidence.  
+verifiable closure evidence.
 **Companion documents:** OPEN_ITEMS_CLOSURE_ORDER.md (STAGE7-OI-001),
 ARTIFACT_CHECKLIST_PRE_TEST.md (STAGE7-AC-001), DATA_SCHEMA_STAGE7.md
 (STAGE7-DS-001), PREFLIGHT_VERIFICATION.md (STAGE7-PF-001),
-STAGE7_VALIDATION_AUDIT_MEMO.md (STAGE7-AUD-001)  
+STAGE7_VALIDATION_AUDIT_MEMO.md (STAGE7-AUD-001)
 **Candidate:** candidate_02_diamond_2d_s1045
 
 > **Scope discipline:** This document introduces no code changes, no new

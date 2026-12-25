@@ -22,4 +22,3 @@ Definitions below favor junction-to-coolant conventions unless otherwise specifi
 
 ## Structural screening metrics
 - Provisional: Record von Mises stress, displacement, or safety factor under coolant pressure and thermal loads when reported. Note boundary conditions and material properties; treat derived pass/fail thresholds as provisional unless the source cites standards.
-

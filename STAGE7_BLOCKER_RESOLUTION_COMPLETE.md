@@ -1,7 +1,7 @@
 # Stage 7 Blocker Resolution: Task Completion Report
 
-**Date:** 2026-03-06  
-**Task:** Close the exact blocker identified in the Stage 7 readiness analysis  
+**Date:** 2026-03-06
+**Task:** Close the exact blocker identified in the Stage 7 readiness analysis
 **Status:** ✅ **COMPLETED**
 
 ---
@@ -108,7 +108,7 @@ python src/stage3_geometry/cli.py smoke
 **Code diff:**
 ```python
 # NEW: Load actual geometry
-raw_path = exports.get('raw', None)
+raw_path = exports.get("raw", None)
 if raw_path and os.path.exists(raw_path):
     volume = np.load(raw_path)
     volume = volume.astype(bool)

@@ -25,10 +25,10 @@ Hard constraints:
   - No scientific claims
 """
 
-import sys
 import json
-import time
 import subprocess
+import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -38,34 +38,37 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from stage4_sim import (
-    mesh_or_grid,
-    solver,
     boundary_conditions,
+    mesh_or_grid,
     metrics,
-    io,
-    provenance as prov_mod,
+    solver,
 )
 
 # Grid settings: identical to existing full-run candidates
-GRID_SHAPE = (50, 50, 50)        # nx, ny, nz
-VOXEL_SIZE_MM = 0.1              # matches existing full-run artifacts
+GRID_SHAPE = (50, 50, 50)  # nx, ny, nz
+VOXEL_SIZE_MM = 0.1  # matches existing full-run artifacts
 OUTPUT_DIR = Path("results/stage4_sim_full")
 TIMESTAMP = datetime.now(timezone.utc).isoformat()
 
 
 def get_git_sha():
     try:
-        r = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
-        if r.returncode == 0:
-            return r.stdout.strip()
-    except Exception:
-        pass
-    return "unknown"
+        r = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        return r.stdout.strip()
+    except (subprocess.SubprocessError, OSError):
+        return "unknown"
 
 
 # ======================================================================
 # Geometry constructors
 # ======================================================================
+
 
 def make_uniform_channel(nx=50, ny=50, nz=50) -> np.ndarray:
     """All-fluid volume. Flow is unobstructed in every voxel. (1=fluid, 0=solid)"""
@@ -85,11 +88,11 @@ def make_single_obstruction(nx=50, ny=50, nz=50) -> np.ndarray:
 
     # Central block dimensions: 20% of x/y, 60% of z
     x_start = int(nx * 0.40)
-    x_end   = int(nx * 0.60)
+    x_end = int(nx * 0.60)
     y_start = int(ny * 0.40)
-    y_end   = int(ny * 0.60)
+    y_end = int(ny * 0.60)
     z_start = int(nz * 0.20)
-    z_end   = int(nz * 0.80)
+    z_end = int(nz * 0.80)
 
     vol[x_start:x_end, y_start:y_end, z_start:z_end] = 0
     return vol
@@ -98,6 +101,7 @@ def make_single_obstruction(nx=50, ny=50, nz=50) -> np.ndarray:
 # ======================================================================
 # Provenance builder (bridge-compatible fields)
 # ======================================================================
+
 
 def build_control_provenance(
     candidate_id: str,
@@ -136,7 +140,7 @@ def build_control_provenance(
         "schema_version": "1.0",
         "candidate_id": candidate_id,
         "git_sha": git_sha,
-        "control_type": geometry_type,   # extra field for bridge audits
+        "control_type": geometry_type,  # extra field for bridge audits
         "stage3_source": {
             # Control geometries have no real Stage 3 predecessor.
             # Bridge-required fields are filled with control metadata.
@@ -146,7 +150,7 @@ def build_control_provenance(
                 "schema_version": "1.0",
                 "stage2_source": {
                     "rank": None,
-                    "family": geometry_type,      # e.g. "uniform_channel"
+                    "family": geometry_type,  # e.g. "uniform_channel"
                     "seed": None,
                     "mask_id": candidate_id,
                     "total_score": None,
@@ -159,7 +163,7 @@ def build_control_provenance(
                         "n_solid": n_solid,
                         "n_fluid": n_fluid,
                         "porosity": round(porosity, 6),
-                    }
+                    },
                 },
                 "promotion": {
                     "volume_metadata": {
@@ -179,16 +183,16 @@ def build_control_provenance(
                     "porosity": round(porosity, 6),
                     "connectivity": {
                         "num_fluid_components": 1,
-                        "note": "control geometry — connectivity not validated"
-                    }
-                }
+                        "note": "control geometry — connectivity not validated",
+                    },
+                },
             },
             "metadata": {
                 "candidate_id": candidate_id,
                 "control": True,
                 "geometry_type": geometry_type,
                 "description": geometry_description,
-            }
+            },
         },
         "simulation": {
             "grid": {
@@ -215,6 +219,7 @@ def build_control_provenance(
 # ======================================================================
 # Runner
 # ======================================================================
+
 
 def run_control(
     name: str,
@@ -304,6 +309,7 @@ def run_control(
 # Main
 # ======================================================================
 
+
 def main():
     print("=== Stage 4 Control Artifact Emitter ===")
     print(f"Output dir: {OUTPUT_DIR.resolve()}")
@@ -350,7 +356,9 @@ def main():
         print(f"\n  {r['name']}")
         print(f"    velocity_field.npz: shape={r['shape']}, converged={r['converged']}")
         print(f"    porosity: {r['porosity']:.4f}")
-        print(f"    ΔP: {r['pressure_drop_pa']:.2f} Pa, Q: {r['flow_rate_lpm']:.4f} L/min")
+        print(
+            f"    ΔP: {r['pressure_drop_pa']:.2f} Pa, Q: {r['flow_rate_lpm']:.4f} L/min"
+        )
         print(f"    vel: {r['vel_path']}")
         print(f"    prov: {r['prov_path']}")
 
@@ -359,7 +367,9 @@ def main():
     print("Both contain velocity_field.npz (keys: vx, vy, vz) and provenance.json")
     print("No bridge schema changes required.")
     print("G5 test: run bridge on baseline_uniform_channel_ctrl, verify theta_std ≈ 0")
-    print("G6 test: run bridge on baseline_single_obstruction_ctrl, verify theta_std > 0")
+    print(
+        "G6 test: run bridge on baseline_single_obstruction_ctrl, verify theta_std > 0"
+    )
     print("\nDone.")
 
 

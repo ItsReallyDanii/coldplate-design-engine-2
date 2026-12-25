@@ -1,8 +1,8 @@
 # Stage 7 Geometry Remediation: Implementation Summary
 
-**Date:** 2026-03-06  
-**PR:** geometry-remediation-planning  
-**Status:** IMPLEMENTED (scaffolding only, no execution)  
+**Date:** 2026-03-06
+**PR:** geometry-remediation-planning
+**Status:** IMPLEMENTED (scaffolding only, no execution)
 
 ---
 
@@ -10,10 +10,10 @@
 
 This PR implements **planning and scaffolding** for geometry remediation to resolve the Stage 7 manufacturability blocker.
 
-**Current blocker:** 0.2mm min features fail 0.5mm requirement (BLOCK verdict)  
-**Remediation:** Increase voxel size to 0.25mm, reduce resolution to 20 (smoke test)  
-**Expected outcome:** 0.5mm min features (2 voxels × 0.25mm) to meet Stage 6 requirement  
-**Status:** Code ready for execution (next PR)  
+**Current blocker:** 0.2mm min features fail 0.5mm requirement (BLOCK verdict)
+**Remediation:** Increase voxel size to 0.25mm, reduce resolution to 20 (smoke test)
+**Expected outcome:** 0.5mm min features (2 voxels × 0.25mm) to meet Stage 6 requirement
+**Status:** Code ready for execution (next PR)
 
 ---
 
@@ -46,10 +46,10 @@ Proposed: 20 voxels × 0.25mm/voxel = 5.0mm domain, 0.5mm min features (PASS)
 
 **Constants defined:**
 ```python
-VOXEL_SIZE_MM = 0.25          # Was 0.1mm
-SMOKE_RESOLUTION = 20         # Was 50
-DEFAULT_RESOLUTION = 40       # Was 100
-EXPECTED_MIN_FEATURE_MM = 0.5 # Derived: 2 × 0.25mm
+VOXEL_SIZE_MM = 0.25  # Was 0.1mm
+SMOKE_RESOLUTION = 20  # Was 50
+DEFAULT_RESOLUTION = 40  # Was 100
+EXPECTED_MIN_FEATURE_MM = 0.5  # Derived: 2 × 0.25mm
 ```
 
 **Functions provided:**
@@ -74,20 +74,20 @@ EXPECTED_MIN_FEATURE_MM = 0.5 # Derived: 2 × 0.25mm
 ```python
 # OLD:
 config = {
-    'resolution': 50,
-    'height_mm': 2.0,
+    "resolution": 50,
+    "height_mm": 2.0,
 }
 voxel_size = 0.1  # hardcoded
 
 # NEW:
 smoke_cfg = geom_config.get_smoke_config()
 config = {
-    'resolution': smoke_cfg['resolution'],      # 20
-    'height_mm': smoke_cfg['height_mm'],        # 2.0
-    'voxel_size_mm': smoke_cfg['voxel_size_mm'], # 0.25
-    'remediation': geom_config.get_remediation_info(),
+    "resolution": smoke_cfg["resolution"],  # 20
+    "height_mm": smoke_cfg["height_mm"],  # 2.0
+    "voxel_size_mm": smoke_cfg["voxel_size_mm"],  # 0.25
+    "remediation": geom_config.get_remediation_info(),
 }
-voxel_size = config['voxel_size_mm']  # from config
+voxel_size = config["voxel_size_mm"]  # from config
 ```
 
 **Changes in `run_promote()`:**
@@ -260,10 +260,10 @@ Total: ~5 min (was ~10 min)
 
 ### NO HIGH RISK
 
-✗ Geometry generation logic unchanged  
-✗ TPMS parametric equations unchanged  
-✗ Stage 2 optimization validity maintained  
-✗ No new dependencies or libraries  
+✗ Geometry generation logic unchanged
+✗ TPMS parametric equations unchanged
+✗ Stage 2 optimization validity maintained
+✗ No new dependencies or libraries
 
 ---
 
@@ -290,7 +290,7 @@ Total: ~5 min (was ~10 min)
    ```bash
    python src/stage3_geometry/cli.py smoke
    ```
-   
+
 2. Verify geometry outputs
    - Check volume.npy shape (20×20×20)
    - Measure actual feature sizes
@@ -437,35 +437,35 @@ By checking provenance['remediation']['version']
 
 ### What This PR Accomplishes
 
-✓ **Technical analysis:** Root cause identified, 5 options evaluated  
-✓ **Recommended path:** Minimal viable fix (resolution=20, voxel=0.25mm)  
-✓ **Risk assessment:** LOW risk (parameters only)  
-✓ **Code scaffolding:** Configuration module, CLI integration, defaults updated  
-✓ **Provenance:** Remediation tracking for future comparison  
-✓ **Validation:** Mathematical proof of 0.5mm achievement  
+✓ **Technical analysis:** Root cause identified, 5 options evaluated
+✓ **Recommended path:** Minimal viable fix (resolution=20, voxel=0.25mm)
+✓ **Risk assessment:** LOW risk (parameters only)
+✓ **Code scaffolding:** Configuration module, CLI integration, defaults updated
+✓ **Provenance:** Remediation tracking for future comparison
+✓ **Validation:** Mathematical proof of 0.5mm achievement
 
 ### What This PR Does NOT Claim
 
-✗ Manufacturability now passes (no execution yet)  
-✗ Stage 7 unblocked (no verdict update yet)  
-✗ Performance maintained (no measurements yet)  
-✗ Fabrication ready (next phase required)  
+✗ Manufacturability now passes (no execution yet)
+✗ Stage 7 unblocked (no verdict update yet)
+✗ Performance maintained (no measurements yet)
+✗ Fabrication ready (next phase required)
 
 ### Confidence Level
 
-**Implementation:** HIGH (code complete, validated, tested)  
-**Expected outcome:** HIGH (geometric certainty: 2×0.25mm = 0.5mm)  
-**Actual outcome:** UNKNOWN (requires execution in next PR)  
+**Implementation:** HIGH (code complete, validated, tested)
+**Expected outcome:** HIGH (geometric certainty: 2×0.25mm = 0.5mm)
+**Actual outcome:** UNKNOWN (requires execution in next PR)
 
 ### Merge Recommendation
 
-**This PR should merge:** Yes, as planning and scaffolding only  
-**Stage 6 truth-fix PR should merge:** Yes, independently (documents real blocker)  
-**Execution PR should follow:** Yes, as separate work with actual measurements  
+**This PR should merge:** Yes, as planning and scaffolding only
+**Stage 6 truth-fix PR should merge:** Yes, independently (documents real blocker)
+**Execution PR should follow:** Yes, as separate work with actual measurements
 
 ---
 
-**Document status:** IMPLEMENTED (scaffolding complete, ready for execution)  
-**Next action:** Review and merge this PR, then execute rerun in separate PR  
-**Owner:** Stage 7 readiness team  
+**Document status:** IMPLEMENTED (scaffolding complete, ready for execution)
+**Next action:** Review and merge this PR, then execute rerun in separate PR
+**Owner:** Stage 7 readiness team
 **Reviewer guidance:** Inspect code only, no smoke test required for this PR

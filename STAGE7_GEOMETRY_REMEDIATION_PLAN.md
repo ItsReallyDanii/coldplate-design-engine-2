@@ -1,8 +1,8 @@
 # Stage 7 Geometry Remediation Plan
 
-**Date:** 2026-03-06  
-**Context:** Follow-up to Stage 6 truth-fix (real geometry screening)  
-**Status:** PLANNING - Not yet implemented  
+**Date:** 2026-03-06
+**Context:** Follow-up to Stage 6 truth-fix (real geometry screening)
+**Status:** PLANNING - Not yet implemented
 
 ---
 
@@ -28,10 +28,10 @@
 ```python
 # src/stage3_geometry/cli.py:62
 config = {
-    'resolution': 50,       # Grid size (nx=ny=nz)
-    'height_mm': 2.0,       # Physical height
-    'top_k': 2,
-    'source_file': stage2_results
+    "resolution": 50,  # Grid size (nx=ny=nz)
+    "height_mm": 2.0,  # Physical height
+    "top_k": 2,
+    "source_file": stage2_results,
 }
 
 # Hardcoded in cli.py:102, 114, 204, 213
@@ -206,8 +206,8 @@ voxel_size_mm = 0.1   # Keep same
 ```python
 # src/stage3_geometry/cli.py:62
 config = {
-    'resolution': 100,      # Increase from 50 (2× denser)
-    'height_mm': 2.0,       # Same
+    "resolution": 100,  # Increase from 50 (2× denser)
+    "height_mm": 2.0,  # Same
 }
 
 # Hardcoded voxel_size changes in cli.py
@@ -236,8 +236,8 @@ To achieve 0.5mm with 0.05mm voxels:
 ```python
 # Stage 3 cli.py
 config = {
-    'resolution': 100,     # 2× current
-    'height_mm': 2.0,
+    "resolution": 100,  # 2× current
+    "height_mm": 2.0,
 }
 voxel_size = 0.05  # mm
 
@@ -250,7 +250,7 @@ voxel_size = 0.05  # mm
 ```python
 # src/stage3_geometry/promote.py or tpms3d.py
 # In each generate_*_3d() function:
-wavelength_px = params.get('wavelength_px', 20.0) * 2.0  # Scale up
+wavelength_px = params.get("wavelength_px", 20.0) * 2.0  # Scale up
 ```
 
 **Approach 2: Regenerate Stage 2 with different wavelength bounds (requires Stage 2 rerun):**
@@ -275,8 +275,8 @@ wavelength_bounds = [10, 40]  # was [5, 20] or similar
 ```python
 # src/stage3_geometry/cli.py:62
 config = {
-    'resolution': 25,      # Reduce from 50 (coarser)
-    'height_mm': 2.0,
+    "resolution": 25,  # Reduce from 50 (coarser)
+    "height_mm": 2.0,
 }
 
 # All voxel_size references
@@ -313,7 +313,7 @@ resolution = 26  # 26×0.2mm = 5.2mm domain (acceptable)
 
 # Actually need:
 voxel_size_mm = 0.25  # 2 voxels × 0.25mm = 0.5mm ✓
-resolution = 20        # 20×0.25mm = 5.0mm domain ✓
+resolution = 20  # 20×0.25mm = 5.0mm domain ✓
 ```
 
 **This works!**
@@ -329,10 +329,10 @@ resolution = 20        # 20×0.25mm = 5.0mm domain ✓
 # File: src/stage3_geometry/cli.py
 # Line: 62
 config = {
-    'resolution': 20,      # CHANGED from 50
-    'height_mm': 2.0,      # Same
-    'top_k': 2,            # Same
-    'source_file': stage2_results,
+    "resolution": 20,  # CHANGED from 50
+    "height_mm": 2.0,  # Same
+    "top_k": 2,  # Same
+    "source_file": stage2_results,
 }
 ```
 
@@ -614,7 +614,7 @@ Structure:
 ### 6.2 Process Risks
 
 **Risk 1: Multiple PRs create confusion**
-- **Mitigation:** 
+- **Mitigation:**
   - This PR: Planning only (no results)
   - Next PR: Execution and verdict update
   - Clear separation of concerns
@@ -661,7 +661,7 @@ Structure:
 - Full run: resolution=40 (maintains 0.25mm voxel → 0.5mm features)
   - Domain: 40×0.25mm = 10mm × 10mm × 10mm
   - OR: resolution=20 with larger domain specification
-  
+
 **Alternative:**
 - Keep domain at 5mm × 5mm for consistency
 - Full run: resolution=20 (same as smoke)
@@ -682,7 +682,7 @@ Structure:
 ```python
 # src/stage6_structural/manufacturability.py
 MIN_WALL_THICKNESS_MM = 0.5  # Assumed for LPBF Al6061; validate with Stage 0.5
-MIN_FEATURE_SIZE_MM = 0.5    # Assumed for powder evacuation; validate with AM vendor
+MIN_FEATURE_SIZE_MM = 0.5  # Assumed for powder evacuation; validate with AM vendor
 ```
 
 **Future work:** Replace with literature-backed values from Stage 0.5 or fabrication partner specs.
@@ -757,6 +757,6 @@ MIN_FEATURE_SIZE_MM = 0.5    # Assumed for powder evacuation; validate with AM v
 
 ---
 
-**Document status:** PLANNING - Not yet executed  
-**Next action:** Implement parameter changes, execute rerun in separate PR  
+**Document status:** PLANNING - Not yet executed
+**Next action:** Implement parameter changes, execute rerun in separate PR
 **Owner:** Stage 7 readiness team

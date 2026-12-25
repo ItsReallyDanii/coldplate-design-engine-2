@@ -11,4 +11,3 @@ Checklist of unresolved operating-condition items to answer from literature and 
 - [ ] Single-phase vs two-phase scope: Whether two-phase operation is included or explicitly excluded.
 - [ ] Conjugate heat transfer requirements: When solid conduction must be co-modeled with fluid domains.
 - [ ] Transient vs steady-state scope: Required transient coverage (startup, load steps) versus steady-state only.
-

@@ -1,16 +1,16 @@
 # Stage 7 Open Items — Closure Order
 
-**Document ID:** STAGE7-OI-001  
-**Date:** 2026-03-06  
-**Status:** FINAL  
+**Document ID:** STAGE7-OI-001
+**Date:** 2026-03-06
+**Status:** FINAL
 **Scope:** Shortest-path closure plan for the 29 items remaining open in
 ARTIFACT_CHECKLIST_PRE_TEST.md as of 2026-03-06 (27 hard pre-test blockers +
 2 same-day tasks; the source checklist header states "24 of 26" but an actual
-enumeration of its rows yields 29 open items across sections 1–6).  
+enumeration of its rows yields 29 open items across sections 1–6).
 **Companion documents:** ARTIFACT_CHECKLIST_PRE_TEST.md (STAGE7-AC-001),
 TEST_DAY_GAP_CLOSURE.md (STAGE7-GC-001), STAGE7_VALIDATION_AUDIT_MEMO.md
-(STAGE7-AUD-001), DATA_SCHEMA_STAGE7.md, PREFLIGHT_VERIFICATION.md  
-**Candidate:** candidate_02_diamond_2d_s1045  
+(STAGE7-AUD-001), DATA_SCHEMA_STAGE7.md, PREFLIGHT_VERIFICATION.md
+**Candidate:** candidate_02_diamond_2d_s1045
 
 > **Scope discipline:** This document lists open items, assigns categories, and
 > orders closure by dependency and lead time.  No code changes, no new physics
