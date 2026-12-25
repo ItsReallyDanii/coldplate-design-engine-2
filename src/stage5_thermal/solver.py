@@ -1,26 +1,205 @@
 """
-Steady-state thermal solver for Stage 5.
+Steady-state coupled 3D advection-conduction thermal solver for Stage 5.
 
-Implements simplified thermal conduction with flow-informed convective coupling.
-
-HONEST SCOPE:
-- Steady-state heat conduction equation: ∇·(k∇T) = q'''
-- Convective coupling using Stage 4 velocity field
-- Finite-difference discretization on voxel grid
-- Direct sparse solver
-
-LIMITATIONS:
-- No fluid energy equation (not full conjugate heat transfer)
-- Simplified convective heat transfer coefficient estimation
-- No radiation
-- Uniform material properties within each phase
+Implements finite-volume steady-state heat transfer on a 3D voxel grid:
+- Solid voxels: heat conduction -∇·(k_s ∇T) = q'''
+- Fluid voxels: coupled energy transport -∇·(k_f ∇T) + ρ c_p ∇·(v T) = 0
+  using first-order upwind advection on discretely mass-conserving face velocities
+- Solid-fluid interfaces: series wall conduction + flow-informed convective film
+- Inlet (z=0 fluid): Dirichlet inlet temperature T = T_inlet
+- Outlet (z=-1 fluid): zero-gradient convective outflow
+- Heated wall (default x=0, parallel to flow): uniform or spatially varying heat flux
+- Direct sparse solve for small grids; BiCGSTAB / GMRES with ILU preconditioning
+  for larger 3D grids
 """
 
 import numpy as np
-from scipy import sparse
+from scipy import sparse, ndimage
 from scipy.sparse import linalg as splinalg
 from typing import Dict, Any, Tuple, Optional
 import time
+
+
+def compute_conservative_face_velocities(
+    volume: np.ndarray,
+    velocity: Dict[str, np.ndarray],
+    voxel_size_mm: float = 0.1,
+    tol: float = 1e-10
+) -> Dict[str, Any]:
+    """
+    Construct discretely mass-conserving face velocities on fluid voxels.
+
+    Interpolates cell-centered (vx, vy, vz) onto interior fluid-fluid faces,
+    enforces zero normal velocity across all fluid-solid interfaces and side
+    walls, zeros out fluid pockets disconnected from inlet/outlet, and applies
+    a fluid-only Poisson projection so discrete divergence vanishes at every
+    fluid voxel.
+
+    Args:
+        volume: 3D boolean array (True=fluid, False=solid), shape (nx, ny, nz)
+        velocity: Dictionary with 'vx', 'vy', 'vz' arrays of shape (nx, ny, nz)
+        voxel_size_mm: Physical voxel size in mm
+        tol: Projection solver tolerance
+
+    Returns:
+        Dictionary containing:
+        - vx_f: (nx-1, ny, nz) face velocities in +x
+        - vy_f: (nx, ny-1, nz) face velocities in +y
+        - vz_f: (nx, ny, nz-1) face velocities in +z
+        - vz_in: (nx, ny) inlet face velocities at z=0 (+z entering domain)
+        - vz_out: (nx, ny) outlet face velocities at z=-1 (+z leaving domain)
+        - max_divergence: Maximum discrete divergence norm after projection
+    """
+    fluid = np.asarray(volume, dtype=bool)
+    nx, ny, nz = fluid.shape
+
+    vx = np.asarray(velocity['vx'], dtype=np.float64)
+    vy = np.asarray(velocity['vy'], dtype=np.float64)
+    vz = np.asarray(velocity['vz'], dtype=np.float64)
+
+    # Keep only fluid components connected to inlet (z=0) or outlet (z=-1)
+    structure = ndimage.generate_binary_structure(3, 1)  # 6-connected
+    labeled, n_comp = ndimage.label(fluid, structure=structure)
+    if n_comp > 0:
+        inlet_labels = set(np.unique(labeled[:, :, 0])) - {0}
+        outlet_labels = set(np.unique(labeled[:, :, -1])) - {0}
+        connected_labels = inlet_labels | outlet_labels
+        if connected_labels:
+            active = np.isin(labeled, list(connected_labels))
+        else:
+            active = np.zeros_like(fluid, dtype=bool)
+    else:
+        active = np.zeros_like(fluid, dtype=bool)
+
+    # Interior fluid-fluid face masks and interpolated velocities
+    fx_mask = active[:-1, :, :] & active[1:, :, :] if nx > 1 else np.zeros((0, ny, nz), dtype=bool)
+    fy_mask = active[:, :-1, :] & active[:, 1:, :] if ny > 1 else np.zeros((nx, 0, nz), dtype=bool)
+    fz_mask = active[:, :, :-1] & active[:, :, 1:] if nz > 1 else np.zeros((nx, ny, 0), dtype=bool)
+
+    vx_f = np.where(fx_mask, 0.5 * (vx[:-1, :, :] + vx[1:, :, :]), 0.0) if nx > 1 else np.zeros((0, ny, nz))
+    vy_f = np.where(fy_mask, 0.5 * (vy[:, :-1, :] + vy[:, 1:, :]), 0.0) if ny > 1 else np.zeros((nx, 0, nz))
+    vz_f = np.where(fz_mask, 0.5 * (vz[:, :, :-1] + vz[:, :, 1:]), 0.0) if nz > 1 else np.zeros((nx, ny, 0))
+
+    in_mask = active[:, :, 0]
+    out_mask = active[:, :, -1]
+    vz_in = np.where(in_mask, vz[:, :, 0], 0.0)
+    vz_out = np.where(out_mask, vz[:, :, -1], 0.0)
+
+    def _compute_div() -> np.ndarray:
+        div = np.zeros((nx, ny, nz), dtype=np.float64)
+        if nx > 1:
+            div[:-1, :, :] += vx_f
+            div[1:, :, :] -= vx_f
+        if ny > 1:
+            div[:, :-1, :] += vy_f
+            div[:, 1:, :] -= vy_f
+        if nz > 1:
+            div[:, :, :-1] += vz_f
+            div[:, :, 1:] -= vz_f
+        div[:, :, 0] -= vz_in
+        div[:, :, -1] += vz_out
+        return div
+
+    div0 = _compute_div()
+    n_active = int(np.sum(active))
+
+    if n_active > 0 and float(np.max(np.abs(div0[active]))) > 1e-12:
+        # Map active fluid cells to compact 0..n_active-1 indices
+        active_id = np.full((nx, ny, nz), -1, dtype=np.int64)
+        active_id[active] = np.arange(n_active, dtype=np.int64)
+
+        row_parts = []
+        col_parts = []
+        val_parts = []
+        diag = np.zeros(n_active, dtype=np.float64)
+
+        def _add_laplacian_faces(mask_f: np.ndarray, id_lo: np.ndarray, id_hi: np.ndarray) -> None:
+            if not np.any(mask_f):
+                return
+            u = id_lo[mask_f]
+            v = id_hi[mask_f]
+            ones = np.ones_like(u, dtype=np.float64)
+            row_parts.extend([u, v])
+            col_parts.extend([v, u])
+            val_parts.extend([-ones, -ones])
+            np.add.at(diag, u, 1.0)
+            np.add.at(diag, v, 1.0)
+
+        if nx > 1:
+            _add_laplacian_faces(fx_mask, active_id[:-1, :, :], active_id[1:, :, :])
+        if ny > 1:
+            _add_laplacian_faces(fy_mask, active_id[:, :-1, :], active_id[:, 1:, :])
+        if nz > 1:
+            _add_laplacian_faces(fz_mask, active_id[:, :, :-1], active_id[:, :, 1:])
+
+        # Inlet and outlet ghost Dirichlet phi=0 contributions
+        if np.any(in_mask):
+            np.add.at(diag, active_id[:, :, 0][in_mask], 1.0)
+        if np.any(out_mask):
+            np.add.at(diag, active_id[:, :, -1][out_mask], 1.0)
+
+        all_u = np.arange(n_active, dtype=np.int64)
+        row_parts.append(all_u)
+        col_parts.append(all_u)
+        val_parts.append(diag)
+
+        L = sparse.coo_matrix(
+            (np.concatenate(val_parts), (np.concatenate(row_parts), np.concatenate(col_parts))),
+            shape=(n_active, n_active)
+        ).tocsr()
+        rhs_phi = -div0[active]
+
+        if n_active <= 25000:
+            phi_active = splinalg.spsolve(L, rhs_phi)
+        else:
+            inv_diag = np.where(diag > 1e-30, 1.0 / diag, 1.0)
+            M = splinalg.LinearOperator(L.shape, matvec=lambda x: inv_diag * x)
+            phi_active, info = splinalg.cg(L, rhs_phi, rtol=tol, atol=0.0, maxiter=5000, M=M)
+            if info != 0 or not np.all(np.isfinite(phi_active)):
+                phi_active = splinalg.spsolve(L, rhs_phi)
+
+        phi = np.zeros((nx, ny, nz), dtype=np.float64)
+        phi[active] = phi_active
+
+        # Project face velocities: v' = v - grad(phi)
+        if nx > 1:
+            vx_f = np.where(fx_mask, vx_f - (phi[1:, :, :] - phi[:-1, :, :]), 0.0)
+        if ny > 1:
+            vy_f = np.where(fy_mask, vy_f - (phi[:, 1:, :] - phi[:, :-1, :]), 0.0)
+        if nz > 1:
+            vz_f = np.where(fz_mask, vz_f - (phi[:, :, 1:] - phi[:, :, :-1]), 0.0)
+        vz_in = np.where(in_mask, vz_in - phi[:, :, 0], 0.0)
+        vz_out = np.where(out_mask, vz_out + phi[:, :, -1], 0.0)
+
+    div_after = _compute_div()
+    max_div = float(np.max(np.abs(div_after[active]))) if n_active > 0 else 0.0
+
+    return {
+        'vx_f': vx_f,
+        'vy_f': vy_f,
+        'vz_f': vz_f,
+        'vz_in': vz_in,
+        'vz_out': vz_out,
+        'active_fluid': active,
+        'max_divergence': max_div
+    }
+
+
+def _get_heated_face_slice(
+    shape: Tuple[int, int, int],
+    heated_face: str
+) -> Tuple[Tuple[Any, Any, Any], Tuple[int, int]]:
+    """Return 3D numpy slice and 2D face shape for the heated wall."""
+    nx, ny, nz = shape
+    if heated_face == 'x_min':
+        return (0, slice(None), slice(None)), (ny, nz)
+    if heated_face == 'x_max':
+        return (nx - 1, slice(None), slice(None)), (ny, nz)
+    if heated_face == 'y_min':
+        return (slice(None), 0, slice(None)), (nx, nz)
+    if heated_face == 'y_max':
+        return (slice(None), ny - 1, slice(None)), (nx, nz)
+    raise ValueError(f"Unsupported heated_face: {heated_face}. Expected x_min, x_max, y_min, or y_max.")
 
 
 def build_thermal_operator(
@@ -28,166 +207,278 @@ def build_thermal_operator(
     voxel_size_mm: float,
     thermal_conductivity: np.ndarray,
     convective_coefficient: Optional[np.ndarray] = None,
-    boundary_conditions: Optional[Dict[str, Any]] = None
+    boundary_conditions: Optional[Dict[str, Any]] = None,
+    velocity: Optional[Dict[str, np.ndarray]] = None,
+    face_velocities: Optional[Dict[str, Any]] = None
 ) -> Tuple[sparse.csr_matrix, np.ndarray]:
     """
-    Build sparse linear operator for steady-state heat conduction.
-    
-    Solves: ∇·(k∇T) + h·(T - T_ref) = q'''
-    
+    Build sparse linear operator for coupled 3D steady-state advection-conduction.
+
+    Solves in conservative finite-volume form:
+        -∇·(k ∇T) + ρ c_p ∇·(v T) = q'''
+
     where:
-    - k is thermal conductivity field
-    - h is convective heat transfer coefficient (in fluid regions)
-    - T_ref is reference/coolant temperature
-    - q''' is volumetric heat generation
-    
+    - Solid-solid interfaces use harmonic-mean conduction k_s / dx^2
+    - Fluid-fluid interfaces use fluid conduction k_f / dx^2 plus first-order
+      upwind advection ρ c_p div(v T) on mass-conserving face velocities
+    - Solid-fluid interfaces use series wall conduction + convective film
+      U_sf = 1 / (dx / (2 k_s) + 1 / h_f)
+    - Fluid inlet (z=0) enforces T = T_inlet via convective inflow (or Dirichlet
+      anchor when velocity is absent/zero)
+    - Fluid outlet (z=-1) enforces zero-gradient convective outflow
+    - Heated face (default x=0, parallel to flow) applies Neumann heat flux
+
     Args:
         volume: Boolean array (True=fluid, False=solid)
         voxel_size_mm: Physical voxel size in mm
         thermal_conductivity: Thermal conductivity field (W/m·K)
         convective_coefficient: Convective coefficient field (W/m²·K) or None
         boundary_conditions: BC dictionary
-        
+        velocity: Optional Stage 4 velocity vector field dict {'vx', 'vy', 'vz'}
+        face_velocities: Optional precomputed conservative face velocities
+
     Returns:
         (A, rhs) where A @ T_flat = rhs
-        A: Sparse matrix operator
+        A: Sparse CSR matrix operator (C-order flat indexing)
         rhs: Right-hand side vector
     """
-    # Ensure volume is boolean
-    volume = volume.astype(bool)
-    
-    nx, ny, nz = volume.shape
+    fluid = np.asarray(volume, dtype=bool)
+    nx, ny, nz = fluid.shape
     n = nx * ny * nz
-    
-    # Convert voxel size to meters
+
     dx = voxel_size_mm / 1000.0
-    
-    # Flatten arrays for indexing
-    volume_flat = volume.flatten()
-    k_flat = thermal_conductivity.flatten()
-    
-    if convective_coefficient is not None:
-        h_flat = convective_coefficient.flatten()
-    else:
-        h_flat = np.zeros(n)
-    
-    # Build coefficient matrix using finite differences
-    # Using 7-point stencil for 3D Laplacian
-    
-    # Create index mapping (C-order)
-    def idx(i, j, k):
-        return (i * ny + j) * nz + k
-    
-    # Lists for sparse matrix construction
-    rows = []
-    cols = []
-    vals = []
-    
-    # RHS vector
-    rhs = np.zeros(n)
-    
-    # Get BC parameters
+    inv_dx2 = 1.0 / (dx * dx)
+
+    k_arr = np.asarray(thermal_conductivity, dtype=np.float64)
+    h_arr = np.asarray(convective_coefficient, dtype=np.float64) if convective_coefficient is not None else None
+
     if boundary_conditions is None:
         boundary_conditions = {}
-    
-    T_ref = boundary_conditions.get('inlet_temperature_c', 25.0)
-    heat_flux = boundary_conditions.get('heat_flux_w_m2', 1e6)
-    
-    # Build operator
-    for i in range(nx):
-        for j in range(ny):
-            for k in range(nz):
-                idx_c = idx(i, j, k)
-                
-                # Diagonal term (center)
-                diag = 0.0
-                
-                # Off-diagonal terms (neighbors)
-                # Use harmonic mean of conductivities at interfaces
-                
-                # X-direction
-                if i > 0:
-                    idx_l = idx(i-1, j, k)
-                    k_interface = 2.0 * k_flat[idx_c] * k_flat[idx_l] / (k_flat[idx_c] + k_flat[idx_l] + 1e-10)
-                    coeff = k_interface / (dx ** 2)
-                    rows.append(idx_c)
-                    cols.append(idx_l)
-                    vals.append(coeff)
-                    diag -= coeff
-                
-                if i < nx - 1:
-                    idx_r = idx(i+1, j, k)
-                    k_interface = 2.0 * k_flat[idx_c] * k_flat[idx_r] / (k_flat[idx_c] + k_flat[idx_r] + 1e-10)
-                    coeff = k_interface / (dx ** 2)
-                    rows.append(idx_c)
-                    cols.append(idx_r)
-                    vals.append(coeff)
-                    diag -= coeff
-                
-                # Y-direction
-                if j > 0:
-                    idx_b = idx(i, j-1, k)
-                    k_interface = 2.0 * k_flat[idx_c] * k_flat[idx_b] / (k_flat[idx_c] + k_flat[idx_b] + 1e-10)
-                    coeff = k_interface / (dx ** 2)
-                    rows.append(idx_c)
-                    cols.append(idx_b)
-                    vals.append(coeff)
-                    diag -= coeff
-                
-                if j < ny - 1:
-                    idx_f = idx(i, j+1, k)
-                    k_interface = 2.0 * k_flat[idx_c] * k_flat[idx_f] / (k_flat[idx_c] + k_flat[idx_f] + 1e-10)
-                    coeff = k_interface / (dx ** 2)
-                    rows.append(idx_c)
-                    cols.append(idx_f)
-                    vals.append(coeff)
-                    diag -= coeff
-                
-                # Z-direction
-                if k > 0:
-                    idx_d = idx(i, j, k-1)
-                    k_interface = 2.0 * k_flat[idx_c] * k_flat[idx_d] / (k_flat[idx_c] + k_flat[idx_d] + 1e-10)
-                    coeff = k_interface / (dx ** 2)
-                    rows.append(idx_c)
-                    cols.append(idx_d)
-                    vals.append(coeff)
-                    diag -= coeff
-                else:
-                    # Bottom boundary - heat flux BC
-                    # Heat flux: q = -k dT/dz => dT/dz = -q/k
-                    # Modify RHS
-                    rhs[idx_c] -= heat_flux / dx
-                
-                if k < nz - 1:
-                    idx_u = idx(i, j, k+1)
-                    k_interface = 2.0 * k_flat[idx_c] * k_flat[idx_u] / (k_flat[idx_c] + k_flat[idx_u] + 1e-10)
-                    coeff = k_interface / (dx ** 2)
-                    rows.append(idx_c)
-                    cols.append(idx_u)
-                    vals.append(coeff)
-                    diag -= coeff
-                
-                # Convective term in fluid regions
-                if volume_flat[idx_c]:  # Fluid region
-                    # Convective heat transfer: q = h·A·(T - T_ref)
-                    # In volumetric form: q''' = h·a·(T - T_ref)
-                    # where a is surface area per unit volume
-                    # For voxel grid, approximate a ≈ 1/dx
-                    a_vol = 1.0 / dx
-                    conv_coeff = h_flat[idx_c] * a_vol
-                    
-                    diag -= conv_coeff
-                    rhs[idx_c] -= conv_coeff * T_ref
-                
-                # Add diagonal term
-                rows.append(idx_c)
-                cols.append(idx_c)
-                vals.append(diag)
-    
-    # Build sparse matrix
-    A = sparse.csr_matrix((vals, (rows, cols)), shape=(n, n))
-    
+
+    T_inlet = float(boundary_conditions.get('inlet_temperature_c', 25.0))
+    heat_flux = float(boundary_conditions.get('heat_flux_w_m2', 1e6))
+    heated_face = boundary_conditions.get('heated_face', 'x_min')
+    rho = float(boundary_conditions.get('rho_fluid_kg_m3', 1000.0))
+    cp = float(boundary_conditions.get('cp_fluid_j_kg_k', 4180.0))
+
+    # Compute mass-conserving face velocities if velocity field is provided
+    if face_velocities is None and velocity is not None:
+        face_velocities = compute_conservative_face_velocities(fluid, velocity, voxel_size_mm)
+
+    has_flow = False
+    if face_velocities is not None:
+        has_flow = bool(
+            np.any(np.abs(face_velocities['vz_in']) > 1e-15)
+            or np.any(np.abs(face_velocities['vz_out']) > 1e-15)
+        )
+
+    # C-order flat index grid
+    indices = np.arange(n, dtype=np.int64).reshape((nx, ny, nz))
+
+    row_parts = []
+    col_parts = []
+    val_parts = []
+    diag = np.zeros(n, dtype=np.float64)
+    rhs = np.zeros(n, dtype=np.float64)
+
+    c_adv = (rho * cp) / dx
+
+    def _add_axis_couplings(axis: int, v_face: Optional[np.ndarray]) -> None:
+        if fluid.shape[axis] < 2:
+            return
+        sl_lo = [slice(None)] * 3
+        sl_hi = [slice(None)] * 3
+        sl_lo[axis] = slice(0, -1)
+        sl_hi[axis] = slice(1, None)
+        sl_lo_t = tuple(sl_lo)
+        sl_hi_t = tuple(sl_hi)
+
+        f_lo = fluid[sl_lo_t]
+        f_hi = fluid[sl_hi_t]
+        k_lo = k_arr[sl_lo_t]
+        k_hi = k_arr[sl_hi_t]
+
+        # Base harmonic-mean conduction conductance (W / (m^3 K))
+        k_harm = (2.0 * k_lo * k_hi) / (k_lo + k_hi + 1e-30)
+        G = k_harm * inv_dx2
+
+        # Solid-fluid interface: series wall half-cell conduction + convective film
+        if h_arr is not None:
+            sf_lo_solid = (~f_lo) & f_hi
+            sf_hi_solid = f_lo & (~f_hi)
+            sf_mask = sf_lo_solid | sf_hi_solid
+            if np.any(sf_mask):
+                h_lo = h_arr[sl_lo_t]
+                h_hi = h_arr[sl_hi_t]
+                k_solid_face = np.where(sf_lo_solid, k_lo, k_hi)
+                h_fluid_face = np.where(sf_lo_solid, h_hi, h_lo)
+                valid_h = sf_mask & (h_fluid_face > 1e-12)
+                if np.any(valid_h):
+                    u_sf = 1.0 / (dx / (2.0 * np.maximum(k_solid_face, 1e-12)) + 1.0 / np.maximum(h_fluid_face, 1e-12))
+                    G = np.where(valid_h, u_sf / dx, G)
+
+        idx_lo = indices[sl_lo_t].ravel()
+        idx_hi = indices[sl_hi_t].ravel()
+        g_flat = G.ravel()
+
+        # Symmetric conduction terms: diag += G, off-diag -= G
+        coeff_lo_to_hi = -g_flat  # A[lo, hi]
+        coeff_hi_to_lo = -g_flat  # A[hi, lo]
+        diag_lo_add = g_flat.copy()
+        diag_hi_add = g_flat.copy()
+
+        # First-order upwind advection on fluid-fluid faces
+        if has_flow and v_face is not None:
+            vf_flat = v_face.ravel()
+            v_pos = np.maximum(vf_flat, 0.0) * c_adv  # lo -> hi
+            v_neg = np.maximum(-vf_flat, 0.0) * c_adv  # hi -> lo
+
+            # Flow lo -> hi leaves lo (diag_lo += v_pos) and enters hi (A[hi, lo] -= v_pos)
+            diag_lo_add += v_pos
+            coeff_hi_to_lo = coeff_hi_to_lo - v_pos
+
+            # Flow hi -> lo leaves hi (diag_hi += v_neg) and enters lo (A[lo, hi] -= v_neg)
+            diag_hi_add += v_neg
+            coeff_lo_to_hi = coeff_lo_to_hi - v_neg
+
+        row_parts.extend([idx_lo, idx_hi])
+        col_parts.extend([idx_hi, idx_lo])
+        val_parts.extend([coeff_lo_to_hi, coeff_hi_to_lo])
+        np.add.at(diag, idx_lo, diag_lo_add)
+        np.add.at(diag, idx_hi, diag_hi_add)
+
+    _add_axis_couplings(0, face_velocities['vx_f'] if has_flow else None)
+    _add_axis_couplings(1, face_velocities['vy_f'] if has_flow else None)
+    _add_axis_couplings(2, face_velocities['vz_f'] if has_flow else None)
+
+    # Heated wall Neumann heat flux BC: q''' = q'' / dx added to RHS
+    face_slice, face_shape = _get_heated_face_slice((nx, ny, nz), heated_face)
+    if 'heat_flux_map' in boundary_conditions and boundary_conditions['heat_flux_map'] is not None:
+        q_map = np.asarray(boundary_conditions['heat_flux_map'], dtype=np.float64)
+        if q_map.shape != face_shape:
+            raise ValueError(f"heat_flux_map shape {q_map.shape} does not match heated face shape {face_shape}")
+    else:
+        q_map = np.full(face_shape, heat_flux, dtype=np.float64)
+
+    heated_idx = indices[face_slice].ravel()
+    rhs[heated_idx] += (q_map / dx).ravel()
+
+    # Inlet (z=0) and outlet (z=-1) fluid boundary conditions
+    inlet_idx = indices[:, :, 0].ravel()
+    outlet_idx = indices[:, :, -1].ravel()
+
+    if has_flow:
+        vz_in_flat = face_velocities['vz_in'].ravel()
+        vz_out_flat = face_velocities['vz_out'].ravel()
+
+        # Inlet face (z=0): convective inflow at T = T_inlet
+        v_in_pos = np.maximum(vz_in_flat, 0.0) * c_adv
+        v_in_neg = np.maximum(-vz_in_flat, 0.0) * c_adv
+        rhs[inlet_idx] += v_in_pos * T_inlet
+        diag[inlet_idx] += v_in_neg
+
+        # Outlet face (z=-1): zero-gradient convective outflow
+        v_out_pos = np.maximum(vz_out_flat, 0.0) * c_adv
+        v_out_neg = np.maximum(-vz_out_flat, 0.0) * c_adv
+        diag[outlet_idx] += v_out_pos
+        rhs[outlet_idx] += v_out_neg * T_inlet
+
+        # Assemble matrix
+        all_idx = np.arange(n, dtype=np.int64)
+        row_parts.append(all_idx)
+        col_parts.append(all_idx)
+        val_parts.append(diag)
+
+        A = sparse.coo_matrix(
+            (np.concatenate(val_parts), (np.concatenate(row_parts), np.concatenate(col_parts))),
+            shape=(n, n)
+        ).tocsr()
+    else:
+        # Pure conduction fallback (velocity=None or zero flow):
+        # Enforce Dirichlet T = T_inlet on fluid inlet voxels so system is nonsingular
+        inlet_fluid = fluid[:, :, 0].ravel()
+        dirichlet_mask = np.zeros(n, dtype=bool)
+        if np.any(inlet_fluid):
+            dirichlet_mask[inlet_idx[inlet_fluid]] = True
+        else:
+            dirichlet_mask[inlet_idx] = True
+
+        all_idx = np.arange(n, dtype=np.int64)
+        row_parts.append(all_idx)
+        col_parts.append(all_idx)
+        val_parts.append(diag)
+
+        rows = np.concatenate(row_parts)
+        cols = np.concatenate(col_parts)
+        vals = np.concatenate(val_parts)
+
+        # Zero out Dirichlet rows and replace with identity
+        keep = ~dirichlet_mask[rows]
+        d_idx = np.where(dirichlet_mask)[0]
+        rows = np.concatenate([rows[keep], d_idx])
+        cols = np.concatenate([cols[keep], d_idx])
+        vals = np.concatenate([vals[keep], np.ones(len(d_idx), dtype=np.float64)])
+        rhs[d_idx] = T_inlet
+
+        A = sparse.coo_matrix((vals, (rows, cols)), shape=(n, n)).tocsr()
     return A, rhs
+
+
+def _solve_linear_system(
+    A: sparse.csr_matrix,
+    rhs: np.ndarray,
+    x0: np.ndarray,
+    solver_method: str = 'auto',
+    tol: float = 1e-6,
+    max_iter: int = 2000
+) -> Tuple[np.ndarray, bool, str, int]:
+    """
+    Solve A @ x = rhs using direct spsolve or iterative BiCGSTAB/GMRES with
+    incomplete LU (spilu) preconditioning.
+    """
+    n = A.shape[0]
+    use_direct = (solver_method == 'direct') or (solver_method == 'auto' and n <= 25000)
+
+    if use_direct:
+        x = splinalg.spsolve(A, rhs)
+        ok = bool(np.all(np.isfinite(x)))
+        return x, ok, 'direct_sparse', 1
+
+    # Build ILU preconditioner (with Jacobi fallback)
+    precond_name = 'spilu'
+    try:
+        ilu = splinalg.spilu(A.tocsc(), drop_tol=1e-3, fill_factor=10)
+        M = splinalg.LinearOperator(A.shape, matvec=ilu.solve)
+    except Exception:
+        precond_name = 'jacobi'
+        diag = A.diagonal()
+        inv_diag = np.where(np.abs(diag) > 1e-30, 1.0 / diag, 1.0)
+        M = splinalg.LinearOperator(A.shape, matvec=lambda v: inv_diag * v)
+
+    iter_count = [0]
+    def _cb(_arg):
+        iter_count[0] += 1
+
+    if solver_method in ('auto', 'iterative', 'bicgstab'):
+        x, info = splinalg.bicgstab(
+            A, rhs, x0=x0, rtol=tol, atol=0.0, maxiter=max_iter, M=M, callback=_cb
+        )
+        if info == 0 and np.all(np.isfinite(x)):
+            return x, True, f'bicgstab_{precond_name}', max(iter_count[0], 1)
+
+    # Try GMRES (either explicitly requested or as fallback from BiCGSTAB)
+    iter_count[0] = 0
+    x, info = splinalg.gmres(
+        A, rhs, x0=x0, rtol=tol, atol=0.0, restart=50, maxiter=max_iter,
+        M=M, callback=_cb, callback_type='pr_norm'
+    )
+    if info == 0 and np.all(np.isfinite(x)):
+        return x, True, f'gmres_{precond_name}', max(iter_count[0], 1)
+
+    # Final fallback to direct solve
+    x = splinalg.spsolve(A, rhs)
+    ok = bool(np.all(np.isfinite(x)))
+    return x, ok, 'direct_sparse_fallback', 1
 
 
 def solve_thermal_field(
@@ -196,10 +487,11 @@ def solve_thermal_field(
     voxel_size_mm: float,
     boundary_conditions: Dict[str, Any],
     convective_coefficient: Optional[np.ndarray] = None,
-    solver_params: Optional[Dict[str, Any]] = None
+    solver_params: Optional[Dict[str, Any]] = None,
+    velocity: Optional[Dict[str, np.ndarray]] = None
 ) -> Dict[str, Any]:
     """
-    Solve steady-state thermal field.
+    Solve steady-state coupled 3D advection-conduction thermal field.
     
     Args:
         volume: Boolean array (True=fluid, False=solid)
@@ -207,7 +499,8 @@ def solve_thermal_field(
         voxel_size_mm: Physical voxel size in mm
         boundary_conditions: BC dictionary
         convective_coefficient: Convective coefficient field (W/m²·K) or None
-        solver_params: Solver parameters (tol, max_iter, etc.)
+        solver_params: Solver parameters (tol, max_iter, method: 'auto'|'direct'|'bicgstab'|'gmres')
+        velocity: Optional Stage 4 velocity vector field dict {'vx', 'vy', 'vz'}
         
     Returns:
         Dictionary with:
@@ -215,35 +508,51 @@ def solve_thermal_field(
         - converged: Boolean convergence flag
         - solve_time_s: Solution time
         - residual: Final residual norm
+        - solver: Solver method used
+        - iterations: Iteration count
+        - face_velocities: Conservative face velocity dict (or None)
     """
     if solver_params is None:
         solver_params = {}
     
-    tol = solver_params.get('tol', 1e-6)
+    tol = float(solver_params.get('tol', 1e-6))
+    max_iter = int(solver_params.get('max_iter', 2000))
+    solver_method = solver_params.get('method', 'auto')
+    T_inlet = float(boundary_conditions.get('inlet_temperature_c', 25.0))
     
     start_time = time.time()
+
+    face_velocities = None
+    if velocity is not None:
+        face_velocities = compute_conservative_face_velocities(
+            volume, velocity, voxel_size_mm=voxel_size_mm
+        )
     
     # Build operator
     A, rhs = build_thermal_operator(
         volume, voxel_size_mm, thermal_conductivity,
-        convective_coefficient, boundary_conditions
+        convective_coefficient, boundary_conditions,
+        velocity=velocity, face_velocities=face_velocities
     )
     
-    # Solve using direct solver
+    # Solve linear system
+    x0 = np.full(volume.size, T_inlet, dtype=np.float64)
     try:
-        T_flat = splinalg.spsolve(A, rhs)
-        converged = True
-        residual = np.linalg.norm(A @ T_flat - rhs)
+        T_flat, converged, used_solver, iterations = _solve_linear_system(
+            A, rhs, x0, solver_method=solver_method, tol=tol, max_iter=max_iter
+        )
+        residual = float(np.linalg.norm(A @ T_flat - rhs)) if converged else float('inf')
     except Exception as e:
         print(f"Warning: Thermal solver failed: {e}")
-        # Return zero field on failure
-        T_flat = np.zeros(volume.size)
+        T_flat = np.zeros(volume.size, dtype=np.float64)
         converged = False
+        used_solver = 'failed'
+        iterations = 0
         residual = float('inf')
     
     solve_time = time.time() - start_time
     
-    # Reshape temperature field
+    # Reshape temperature field (C-order)
     temperature = T_flat.reshape(volume.shape)
     
     return {
@@ -251,7 +560,9 @@ def solve_thermal_field(
         'converged': converged,
         'solve_time_s': solve_time,
         'residual': residual,
-        'solver': 'direct_sparse',
+        'solver': used_solver,
+        'iterations': iterations,
+        'face_velocities': face_velocities,
         'matrix_shape': A.shape,
         'matrix_nnz': A.nnz
     }
