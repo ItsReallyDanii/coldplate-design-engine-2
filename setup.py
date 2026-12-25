@@ -1,6 +1,6 @@
 """Setup script for coldplate-design-engine Stage 1."""
 
-from setuptools import setup, find_packages
+from setuptools import find_packages, setup
 
 setup(
     name="coldplate-design-engine",
@@ -21,6 +21,8 @@ setup(
         "dev": [
             "pytest>=6.0",
             "pytest-cov>=2.12",
+            "ruff==0.17.6",
+            "pre-commit==4.7.0",
         ],
     },
 )
