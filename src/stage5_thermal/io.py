@@ -122,6 +122,7 @@ def save_stage5_summary(
     for result in results:
         metrics = result['metrics']
         thermal_sim = metrics['thermal_simulated_quantities']
+        coupling_diag = thermal_sim.get('coupling_diagnostics', {})
         
         summary['candidates'].append({
             'candidate_id': result['candidate_id'],
@@ -130,7 +131,10 @@ def save_stage5_summary(
             'thermal_resistance_k_w': thermal_sim['thermal_resistance']['thermal_resistance_k_w'],
             'T_max_c': thermal_sim['temperature_statistics']['T_max_c'],
             'T_mean_c': thermal_sim['temperature_statistics']['T_mean_c'],
-            'T_spread_c': thermal_sim['uniformity']['temperature_spread_c']
+            'T_spread_c': thermal_sim['uniformity']['temperature_spread_c'],
+            'T_out_c': coupling_diag.get('T_out_c'),
+            'energy_balance_error_pct': coupling_diag.get('energy_balance_error_pct'),
+            'h_clamped_fraction': coupling_diag.get('h_clamped_fraction')
         })
     
     summary_path = os.path.join(output_dir, 'stage5_summary.json')
