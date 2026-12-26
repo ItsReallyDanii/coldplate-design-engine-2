@@ -417,7 +417,6 @@ def build_thermal_operator(
         rhs[d_idx] = T_inlet
 
         A = sparse.coo_matrix((vals, (rows, cols)), shape=(n, n)).tocsr()
-
     return A, rhs
 
 
