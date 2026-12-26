@@ -559,6 +559,58 @@ class TestExploratoryHeuristicIsolationAndTemperatureRise:
                 cht_decision=decision,
             )
 
+    def test_reused_lu_operator_matches_single_case_solver_across_all_maps(self):
+        grid = (12, 24, 4)
+        for cid in ("straight_ch_12_d50", "diamond_p3_t00"):
+            geom = cht_gate.build_matched_power_geometry(cid, *grid)
+            flow = cht_gate._solve_matched_power_flow(geom)
+            operator = cht_gate._build_cht_linear_operator(geom, flow)
+
+            for map_name in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES:
+                q = load_cases.generate_unseen_heat_map_flux(
+                    map_name, nx=grid[0], ny=grid[1], total_heat_load_w=100.0
+                )
+                reused = cht_gate._solve_cht_with_operator(operator, q)
+                direct = cht_gate.solve_matched_power_cht_case(geom, flow, q)
+
+                assert abs(reused["T_peak_c"] - direct["T_peak_c"]) < 1e-10
+                assert abs(reused["T_mean_base_c"] - direct["T_mean_base_c"]) < 1e-10
+                assert abs(reused["delta_T_max_k"] - direct["delta_T_max_k"]) < 1e-10
+                assert reused["converged"] is True
+                assert direct["converged"] is True
+
+            # Verify custom inlet temperature and zero-flux edge case
+            custom_inlet = 35.0
+            q_zero = np.zeros((grid[0], grid[1]), dtype=np.float64)
+            op_custom = cht_gate._build_cht_linear_operator(geom, flow, inlet_temp_c=custom_inlet)
+            reused_zero = cht_gate._solve_cht_with_operator(op_custom, q_zero)
+            direct_zero = cht_gate.solve_matched_power_cht_case(
+                geom, flow, q_zero, inlet_temp_c=custom_inlet
+            )
+            assert abs(reused_zero["T_peak_c"] - custom_inlet) < 1e-6
+            assert abs(reused_zero["T_peak_c"] - direct_zero["T_peak_c"]) < 1e-10
+            assert reused_zero["converged"] is True
+
+    def test_benchmark_factors_operator_once_per_candidate_and_grid(self, monkeypatch):
+        splu_calls = []
+        orig_splu = cht_gate.splinalg.splu
+
+        def counting_splu(*args, **kwargs):
+            splu_calls.append((args, kwargs))
+            return orig_splu(*args, **kwargs)
+
+        monkeypatch.setattr(cht_gate.splinalg, "splu", counting_splu)
+
+        candidates = ("straight_ch_12_d50", "diamond_p3_t00")
+        cht_gate.run_matched_power_cht_gate_benchmark(
+            candidates=candidates,
+            coarse_grid=(12, 24, 4),
+            fine_grid=(16, 24, 8),
+        )
+
+        # 2 candidates x 2 grids (fine + coarse) = 4 factorizations (not 24)
+        assert len(splu_calls) == len(candidates) * 2
+
 
 class TestStrictExternalCHTAdapter:
     """Verify strict external CHT provenance schema and Section B rendering."""
