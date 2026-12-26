@@ -182,6 +182,40 @@ class TestThermalSolver:
             result1['temperature'], result2['temperature'], rtol=1e-6
         )
 
+    def test_iterative_fallback_when_max_iter_too_small_for_jacobi(self):
+        """When max_iter is too small for Jacobi convergence, solver falls back to spilu or direct_sparse_fallback."""
+        nx, ny, nz = 12, 12, 20  # n = 2880 > 2000
+        volume = self.create_simple_geometry(nx=nx, ny=ny, nz=nz)
+        fluid = volume == 1
+        velocity = {
+            'vx': np.zeros((nx, ny, nz), dtype=np.float64),
+            'vy': np.zeros((nx, ny, nz), dtype=np.float64),
+            'vz': np.where(fluid, 0.5, 0.0),
+        }
+        bc = bc_module.get_matched_thermal_boundary_conditions()
+        k_field = coupling.prepare_thermal_conductivity_field(
+            volume, k_solid=bc['k_solid_w_m_k'], k_fluid=bc['k_fluid_w_m_k']
+        )
+        h_field = coupling.compute_convective_field(velocity, volume, 0.1, bc)
+
+        res_direct = thermal_solver.solve_thermal_field(
+            volume, k_field, 0.1, bc, h_field,
+            solver_params={'method': 'direct', 'tol': 1e-8}, velocity=velocity
+        )
+        res_fallback = thermal_solver.solve_thermal_field(
+            volume, k_field, 0.1, bc, h_field,
+            solver_params={'method': 'auto', 'tol': 1e-8, 'max_iter': 2}, velocity=velocity
+        )
+
+        assert res_direct['converged'] is True
+        assert res_fallback['converged'] is True
+        assert res_fallback['solver'] in (
+            'bicgstab_spilu', 'gmres_spilu', 'direct_sparse_fallback'
+        ), f"Expected lazy spilu or direct fallback, got {res_fallback['solver']}"
+        np.testing.assert_allclose(
+            res_fallback['temperature'], res_direct['temperature'], rtol=1e-4, atol=1e-4
+        )
+
 
 class TestMetrics:
     """Test thermal metrics."""
