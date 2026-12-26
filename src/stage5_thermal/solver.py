@@ -9,8 +9,8 @@ Implements finite-volume steady-state heat transfer on a 3D voxel grid:
 - Inlet (z=0 fluid): Dirichlet inlet temperature T = T_inlet
 - Outlet (z=-1 fluid): zero-gradient convective outflow
 - Heated wall (default x=0, parallel to flow): uniform or spatially varying heat flux
-- Direct sparse solve for small grids; BiCGSTAB / GMRES with ILU preconditioning
-  for larger 3D grids
+- Direct sparse solve for small grids (n <= 2,000); Jacobi-preconditioned
+  BiCGSTAB / GMRES with lazy ILU and direct fallbacks for larger 3D grids
 """
 
 import numpy as np
@@ -430,49 +430,69 @@ def _solve_linear_system(
     max_iter: int = 2000
 ) -> Tuple[np.ndarray, bool, str, int]:
     """
-    Solve A @ x = rhs using direct spsolve or iterative BiCGSTAB/GMRES with
-    incomplete LU (spilu) preconditioning.
+    Solve A @ x = rhs using direct spsolve for small grids (n <= 2000) or
+    explicit 'direct' mode, and Jacobi-preconditioned BiCGSTAB/GMRES with
+    lazy incomplete LU (spilu) and direct spsolve fallbacks for larger grids.
     """
     n = A.shape[0]
-    use_direct = (solver_method == 'direct') or (solver_method == 'auto' and n <= 25000)
+    use_direct = (solver_method == 'direct') or (solver_method == 'auto' and n <= 2000)
 
     if use_direct:
         x = splinalg.spsolve(A, rhs)
         ok = bool(np.all(np.isfinite(x)))
         return x, ok, 'direct_sparse', 1
 
-    # Build ILU preconditioner (with Jacobi fallback)
-    precond_name = 'spilu'
-    try:
-        ilu = splinalg.spilu(A.tocsc(), drop_tol=1e-3, fill_factor=10)
-        M = splinalg.LinearOperator(A.shape, matvec=ilu.solve)
-    except Exception:
-        precond_name = 'jacobi'
-        diag = A.diagonal()
-        inv_diag = np.where(np.abs(diag) > 1e-30, 1.0 / diag, 1.0)
-        M = splinalg.LinearOperator(A.shape, matvec=lambda v: inv_diag * v)
+    def _try_krylov(
+        M: splinalg.LinearOperator,
+        precond_name: str
+    ) -> Optional[Tuple[np.ndarray, bool, str, int]]:
+        iter_count = [0]
 
-    iter_count = [0]
-    def _cb(_arg):
-        iter_count[0] += 1
+        def _cb(_arg):
+            iter_count[0] += 1
 
-    if solver_method in ('auto', 'iterative', 'bicgstab'):
-        x, info = splinalg.bicgstab(
-            A, rhs, x0=x0, rtol=tol, atol=0.0, maxiter=max_iter, M=M, callback=_cb
+        if solver_method in ('auto', 'iterative', 'bicgstab'):
+            x, info = splinalg.bicgstab(
+                A, rhs, x0=x0, rtol=tol, atol=0.0, maxiter=max_iter, M=M, callback=_cb
+            )
+            if info == 0 and np.all(np.isfinite(x)):
+                return x, True, f'bicgstab_{precond_name}', max(iter_count[0], 1)
+
+        # Try GMRES (either explicitly requested or as fallback from BiCGSTAB)
+        iter_count[0] = 0
+        x, info = splinalg.gmres(
+            A, rhs, x0=x0, rtol=tol, atol=0.0, restart=50, maxiter=max_iter,
+            M=M, callback=_cb, callback_type='pr_norm'
         )
         if info == 0 and np.all(np.isfinite(x)):
-            return x, True, f'bicgstab_{precond_name}', max(iter_count[0], 1)
+            return x, True, f'gmres_{precond_name}', max(iter_count[0], 1)
 
-    # Try GMRES (either explicitly requested or as fallback from BiCGSTAB)
-    iter_count[0] = 0
-    x, info = splinalg.gmres(
-        A, rhs, x0=x0, rtol=tol, atol=0.0, restart=50, maxiter=max_iter,
-        M=M, callback=_cb, callback_type='pr_norm'
+        return None
+
+    # Tier 1: Diagonal Jacobi preconditioner
+    diag = np.asarray(A.diagonal(), dtype=np.float64)
+    inv_diag = np.divide(
+        1.0, diag, out=np.ones_like(diag, dtype=np.float64), where=np.abs(diag) > 1e-30
     )
-    if info == 0 and np.all(np.isfinite(x)):
-        return x, True, f'gmres_{precond_name}', max(iter_count[0], 1)
+    M_jacobi = splinalg.LinearOperator(A.shape, matvec=lambda v: inv_diag * v)
 
-    # Final fallback to direct solve
+    result = _try_krylov(M_jacobi, 'jacobi')
+    if result is not None:
+        return result
+
+    # Tier 2: Lazy incomplete LU (spilu) preconditioner fallback
+    try:
+        ilu = splinalg.spilu(A.tocsc(), drop_tol=1e-3, fill_factor=10)
+        M_ilu = splinalg.LinearOperator(A.shape, matvec=ilu.solve)
+    except Exception:
+        M_ilu = None
+
+    if M_ilu is not None:
+        result = _try_krylov(M_ilu, 'spilu')
+        if result is not None:
+            return result
+
+    # Tier 3: Final fallback to direct solve
     x = splinalg.spsolve(A, rhs)
     ok = bool(np.all(np.isfinite(x)))
     return x, ok, 'direct_sparse_fallback', 1
