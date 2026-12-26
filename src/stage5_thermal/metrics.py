@@ -18,11 +18,18 @@ def _compute_total_heat_input_w(
     dA = dx * dx
     nx, ny, nz = volume_shape
 
+    if 'heat_flux_map_w_m2' in boundary_conditions and boundary_conditions['heat_flux_map_w_m2'] is not None:
+        q_map = np.asarray(boundary_conditions['heat_flux_map_w_m2'], dtype=np.float64)
+        return float(np.sum(q_map) * dA)
+
     if 'heat_flux_map' in boundary_conditions and boundary_conditions['heat_flux_map'] is not None:
         q_map = np.asarray(boundary_conditions['heat_flux_map'], dtype=np.float64)
         return float(np.sum(q_map) * dA)
 
-    heat_flux = float(boundary_conditions.get('heat_flux_w_m2', 1e6))
+    heat_flux_raw = boundary_conditions.get('heat_flux_w_m2', 1e6)
+    if isinstance(heat_flux_raw, np.ndarray) and heat_flux_raw.ndim == 2:
+        return float(np.sum(heat_flux_raw) * dA)
+    heat_flux = float(heat_flux_raw)
     heated_face = boundary_conditions.get('heated_face', 'x_min')
     if heated_face in ('x_min', 'x_max'):
         area_m2 = ny * nz * dA
@@ -117,8 +124,9 @@ def compute_thermal_resistance(
     Returns:
         Dictionary with thermal resistance metrics
     """
+    from .boundary_conditions import resolve_bottom_heat_flux
+
     T_inlet = boundary_conditions.get('inlet_temperature_c', 25.0)
-    heat_flux = boundary_conditions.get('heat_flux_w_m2', 1e6)
     
     # Maximum temperature (typically in solid, near heat source)
     T_max = np.max(temperature)

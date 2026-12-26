@@ -345,29 +345,97 @@ def run_flow_simulation(
         inlet_mask, outlet_mask
     )
     
-    # Solve pressure field
+    # Solve pressure field at reference pressure drop
+    inlet_p = float(boundary_conditions['inlet_pressure_pa'])
+    outlet_p = float(boundary_conditions['outlet_pressure_pa'])
     pressure_result = solve_pressure_field(
         A, rhs, inlet_mask, outlet_mask,
-        boundary_conditions['inlet_pressure_pa'],
-        boundary_conditions['outlet_pressure_pa'],
+        inlet_p,
+        outlet_p,
         shape,
         tol=solver_params['tol'],
         max_iter=solver_params['max_iter']
     )
-    
+
+    pressure = pressure_result['pressure']
+
     # Compute velocity field
     velocity = compute_velocity_field(
-        pressure_result['pressure'],
+        pressure,
         permeability,
         voxel_size_mm,
         boundary_conditions['fluid_viscosity_pa_s']
     )
-    
+
+    # Measure reference dP, Q, and hydraulic pumping power P_pump = dP * Q
+    dp_ref = float(np.mean(pressure[inlet_mask]) - np.mean(pressure[outlet_mask]))
+    dx = voxel_size_mm / 1000.0
+    dA = dx * dx
+    outlet_fluid = outlet_mask & fluid_mask
+    q_ref = float(np.sum(np.abs(velocity['vz'][outlet_fluid])) * dA)
+    p_measured = dp_ref * q_ref
+
+    bc_mode = boundary_conditions.get('bc_mode', 'fixed_pressure_drop')
+    target_power = boundary_conditions.get('target_pumping_power_w')
+    use_equal_power = (bc_mode == 'equal_pumping_power') or (target_power is not None)
+
+    if use_equal_power:
+        if target_power is None:
+            target_power = 1.0
+        target_power = float(target_power)
+        if target_power <= 0.0:
+            raise ValueError(
+                f"target_pumping_power_w must be positive, got {target_power}"
+            )
+        if p_measured <= 0.0:
+            raise ValueError(
+                "Cannot scale to target pumping power: measured reference "
+                f"pumping power is non-positive (dP={dp_ref}, Q={q_ref})."
+            )
+
+        # For linear Darcy flow, scaling (p - p_out) and v by alpha scales
+        # dP -> alpha * dP and Q -> alpha * Q, so P_pump -> alpha^2 * P_pump.
+        scale = float(np.sqrt(target_power / p_measured))
+        pressure = outlet_p + scale * (pressure - outlet_p)
+        velocity = {
+            'vx': velocity['vx'] * scale,
+            'vy': velocity['vy'] * scale,
+            'vz': velocity['vz'] * scale,
+        }
+        dp_scaled = dp_ref * scale
+        q_scaled = q_ref * scale
+        p_scaled = dp_scaled * q_scaled
+
+        pumping_power_scaling = {
+            'enabled': True,
+            'target_pumping_power_w': target_power,
+            'reference_pressure_drop_pa': dp_ref,
+            'reference_flow_rate_m3_s': q_ref,
+            'reference_pumping_power_w': float(p_measured),
+            'scale_factor': scale,
+            'scaled_pressure_drop_pa': float(dp_scaled),
+            'scaled_flow_rate_m3_s': float(q_scaled),
+            'scaled_pumping_power_w': float(p_scaled),
+        }
+    else:
+        pumping_power_scaling = {
+            'enabled': False,
+            'target_pumping_power_w': None,
+            'reference_pressure_drop_pa': dp_ref,
+            'reference_flow_rate_m3_s': q_ref,
+            'reference_pumping_power_w': float(p_measured),
+            'scale_factor': 1.0,
+            'scaled_pressure_drop_pa': dp_ref,
+            'scaled_flow_rate_m3_s': q_ref,
+            'scaled_pumping_power_w': float(p_measured),
+        }
+
     return {
-        'pressure': pressure_result['pressure'],
+        'pressure': pressure,
         'velocity': velocity,
         'converged': pressure_result['converged'],
         'iterations': pressure_result['iterations'],
         'solve_time_s': pressure_result['solve_time_s'],
-        'tolerance': pressure_result['tolerance']
+        'tolerance': pressure_result['tolerance'],
+        'pumping_power_scaling': pumping_power_scaling,
     }

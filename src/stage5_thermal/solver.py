@@ -255,8 +255,9 @@ def build_thermal_operator(
     if boundary_conditions is None:
         boundary_conditions = {}
 
+    from .boundary_conditions import resolve_bottom_heat_flux
+
     T_inlet = float(boundary_conditions.get('inlet_temperature_c', 25.0))
-    heat_flux = float(boundary_conditions.get('heat_flux_w_m2', 1e6))
     heated_face = boundary_conditions.get('heated_face', 'x_min')
     rho = float(boundary_conditions.get('rho_fluid_kg_m3', 1000.0))
     cp = float(boundary_conditions.get('cp_fluid_j_kg_k', 4180.0))
@@ -353,12 +354,7 @@ def build_thermal_operator(
 
     # Heated wall Neumann heat flux BC: q''' = q'' / dx added to RHS
     face_slice, face_shape = _get_heated_face_slice((nx, ny, nz), heated_face)
-    if 'heat_flux_map' in boundary_conditions and boundary_conditions['heat_flux_map'] is not None:
-        q_map = np.asarray(boundary_conditions['heat_flux_map'], dtype=np.float64)
-        if q_map.shape != face_shape:
-            raise ValueError(f"heat_flux_map shape {q_map.shape} does not match heated face shape {face_shape}")
-    else:
-        q_map = np.full(face_shape, heat_flux, dtype=np.float64)
+    q_map = resolve_bottom_heat_flux(boundary_conditions, face_shape)
 
     heated_idx = indices[face_slice].ravel()
     rhs[heated_idx] += (q_map / dx).ravel()
@@ -567,3 +563,120 @@ def solve_thermal_field(
         'matrix_shape': A.shape,
         'matrix_nnz': A.nnz
     }
+
+
+def solve_thermal_fields_batch(
+    volume: np.ndarray,
+    thermal_conductivity: np.ndarray,
+    voxel_size_mm: float,
+    boundary_conditions: Dict[str, Any],
+    heat_flux_maps: Dict[str, np.ndarray],
+    convective_coefficient: Optional[np.ndarray] = None,
+    solver_params: Optional[Dict[str, Any]] = None,
+    velocity: Optional[Dict[str, np.ndarray]] = None
+) -> Dict[str, Dict[str, Any]]:
+    """Solve steady-state thermal fields for multiple 2D heated-face heat flux maps.
+
+    Builds and factorizes the linear advection-conduction operator ``A`` once
+    (since ``A`` is independent of the Neumann heat flux map) and solves for each
+    map's RHS, yielding results mathematically identical to calling
+    ``solve_thermal_field`` per map.
+    """
+    from .boundary_conditions import resolve_bottom_heat_flux
+
+    if solver_params is None:
+        solver_params = {}
+
+    fluid = np.asarray(volume, dtype=bool)
+    nx, ny, nz = fluid.shape
+    dx = voxel_size_mm / 1000.0
+
+    tol = float(solver_params.get('tol', 1e-6))
+    max_iter = int(solver_params.get('max_iter', 2000))
+    solver_method = solver_params.get('method', 'auto')
+
+    # Build base operator and zero-flux RHS
+    base_bc = dict(boundary_conditions or {})
+    base_bc.pop('heat_flux_map_w_m2', None)
+    base_bc.pop('heat_flux_map', None)
+    base_bc['heat_flux_w_m2'] = 0.0
+    heated_face = base_bc.get('heated_face', 'x_min')
+    T_inlet = float(base_bc.get('inlet_temperature_c', 25.0))
+
+    face_velocities = None
+    if velocity is not None:
+        face_velocities = compute_conservative_face_velocities(
+            fluid, velocity, voxel_size_mm=voxel_size_mm
+        )
+
+    has_flow = False
+    if face_velocities is not None:
+        has_flow = bool(
+            np.any(np.abs(face_velocities['vz_in']) > 1e-15)
+            or np.any(np.abs(face_velocities['vz_out']) > 1e-15)
+        )
+
+    A, rhs_base = build_thermal_operator(
+        fluid, voxel_size_mm, thermal_conductivity,
+        convective_coefficient, base_bc,
+        velocity=velocity, face_velocities=face_velocities
+    )
+
+    lu = None
+    if A.shape[0] <= 25000 and solver_method in ('auto', 'direct'):
+        try:
+            lu = splinalg.splu(A.tocsc())
+        except Exception:
+            lu = None
+
+    indices = np.arange(fluid.size, dtype=np.int64).reshape((nx, ny, nz))
+    face_slice, face_shape = _get_heated_face_slice((nx, ny, nz), heated_face)
+    heated_indices = indices[face_slice].ravel()
+
+    # In pure-conduction fallback (no flow), inlet Dirichlet rows must stay at T_inlet
+    dirichlet_idx = None
+    if not has_flow:
+        inlet_idx = indices[:, :, 0].ravel()
+        inlet_fluid = fluid[:, :, 0].ravel()
+        dirichlet_idx = inlet_idx[inlet_fluid] if np.any(inlet_fluid) else inlet_idx
+
+    x0 = np.full(fluid.size, T_inlet, dtype=np.float64)
+    results: Dict[str, Dict[str, Any]] = {}
+    for map_id, flux_map in heat_flux_maps.items():
+        start_time = time.time()
+        q_2d = resolve_bottom_heat_flux({'heat_flux_map_w_m2': flux_map}, face_shape)
+        rhs_map = rhs_base.copy()
+        rhs_map[heated_indices] += q_2d.ravel() / dx
+        if dirichlet_idx is not None:
+            rhs_map[dirichlet_idx] = T_inlet
+
+        try:
+            if lu is not None:
+                T_flat = lu.solve(rhs_map)
+                converged = bool(np.all(np.isfinite(T_flat)))
+                used_solver = 'direct_sparse_lu'
+            else:
+                T_flat, converged, used_solver, _ = _solve_linear_system(
+                    A, rhs_map, x0, solver_method=solver_method, tol=tol, max_iter=max_iter
+                )
+            residual = float(np.linalg.norm(A @ T_flat - rhs_map)) if converged else float('inf')
+        except Exception as e:
+            print(f"Warning: Thermal solver failed for map {map_id}: {e}")
+            T_flat = np.zeros(fluid.size, dtype=np.float64)
+            converged = False
+            used_solver = 'failed'
+            residual = float('inf')
+
+        solve_time = time.time() - start_time
+        results[map_id] = {
+            'temperature': T_flat.reshape(fluid.shape),
+            'converged': converged,
+            'solve_time_s': solve_time,
+            'residual': residual,
+            'solver': used_solver,
+            'face_velocities': face_velocities,
+            'matrix_shape': A.shape,
+            'matrix_nnz': A.nnz,
+        }
+
+    return results

@@ -131,7 +131,13 @@ def run_smoke_test():
     return True
 
 
-def run_full_simulation(stage3_dir: Path, output_dir: Path, top_k: int = None):
+def run_full_simulation(
+    stage3_dir: Path,
+    output_dir: Path,
+    top_k: int = None,
+    bc_mode: str = 'fixed_pressure_drop',
+    target_pumping_power_w: float = None
+):
     """
     Run full Stage 4 simulation on Stage 3 outputs.
     
@@ -139,6 +145,8 @@ def run_full_simulation(stage3_dir: Path, output_dir: Path, top_k: int = None):
         stage3_dir: Path to Stage 3 results directory
         output_dir: Path to output directory
         top_k: Number of top candidates to simulate (None = all)
+        bc_mode: Boundary condition mode ('fixed_pressure_drop' or 'equal_pumping_power')
+        target_pumping_power_w: Target hydraulic pumping power in Watts (for equal_pumping_power mode)
     """
     print("=== Stage 4 Simulation ===\n")
     
@@ -159,9 +167,18 @@ def run_full_simulation(stage3_dir: Path, output_dir: Path, top_k: int = None):
         return False
     
     # Get matched boundary conditions
-    bc = boundary_conditions.get_matched_boundary_conditions()
+    if target_pumping_power_w is not None and bc_mode == 'fixed_pressure_drop':
+        bc_mode = 'equal_pumping_power'
+    bc = boundary_conditions.get_matched_boundary_conditions(
+        mode=bc_mode,
+        target_pumping_power_w=target_pumping_power_w,
+    )
     print(f"Boundary conditions:")
-    print(f"  Pressure drop: {bc['pressure_drop_pa']} Pa")
+    print(f"  Mode: {bc['bc_mode']}")
+    if bc['bc_mode'] == 'equal_pumping_power':
+        print(f"  Target pumping power: {bc['target_pumping_power_w']} W (reference ΔP: {bc['reference_pressure_drop_pa']} Pa)")
+    else:
+        print(f"  Pressure drop: {bc['pressure_drop_pa']} Pa")
     print(f"  Fluid: water (ρ={bc['fluid_density_kg_m3']} kg/m³, μ={bc['fluid_viscosity_pa_s']} Pa·s)")
     print()
     
@@ -194,7 +211,8 @@ def run_full_simulation(stage3_dir: Path, output_dir: Path, top_k: int = None):
         dp = metric_results['simulated_quantities']['pressure_drop']['pressure_drop_pa']
         Q = metric_results['simulated_quantities']['flow_rate']['flow_rate_lpm']
         R = metric_results['simulated_quantities']['hydraulic_resistance']['hydraulic_resistance_pa_s_m3']
-        print(f"  ΔP: {dp:.2f} Pa, Q: {Q:.4f} L/min, R: {R:.2e} Pa·s/m³")
+        P_pump = metric_results['simulated_quantities']['pumping_power']['pumping_power_w']
+        print(f"  ΔP: {dp:.2f} Pa, Q: {Q:.4f} L/min, P_pump: {P_pump:.4f} W, R: {R:.2e} Pa·s/m³")
         
         # Save results
         result = {
@@ -213,7 +231,12 @@ def run_full_simulation(stage3_dir: Path, output_dir: Path, top_k: int = None):
         # Save provenance
         prov = provenance.create_provenance_record(
             candidate_id, candidate, sim_result, metric_results,
-            bc, grid, {'mode': 'full', 'top_k': top_k}
+            bc, grid, {
+                'mode': 'full',
+                'top_k': top_k,
+                'bc_mode': bc['bc_mode'],
+                'target_pumping_power_w': bc.get('target_pumping_power_w'),
+            }
         )
         provenance.save_provenance(prov, output_dir / candidate_id / "provenance.json")
         
@@ -283,13 +306,31 @@ Examples:
     run_parser.add_argument('stage3_dir', type=Path, help='Stage 3 results directory')
     run_parser.add_argument('output_dir', type=Path, help='Output directory')
     run_parser.add_argument('--top-k', type=int, default=None, help='Number of top candidates to simulate')
+    run_parser.add_argument(
+        '--bc-mode',
+        choices=['fixed_pressure_drop', 'equal_pumping_power'],
+        default='fixed_pressure_drop',
+        help='Boundary condition matching mode (default: fixed_pressure_drop)'
+    )
+    run_parser.add_argument(
+        '--target-pumping-power',
+        type=float,
+        default=None,
+        help='Target hydraulic pumping power in Watts (implies equal_pumping_power mode)'
+    )
     
     args = parser.parse_args()
     
     if args.command == 'smoke':
         success = run_smoke_test()
     elif args.command == 'run':
-        success = run_full_simulation(args.stage3_dir, args.output_dir, args.top_k)
+        success = run_full_simulation(
+            args.stage3_dir,
+            args.output_dir,
+            args.top_k,
+            bc_mode=args.bc_mode,
+            target_pumping_power_w=args.target_pumping_power,
+        )
     else:
         parser.print_help()
         return 1
