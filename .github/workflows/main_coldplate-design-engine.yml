@@ -10,56 +10,98 @@ on:
       - main
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: read #This is required for actions/checkout
+      contents: read
+      id-token: write
+      attestations: write
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Set up Python version
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: '3.x'
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'requirements.txt'
 
-      # 🛠️ Local Build Section (Optional)
-      # The following section in your workflow is designed to catch build issues early on the client side, before deployment. This can be helpful for debugging and validation. However, if this step significantly increases deployment time and early detection is not critical for your workflow, you may remove this section to streamline the deployment process.
-      - name: Create and Start virtual environment and Install dependencies
+      - name: Install dependencies and verify core package imports
+        env:
+          MPLBACKEND: Agg
+          PYTHONPATH: src
         run: |
-          python -m venv antenv
-          source antenv/bin/activate
+          set -euo pipefail
+          python -m pip install --upgrade pip
           pip install -r requirements.txt
-                
-      # By default, when you enable GitHub CI/CD integration through the Azure portal, the platform automatically sets the SCM_DO_BUILD_DURING_DEPLOYMENT application setting to true. This triggers the use of Oryx, a build engine that handles application compilation and dependency installation (e.g., pip install) directly on the platform during deployment. Hence, we exclude the antenv virtual environment directory from the deployment artifact to reduce the payload size. 
-      - name: Upload artifact for deployment jobs
+          python -c "
+          import stage1_2d.cli
+          import stage2_inverse.cli
+          import stage3_geometry.cli
+          import stage4_sim.cli
+          import stage5_thermal.cli
+          import stage6_structural.cli
+          print('Core src packages imported successfully.')
+          "
+
+      - name: Stage curated deployment package and generate checksums
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist/app
+          cp -R src configs dist/app/
+          cp requirements.txt setup.py dist/app/
+          find dist/app -type d -name '__pycache__' -exec rm -rf {} +
+          find dist/app -type f -name '*.pyc' -delete
+          (cd dist/app && zip -qr ../coldplate-design-engine.zip .)
+          (cd dist && sha256sum coldplate-design-engine.zip > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          ls -lh dist/coldplate-design-engine.zip
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/coldplate-design-engine.zip'
+
+      - name: Upload curated deployment artifact
         uses: actions/upload-artifact@v4
         with:
           name: python-app
           path: |
-            .
-            !antenv/
-
-      # 🚫 Opting Out of Oryx Build
-      # If you prefer to disable the Oryx build process during deployment, follow these steps:
-      # 1. Remove the SCM_DO_BUILD_DURING_DEPLOYMENT app setting from your Azure App Service Environment variables.
-      # 2. Refer to sample workflows for alternative deployment strategies: https://github.com/Azure/actions-workflow-samples/tree/master/AppService
-      
+            dist/coldplate-design-engine.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
 
   deploy:
     runs-on: ubuntu-latest
     needs: build
+    environment:
+      name: production
+      url: ${{ steps.deploy-to-webapp.outputs.webapp-url }}
+    concurrency:
+      group: azure-webapp-coldplate-design-engine-production
+      cancel-in-progress: false
     permissions:
-      id-token: write #This is required for requesting the JWT
-      contents: read #This is required for actions/checkout
+      id-token: write
 
     steps:
       - name: Download artifact from build job
         uses: actions/download-artifact@v4
         with:
           name: python-app
-      
+          path: dist
+
+      - name: Verify deployment artifact checksum
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+
       - name: Login to Azure
         uses: azure/login@v2
         with:
@@ -67,10 +109,37 @@ jobs:
           tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_BF68A8BEA7524278A2A1942272576498 }}
           subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_2793422E920B480DBF309016DDEF7235 }}
 
-      - name: 'Deploy to Azure Web App'
+      - name: Deploy to Azure Web App
         uses: azure/webapps-deploy@v3
         id: deploy-to-webapp
         with:
           app-name: 'coldplate-design-engine'
           slot-name: 'Production'
-          
+          package: 'dist/coldplate-design-engine.zip'
+
+      - name: Post-deploy health check
+        env:
+          HEALTHCHECK_URL: ${{ vars.AZURE_WEBAPP_HEALTHCHECK_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HEALTHCHECK_URL}" ]; then
+            echo "::warning::AZURE_WEBAPP_HEALTHCHECK_URL is not configured; skipping post-deploy health check until an HTTP entrypoint is added."
+            exit 0
+          fi
+
+          max_attempts=10
+          sleep_seconds=10
+          for attempt in $(seq 1 "${max_attempts}"); do
+            http_status=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 15 "${HEALTHCHECK_URL}") || http_status="000"
+            echo "Health check attempt ${attempt}/${max_attempts}: HTTP ${http_status}"
+            if [ "${http_status}" -ge 200 ] && [ "${http_status}" -lt 300 ]; then
+              echo "Post-deploy health check passed."
+              exit 0
+            fi
+            if [ "${attempt}" -lt "${max_attempts}" ]; then
+              sleep "${sleep_seconds}"
+            fi
+          done
+
+          echo "::error::Post-deploy health check failed after ${max_attempts} attempts (last HTTP status: ${http_status})."
+          exit 1
