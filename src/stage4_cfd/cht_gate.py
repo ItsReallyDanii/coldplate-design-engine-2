@@ -33,6 +33,21 @@ WATER_MU_PA_S = 0.00089
 INLET_TEMP_C = 25.0
 DOMAIN_SIZE_MM = (20.0, 20.0, 4.0)
 
+# Strict external Navier-Stokes CHT provenance & convergence guardrails
+EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL = 1e-4
+EXTERNAL_CHT_MAX_ENERGY_RESIDUAL = 1e-6
+EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT = 2.0
+EXTERNAL_CHT_MAX_GRID_INDEPENDENCE_ERROR_PCT = stage5_compare.DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT
+EXTERNAL_CHT_MAX_PUMPING_POWER_ERROR_PCT = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE * 100.0
+_DISALLOWED_EXTERNAL_SOLVER_TOKENS = (
+    "heuristic",
+    "plug_flow",
+    "darcy",
+    "synthetic",
+    "mock",
+    "3d_coupled_advection_conduction_cht_verification",
+)
+
 
 def build_matched_power_geometry(
     candidate_id: str,
@@ -163,12 +178,6 @@ def _solve_matched_power_flow(
         if n_fluid > 0:
             u_x[i, slice_fluid] = q_m3_s / (n_fluid * dy_m * dz_m)
 
-    # Transverse mixing velocity magnitude for TPMS vs straight channels
-    if geom["family"] == "tpms_diamond":
-        u_mix = 0.25 * u_x
-    else:
-        u_mix = np.zeros_like(u_x)
-
     return {
         "pressure_drop_pa": dp_pa,
         "flow_rate_m3_s": q_m3_s,
@@ -177,7 +186,6 @@ def _solve_matched_power_flow(
         "hydraulic_resistance_pa_s_m3": r_h,
         "hydraulic_diameter_m": d_h_m,
         "u_x": u_x,
-        "u_mix": u_mix,
     }
 
 
@@ -342,16 +350,21 @@ def run_matched_power_cht_gate_benchmark(
     commit: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Run a reproducible matched-power CHT verification test comparing
-    `diamond_p3_t00` and `straight_ch_12_d50` across all six locked unseen
-    shifting heat maps, recording two-grid independence error and
-    pumping-power tolerance.
+    Run the fast built-in matched-power exploratory heuristic sanity check
+    comparing `diamond_p3_t00` and `straight_ch_12_d50` across all six locked
+    unseen shifting heat maps, recording two-grid sensitivity and pumping-power
+    matching.
+
+    This built-in 1D plug-flow + 3D advection-conduction heuristic always emits
+    `EXPLORATORY_HEURISTIC` and can NEVER grant manufacturing approval or
+    populate Section B (`CALIBRATED_NAVIER_STOKES_CHT`).
 
     Returns:
         Dictionary containing:
-        - `candidates`: CHT candidate records ready for `stage5_thermal.compare.evaluate_two_regime_selection`
-        - `decision`: Output of `evaluate_two_regime_selection` under `CALIBRATED_NAVIER_STOKES_CHT`
-        - `grid_independence`: Coarse vs fine grid-independence error per candidate
+        - `evidence_tier`: Always `EXPLORATORY_HEURISTIC`
+        - `candidates`: Exploratory heuristic candidate records with `delta_T_max_k` in K
+        - `decision`: Output of `evaluate_two_regime_selection` under `EXPLORATORY_HEURISTIC`
+        - `grid_independence`: Coarse vs fine two-grid error per candidate
         - `pumping_power_check`: Matched pumping-power verification summary
     """
     map_names = load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES
@@ -378,6 +391,7 @@ def run_matched_power_cht_gate_benchmark(
 
         per_map_fine_k: Dict[str, float] = {}
         per_map_coarse_k: Dict[str, float] = {}
+        per_map_fine_peak_c: Dict[str, float] = {}
         per_map_grid_err_pct: Dict[str, float] = {}
 
         for m in map_names:
@@ -391,13 +405,14 @@ def run_matched_power_cht_gate_benchmark(
             )
             res_coarse = _solve_cht_with_operator(op_coarse, q_coarse)
 
-            # Express temperature rise above ambient/inlet in Kelvin-equivalent peak T (°C + 25°C baseline)
-            t_fine = round(res_fine["T_peak_c"], 4)
-            t_coarse = round(res_coarse["T_peak_c"], 4)
-            per_map_fine_k[m] = t_fine
-            per_map_coarse_k[m] = t_coarse
+            # Store true temperature rise delta_T_max_k = T_peak_c - inlet_temp_c in kelvin
+            dt_fine = round(res_fine["delta_T_max_k"], 4)
+            dt_coarse = round(res_coarse["delta_T_max_k"], 4)
+            per_map_fine_k[m] = dt_fine
+            per_map_coarse_k[m] = dt_coarse
+            per_map_fine_peak_c[m] = round(res_fine["T_peak_c"], 4)
 
-            err_pct = abs(t_fine - t_coarse) / max(abs(t_fine), 1e-9) * 100.0
+            err_pct = abs(dt_fine - dt_coarse) / max(abs(dt_fine), 1e-9) * 100.0
             per_map_grid_err_pct[m] = round(err_pct, 4)
 
         max_grid_err_pct = max(per_map_grid_err_pct.values())
@@ -410,8 +425,9 @@ def run_matched_power_cht_gate_benchmark(
         grid_independence_summary[cid] = {
             "coarse_grid": list(coarse_grid),
             "fine_grid": list(fine_grid),
-            "per_map_coarse_c": per_map_coarse_k,
-            "per_map_fine_c": per_map_fine_k,
+            "per_map_coarse_delta_t_k": per_map_coarse_k,
+            "per_map_fine_delta_t_k": per_map_fine_k,
+            "per_map_fine_peak_c": per_map_fine_peak_c,
             "per_map_grid_error_pct": per_map_grid_err_pct,
             "max_grid_independence_error_pct": round(max_grid_err_pct, 4),
             "pumping_power_error_pct": round(p_err_pct, 6),
@@ -427,9 +443,10 @@ def run_matched_power_cht_gate_benchmark(
             "pumping_power_w": round(flow_fine["pumping_power_w"], 6),
             "wetted_area_cm2": round(geom_fine["wetted_area_cm2"], 4),
             "per_map_temperatures_k": per_map_fine_k,
+            "per_map_peak_temperatures_c": per_map_fine_peak_c,
             "grid_independence_error_pct": round(max_grid_err_pct, 4),
-            "evidence_tier": stage5_compare.EVIDENCE_TIER_CHT,
-            "solver_model": "3d_coupled_advection_conduction_cht_verification",
+            "evidence_tier": stage5_compare.EVIDENCE_TIER_HEURISTIC,
+            "solver_model": "1d_plug_flow_3d_advection_conduction_heuristic",
             "conditions": dict(load_cases.LOCKED_BENCHMARK_CONDITIONS),
         })
 
@@ -444,7 +461,7 @@ def run_matched_power_cht_gate_benchmark(
     )
 
     return {
-        "evidence_tier": stage5_compare.EVIDENCE_TIER_CHT,
+        "evidence_tier": stage5_compare.EVIDENCE_TIER_HEURISTIC,
         "candidates": cht_records,
         "grid_independence": grid_independence_summary,
         "pumping_power_check": decision["hydraulic_screen"]["matched_pumping_power"],
@@ -452,24 +469,209 @@ def run_matched_power_cht_gate_benchmark(
     }
 
 
+def _is_finite_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and bool(np.isfinite(val))
+
+
+def _is_positive_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val > 0
+
+
+def validate_external_cht_candidate(
+    candidate: Dict[str, Any],
+    target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
+    pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
+    max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+    max_grid_independence_error_pct: float = EXTERNAL_CHT_MAX_GRID_INDEPENDENCE_ERROR_PCT,
+    max_continuity_residual: float = EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL,
+    max_energy_residual: float = EXTERNAL_CHT_MAX_ENERGY_RESIDUAL,
+    max_energy_balance_error_pct: float = EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT,
+) -> Dict[str, Any]:
+    """
+    Strictly validate an external 3D Navier-Stokes CHT candidate record and its
+    solver provenance before it can receive `CALIBRATED_NAVIER_STOKES_CHT`.
+
+    Raises ValueError loudly if any provenance, convergence, energy balance,
+    pumping-power, pressure-drop, per-map temperature, or grid-independence
+    check fails.
+    """
+    if not isinstance(candidate, dict):
+        raise ValueError("External CHT candidate record must be a dictionary")
+
+    cid = candidate.get("candidate_id") or "unknown"
+    prov_raw = candidate.get("provenance")
+    prov = prov_raw if isinstance(prov_raw, dict) else {}
+
+    def _get_prov(key: str) -> Any:
+        if key in prov and prov[key] is not None:
+            return prov[key]
+        return candidate.get(key)
+
+    errors: List[str] = []
+
+    solver_name = _get_prov("solver_name")
+    if not isinstance(solver_name, str) or not solver_name.strip():
+        errors.append("missing or empty 'solver_name'")
+    else:
+        lower_solver = solver_name.strip().lower()
+        if any(tok in lower_solver for tok in _DISALLOWED_EXTERNAL_SOLVER_TOKENS):
+            errors.append(f"disallowed non-NS solver_name '{solver_name}'")
+
+    solver_version = _get_prov("solver_version")
+    if not isinstance(solver_version, str) or not solver_version.strip():
+        errors.append("missing or empty 'solver_version'")
+
+    coarse_cells = _get_prov("coarse_cell_count")
+    fine_cells = _get_prov("fine_cell_count")
+    if not _is_positive_int(coarse_cells):
+        errors.append("missing or invalid 'coarse_cell_count' (must be positive int)")
+    if not _is_positive_int(fine_cells):
+        errors.append("missing or invalid 'fine_cell_count' (must be positive int)")
+    if _is_positive_int(coarse_cells) and _is_positive_int(fine_cells) and fine_cells <= coarse_cells:
+        errors.append(
+            f"'fine_cell_count' ({fine_cells}) must be strictly greater than 'coarse_cell_count' ({coarse_cells})"
+        )
+
+    cont_res = _get_prov("continuity_residual")
+    if not _is_finite_number(cont_res) or float(cont_res) < 0.0:
+        errors.append("missing or invalid 'continuity_residual'")
+    elif float(cont_res) > max_continuity_residual:
+        errors.append(
+            f"continuity_residual ({float(cont_res):.2e}) exceeds limit ({max_continuity_residual:.2e})"
+        )
+
+    energy_res = _get_prov("energy_residual")
+    if not _is_finite_number(energy_res) or float(energy_res) < 0.0:
+        errors.append("missing or invalid 'energy_residual'")
+    elif float(energy_res) > max_energy_residual:
+        errors.append(
+            f"energy_residual ({float(energy_res):.2e}) exceeds limit ({max_energy_residual:.2e})"
+        )
+
+    eb_err = _get_prov("energy_balance_error_pct")
+    if not _is_finite_number(eb_err) or float(eb_err) < 0.0:
+        errors.append("missing or invalid 'energy_balance_error_pct'")
+    elif float(eb_err) > max_energy_balance_error_pct:
+        errors.append(
+            f"energy_balance_error_pct ({float(eb_err):.2f}%) exceeds limit ({max_energy_balance_error_pct:.2f}%)"
+        )
+
+    grid_err = _get_prov("grid_independence_error_pct")
+    if not _is_finite_number(grid_err) or float(grid_err) < 0.0:
+        errors.append("missing or invalid 'grid_independence_error_pct'")
+    elif float(grid_err) > max_grid_independence_error_pct:
+        errors.append(
+            f"grid_independence_error_pct ({float(grid_err):.2f}%) exceeds limit ({max_grid_independence_error_pct:.2f}%)"
+        )
+
+    # Validate hydraulic quantities, matched pumping power (<= 2%), and dP_max (<= 30 kPa)
+    hyd = stage4_compare._extract_hydraulic_record(candidate)
+    dp_pa = hyd["pressure_drop_pa"]
+    p_pump_w = hyd["pumping_power_w"]
+    max_p_err_pct = pumping_power_tolerance * 100.0
+    computed_p_err_pct: Optional[float] = None
+    if dp_pa is None or p_pump_w is None or not _is_finite_number(dp_pa) or not _is_finite_number(p_pump_w):
+        errors.append("missing or invalid hydraulic quantities ('pressure_drop_pa' and flow rate)")
+    else:
+        computed_p_err_pct = abs(p_pump_w - target_pumping_power_w) / max(target_pumping_power_w, 1e-12) * 100.0
+        if computed_p_err_pct > max_p_err_pct:
+            errors.append(
+                f"pumping_power_error_pct ({computed_p_err_pct:.2f}%) exceeds limit ({max_p_err_pct:.2f}%)"
+            )
+        if dp_pa > max_pressure_drop_pa:
+            errors.append(
+                f"pressure_drop_pa ({dp_pa:.2f} Pa) exceeds dP_max ceiling ({max_pressure_drop_pa:.2f} Pa)"
+            )
+
+    reported_p_err = _get_prov("pumping_power_error_pct")
+    if reported_p_err is not None:
+        if not _is_finite_number(reported_p_err) or float(reported_p_err) < 0.0:
+            errors.append("invalid 'pumping_power_error_pct'")
+        elif float(reported_p_err) > max_p_err_pct:
+            errors.append(
+                f"reported pumping_power_error_pct ({float(reported_p_err):.2f}%) exceeds limit ({max_p_err_pct:.2f}%)"
+            )
+
+    # Validate all 6 locked unseen shifting heat maps are present and finite
+    try:
+        per_map = load_cases.extract_per_map_temperatures(candidate)
+        for m, val in per_map.items():
+            if not _is_finite_number(val):
+                errors.append(f"non-finite temperature for unseen map '{m}'")
+    except ValueError as exc:
+        errors.append(str(exc))
+        per_map = {}
+
+    if errors:
+        raise ValueError(
+            f"External CHT provenance validation failed for candidate '{cid}': "
+            + "; ".join(errors)
+        )
+
+    rec = dict(candidate)
+    rec["per_map_temperatures_k"] = per_map
+    rec["W_unseen_k"] = float(candidate.get("W_unseen_k", max(per_map.values())))
+    rec["grid_independence_error_pct"] = float(grid_err)
+    rec["provenance"] = {
+        "solver_name": solver_name.strip(),
+        "solver_version": solver_version.strip(),
+        "coarse_cell_count": int(coarse_cells),
+        "fine_cell_count": int(fine_cells),
+        "continuity_residual": float(cont_res),
+        "energy_residual": float(energy_res),
+        "energy_balance_error_pct": float(eb_err),
+        "pumping_power_error_pct": round(float(computed_p_err_pct), 6),
+        "grid_independence_error_pct": float(grid_err),
+    }
+    return rec
+
+
 def evaluate_external_cht_results(
     cht_candidates: List[Dict[str, Any]],
     command: Optional[str] = None,
     commit: Optional[str] = None,
+    target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
+    pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
+    max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+    max_grid_independence_error_pct: float = EXTERNAL_CHT_MAX_GRID_INDEPENDENCE_ERROR_PCT,
+    max_continuity_residual: float = EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL,
+    max_energy_residual: float = EXTERNAL_CHT_MAX_ENERGY_RESIDUAL,
+    max_energy_balance_error_pct: float = EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT,
 ) -> Dict[str, Any]:
     """
     Validate externally run Navier-Stokes CHT CFD results (e.g. OpenFOAM
-    `chtMultiRegionFoam`) against the two-regime matched-power CHT gate.
+    `chtMultiRegionFoam`) against the strict provenance schema and two-regime
+    matched-power CHT gate.
+
+    This is the ONLY entry point permitted to assign `CALIBRATED_NAVIER_STOKES_CHT`,
+    and only after every candidate passes all provenance, convergence, energy
+    balance, pumping-power, pressure-drop, and grid-independence checks.
     """
+    if not cht_candidates:
+        raise ValueError("At least one external CHT candidate record is required")
+
     normalized = []
     for c in cht_candidates:
-        rec = dict(c)
-        rec["evidence_tier"] = stage5_compare.EVIDENCE_TIER_CHT
-        normalized.append(rec)
+        validated = validate_external_cht_candidate(
+            c,
+            target_pumping_power_w=target_pumping_power_w,
+            pumping_power_tolerance=pumping_power_tolerance,
+            max_pressure_drop_pa=max_pressure_drop_pa,
+            max_grid_independence_error_pct=max_grid_independence_error_pct,
+            max_continuity_residual=max_continuity_residual,
+            max_energy_residual=max_energy_residual,
+            max_energy_balance_error_pct=max_energy_balance_error_pct,
+        )
+        validated["evidence_tier"] = stage5_compare.EVIDENCE_TIER_CHT
+        normalized.append(validated)
 
     return stage5_compare.evaluate_two_regime_selection(
         normalized,
         reference_candidate_id="straight_ch_12_d50",
+        target_pumping_power_w=target_pumping_power_w,
+        pumping_power_tolerance=pumping_power_tolerance,
+        max_pressure_drop_pa=max_pressure_drop_pa,
+        max_cht_grid_error_pct=max_grid_independence_error_pct,
         command=command or "stage4_cfd.cht_gate.evaluate_external_cht_results",
         commit=commit,
     )

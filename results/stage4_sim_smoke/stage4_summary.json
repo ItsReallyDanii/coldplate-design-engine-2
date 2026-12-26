@@ -4,19 +4,19 @@
     {
       "candidate_id": "candidate_01_diamond_2d_s1127",
       "converged": true,
-      "solve_time_s": 0.19047856330871582,
+      "solve_time_s": 0.34020090103149414,
       "pressure_drop_pa": 1000.0,
-      "flow_rate_m3_s": 0.0007165706622347222,
-      "hydraulic_resistance": 1395535.7827256913,
+      "flow_rate_m3_s": 7.6047070078216464e-06,
+      "hydraulic_resistance": 131497505.29132457,
       "porosity": 0.557
     },
     {
       "candidate_id": "candidate_02_diamond_2d_s1045",
       "converged": true,
-      "solve_time_s": 0.1865525245666504,
+      "solve_time_s": 0.5246081352233887,
       "pressure_drop_pa": 1000.0,
-      "flow_rate_m3_s": 0.0007337228676132756,
-      "hydraulic_resistance": 1362912.4075863906,
+      "flow_rate_m3_s": 8.0534638131711e-06,
+      "hydraulic_resistance": 124170173.62945646,
       "porosity": 0.563375
     }
   ]
