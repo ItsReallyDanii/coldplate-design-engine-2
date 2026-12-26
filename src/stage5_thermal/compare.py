@@ -13,7 +13,9 @@ from . import load_cases
 
 # Strictly separated evidence tiers
 EVIDENCE_TIER_DARCY = "EXPLORATORY_DARCY"
+EVIDENCE_TIER_HEURISTIC = "EXPLORATORY_HEURISTIC"
 EVIDENCE_TIER_CHT = "CALIBRATED_NAVIER_STOKES_CHT"
+EVIDENCE_TIER_SYNTHETIC_FIXTURE = "SYNTHETIC_TEST_FIXTURE"
 
 # Two-regime selection rule & CHT gate constants
 DEFAULT_REFERENCE_CANDIDATE = "straight_ch_12_d50"
@@ -259,7 +261,7 @@ def evaluate_two_regime_selection(
     tiers = sorted({r.get("evidence_tier", EVIDENCE_TIER_DARCY) for r in results})
     if len(tiers) > 1:
         raise ValueError(
-            f"Cannot mix exploratory Darcy and calibrated CHT CFD results in one evaluation: {tiers}"
+            f"Cannot mix evidence tiers in one evaluation: {tiers}"
         )
     evidence_tier = tiers[0]
 
@@ -356,7 +358,25 @@ def evaluate_two_regime_selection(
             else None
         )
 
-        if is_reference:
+        if evidence_tier == EVIDENCE_TIER_HEURISTIC:
+            # Exploratory heuristic tier: fast local sanity check only; NEVER approves manufacturing
+            requires_cht_gate = not is_reference
+            manufacturing_approved = False
+            gate_status = "EXPLORATORY_HEURISTIC_ONLY"
+            gate_reasons.append("exploratory_heuristic_tier_cannot_approve_manufacturing")
+            if not is_reference and downstream_delta_k < 0.0:
+                gate_reasons.append(
+                    f"downstream_strip_regression ({downstream_delta_k:+.2f} K on {DOWNSTREAM_STRIP_MAP})"
+                )
+            if grid_err_pct is not None and float(grid_err_pct) > max_cht_grid_error_pct:
+                gate_reasons.append(
+                    f"grid_independence_error_exceeds_limit ({float(grid_err_pct):.2f}% > {max_cht_grid_error_pct:.2f}%)"
+                )
+            workload_recommendation = (
+                "Exploratory heuristic sanity check only; submit converged external "
+                "Navier-Stokes CHT CFD results with full provenance for manufacturing approval."
+            )
+        elif is_reference:
             requires_cht_gate = False
             manufacturing_approved = True
             gate_status = "REFERENCE_BASELINE_ELIGIBLE"
@@ -459,6 +479,8 @@ def evaluate_two_regime_selection(
         two_regime_verdict = "FAIL"
     elif len(finalist_comparisons) == 0:
         two_regime_verdict = "FAIL"
+    elif evidence_tier == EVIDENCE_TIER_HEURISTIC:
+        two_regime_verdict = "EXPLORATORY_HEURISTIC_ONLY"
     elif evidence_tier != EVIDENCE_TIER_CHT and any(f["requires_cht_gate"] for f in finalist_comparisons):
         two_regime_verdict = "PASS_SCREENING_CHT_GATE_REQUIRED"
     elif evidence_tier == EVIDENCE_TIER_CHT and any(f["gate_status"] == "CHT_GATE_FAILED" for f in finalist_comparisons):
@@ -589,6 +611,18 @@ def generate_two_regime_decision_report(
     """
     if darcy_decision is None and cht_decision is None:
         raise ValueError("At least one of darcy_decision or cht_decision must be provided")
+
+    if darcy_decision is not None and darcy_decision.get("evidence_tier") != EVIDENCE_TIER_DARCY:
+        raise ValueError(
+            f"darcy_decision must have evidence_tier={EVIDENCE_TIER_DARCY}, "
+            f"got {darcy_decision.get('evidence_tier')!r}"
+        )
+
+    if cht_decision is not None and cht_decision.get("evidence_tier") != EVIDENCE_TIER_CHT:
+        raise ValueError(
+            f"cht_decision must have evidence_tier={EVIDENCE_TIER_CHT} to populate Section B, "
+            f"got {cht_decision.get('evidence_tier')!r}"
+        )
 
     primary = cht_decision or darcy_decision
     resolved_commit = commit or primary.get("commit") or _get_git_commit()
