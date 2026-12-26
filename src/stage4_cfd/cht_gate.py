@@ -181,24 +181,17 @@ def _solve_matched_power_flow(
     }
 
 
-def solve_matched_power_cht_case(
+def _build_cht_linear_operator(
     geom: Dict[str, Any],
     flow: Dict[str, Any],
-    heat_flux_2d: np.ndarray,
     inlet_temp_c: float = INLET_TEMP_C,
 ) -> Dict[str, Any]:
     """
-    Solve steady-state 3D coupled solid-conduction + fluid advection-diffusion
-    conjugate heat transfer (CHT) equation on the voxel grid:
+    Assemble the 3D CHT sparse linear operator A in CSC format and compute its
+    SuperLU factorization once for a given `(geom, flow, inlet_temp_c)` tuple.
 
-        div(-k grad T) + rho * cp * (u_x dT/dx) = 0
-
-    with:
-    - Upwind advection in fluid cells (coupled fluid energy equation!)
-    - Harmonic-mean thermal conductivity across solid-fluid interfaces (CHT coupling)
-    - Dirichlet T = T_inlet at x=0 fluid inlet cells
-    - Spatially varying heat flux q''(x, y) on bottom solid face (z=0)
-    - Adiabatic top and side walls, zero-gradient convective outlet at x=nx-1
+    The returned operator can be reused across arbitrarily many bottom-face
+    heat-flux maps via `_solve_cht_with_operator`.
     """
     volume = geom["volume"].astype(bool)
     nx, ny, nz = geom["shape"]
@@ -219,7 +212,7 @@ def solve_matched_power_cht_case(
     cols: List[np.ndarray] = []
     vals: List[np.ndarray] = []
     diag = np.zeros(n, dtype=np.float64)
-    rhs = np.zeros(n, dtype=np.float64)
+    base_rhs = np.zeros(n, dtype=np.float64)
 
     def add_diffusion_pair(a_idx: np.ndarray, b_idx: np.ndarray, k_a: np.ndarray, k_b: np.ndarray, h_step: float) -> None:
         k_int = 2.0 * k_a * k_b / (k_a + k_b + 1e-12)
@@ -259,25 +252,47 @@ def solve_matched_power_cht_case(
         inlet_ids = ids[0, :, :][mask_inlet]
         c_in = np.maximum(adv_coeff[0, :, :][mask_inlet], 1e6)
         np.add.at(diag, inlet_ids, c_in)
-        np.add.at(rhs, inlet_ids, c_in * inlet_temp_c)
+        np.add.at(base_rhs, inlet_ids, c_in * inlet_temp_c)
 
-    # Bottom face (k == 0): applied chip heat flux q''(x, y) / dz
+    # Bottom face (k == 0) flat cell indices for applying chip heat flux q''(x, y) / dz
     bottom_ids = ids[:, :, 0].ravel()
-    np.add.at(rhs, bottom_ids, heat_flux_2d.ravel() / dz)
 
-    # Assemble sparse system A @ T = rhs
+    # Assemble sparse system A directly in CSC format for SuperLU factorization
     rows.append(np.arange(n, dtype=np.int64))
     cols.append(np.arange(n, dtype=np.int64))
     vals.append(diag)
 
-    A = sparse.csr_matrix(
+    A = sparse.csc_matrix(
         (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
         shape=(n, n),
     )
+    lu = splinalg.splu(A)
 
-    T_flat = splinalg.spsolve(A, rhs)
-    residual = float(np.linalg.norm(A @ T_flat - rhs) / max(np.linalg.norm(rhs), 1e-12))
-    T_3d = T_flat.reshape((nx, ny, nz))
+    return {
+        "A": A,
+        "lu": lu,
+        "bottom_ids": bottom_ids,
+        "dz": dz,
+        "shape": (nx, ny, nz),
+        "base_rhs": base_rhs,
+        "inlet_temp_c": inlet_temp_c,
+    }
+
+
+def _solve_cht_with_operator(
+    operator: Dict[str, Any],
+    heat_flux_2d: np.ndarray,
+) -> Dict[str, Any]:
+    """
+    Solve the 3D CHT temperature field for a bottom-face heat-flux map using a
+    pre-factorized CSC LU operator from `_build_cht_linear_operator`.
+    """
+    rhs = operator["base_rhs"].copy()
+    np.add.at(rhs, operator["bottom_ids"], np.asarray(heat_flux_2d).ravel() / operator["dz"])
+
+    T_flat = operator["lu"].solve(rhs)
+    residual = float(np.linalg.norm(operator["A"] @ T_flat - rhs) / max(np.linalg.norm(rhs), 1e-12))
+    T_3d = T_flat.reshape(operator["shape"])
 
     T_peak_c = float(np.max(T_3d[:, :, 0]))
     T_mean_c = float(np.mean(T_3d[:, :, 0]))
@@ -287,10 +302,33 @@ def solve_matched_power_cht_case(
         "T_peak_c": T_peak_c,
         "T_peak_k": T_peak_k,
         "T_mean_base_c": T_mean_c,
-        "delta_T_max_k": T_peak_c - inlet_temp_c,
+        "delta_T_max_k": T_peak_c - operator["inlet_temp_c"],
         "relative_residual": residual,
         "converged": bool(np.isfinite(T_peak_c) and residual < 1e-6),
     }
+
+
+def solve_matched_power_cht_case(
+    geom: Dict[str, Any],
+    flow: Dict[str, Any],
+    heat_flux_2d: np.ndarray,
+    inlet_temp_c: float = INLET_TEMP_C,
+) -> Dict[str, Any]:
+    """
+    Solve steady-state 3D coupled solid-conduction + fluid advection-diffusion
+    conjugate heat transfer (CHT) equation on the voxel grid:
+
+        div(-k grad T) + rho * cp * (u_x dT/dx) = 0
+
+    with:
+    - Upwind advection in fluid cells (coupled fluid energy equation!)
+    - Harmonic-mean thermal conductivity across solid-fluid interfaces (CHT coupling)
+    - Dirichlet T = T_inlet at x=0 fluid inlet cells
+    - Spatially varying heat flux q''(x, y) on bottom solid face (z=0)
+    - Adiabatic top and side walls, zero-gradient convective outlet at x=nx-1
+    """
+    operator = _build_cht_linear_operator(geom, flow, inlet_temp_c=inlet_temp_c)
+    return _solve_cht_with_operator(operator, heat_flux_2d)
 
 
 def run_matched_power_cht_gate_benchmark(
@@ -335,6 +373,9 @@ def run_matched_power_cht_gate_benchmark(
             max_pressure_drop_pa=max_pressure_drop_pa,
         )
 
+        op_fine = _build_cht_linear_operator(geom_fine, flow_fine)
+        op_coarse = _build_cht_linear_operator(geom_coarse, flow_coarse)
+
         per_map_fine_k: Dict[str, float] = {}
         per_map_coarse_k: Dict[str, float] = {}
         per_map_grid_err_pct: Dict[str, float] = {}
@@ -343,12 +384,12 @@ def run_matched_power_cht_gate_benchmark(
             q_fine = load_cases.generate_unseen_heat_map_flux(
                 m, nx=fine_grid[0], ny=fine_grid[1], total_heat_load_w=100.0
             )
-            res_fine = solve_matched_power_cht_case(geom_fine, flow_fine, q_fine)
+            res_fine = _solve_cht_with_operator(op_fine, q_fine)
 
             q_coarse = load_cases.generate_unseen_heat_map_flux(
                 m, nx=coarse_grid[0], ny=coarse_grid[1], total_heat_load_w=100.0
             )
-            res_coarse = solve_matched_power_cht_case(geom_coarse, flow_coarse, q_coarse)
+            res_coarse = _solve_cht_with_operator(op_coarse, q_coarse)
 
             # Express temperature rise above ambient/inlet in Kelvin-equivalent peak T (°C + 25°C baseline)
             t_fine = round(res_fine["T_peak_c"], 4)
