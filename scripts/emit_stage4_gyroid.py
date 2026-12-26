@@ -33,6 +33,7 @@ from stage4_sim import (
     solver,
     boundary_conditions,
     metrics,
+    io,
 )
 
 # === Constants — identical to Diamond full-run ===
@@ -178,14 +179,25 @@ def main():
     print("  PASS: Both inclusion gates PASSED.")
 
     # ------------------------------------------------------------------
-    # Step 5 - Write velocity_field.npz
+    # Step 5 - Compute metrics and save complete Stage 4 candidate results
     # ------------------------------------------------------------------
+    metric_results = metrics.compute_all_metrics(sim_result, grid, bc)
+
     out_dir = OUTPUT_ROOT / CANDIDATE_ID
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    vel_path = out_dir / "velocity_field.npz"
-    np.savez_compressed(str(vel_path), vx=vx, vy=vy, vz=vz)
-    print(f"\n[5] Saved: {vel_path}  shape={vx.shape}")
+    result_bundle = {
+        "candidate_id": CANDIDATE_ID,
+        "grid": grid,
+        "boundary_conditions": bc,
+        "simulation_result": sim_result,
+        "metrics": metric_results,
+    }
+    saved_paths = io.save_candidate_results(result_bundle, OUTPUT_ROOT, CANDIDATE_ID)
+    vel_path = Path(saved_paths["velocity_field"])
+    print(f"\n[5] Saved candidate results to: {out_dir}")
+    for key, path_str in saved_paths.items():
+        print(f"  {key:15s}: {path_str}")
 
     # Verify
     vf = np.load(str(vel_path), allow_pickle=False)
@@ -197,7 +209,6 @@ def main():
     # ------------------------------------------------------------------
     # Step 6 - Write provenance.json
     # ------------------------------------------------------------------
-    metric_results = metrics.compute_all_metrics(sim_result, grid, bc)
 
     provenance = {
         "timestamp": TIMESTAMP,
@@ -231,6 +242,7 @@ def main():
                         "candidate_rank": None,
                         "candidate_seed": 0,
                         "candidate_family": "gyroid_2d",
+                        "stage2_params": GYROID_PARAMS,
                     },
                     "success": True,
                     "errors": [],
@@ -251,6 +263,7 @@ def main():
                 "candidate_rank": None,
                 "candidate_seed": 0,
                 "candidate_family": "gyroid_2d",
+                "stage2_params": GYROID_PARAMS,
             },
         },
         "simulation": {
@@ -259,6 +272,8 @@ def main():
                 "voxel_size_mm": grid["voxel_size_mm"],
                 "domain_size_mm": list(grid["domain_size_mm"]),
                 "porosity": float(grid["porosity"]),
+                "hydraulic_diameter_m": float(grid["hydraulic_diameter_m"]),
+                "k_fluid_m2": float(grid["k_fluid_m2"]),
             },
             "boundary_conditions": bc,
             "solver": {

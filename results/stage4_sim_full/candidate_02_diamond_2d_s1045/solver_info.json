@@ -1,6 +1,6 @@
 {
   "converged": true,
-  "iterations": 1,
-  "solve_time_s": 133.57563257217407,
+  "iterations": 114,
+  "solve_time_s": 0.4795231819152832,
   "tolerance": 1e-06
 }
