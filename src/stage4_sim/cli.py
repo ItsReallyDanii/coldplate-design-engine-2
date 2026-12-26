@@ -122,7 +122,12 @@ def run_smoke_test():
     
     # Save manifest
     candidate_ids = [r['candidate_id'] for r in results]
-    io.save_run_manifest(output_dir, {'mode': 'smoke', 'top_k': 2}, candidate_ids)
+    io.save_run_manifest(
+        output_dir,
+        {'mode': 'smoke', 'top_k': 2},
+        candidate_ids,
+        git_sha=provenance.get_git_sha()
+    )
     
     print(f"\n=== Smoke Test Complete ===")
     print(f"Results saved to {output_dir}")
