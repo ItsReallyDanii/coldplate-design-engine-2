@@ -193,6 +193,11 @@ def extract_per_map_temperatures(
     return {m: float(per_map[m]) for m in required_maps}
 
 
+DEFAULT_REFERENCE_BENCHMARK_PATH = (
+    Path(__file__).resolve().parents[2] / "data" / "benchmark_shifting_hotspots.json"
+)
+
+
 def _make_benchmark_candidate(
     candidate_id: str,
     family: str,
@@ -203,17 +208,23 @@ def _make_benchmark_candidate(
     per_map_temperatures_k: Optional[Dict[str, float]] = None,
     evidence_tier: str = "EXPLORATORY_DARCY",
 ) -> Dict[str, Any]:
-    """Build a normalized candidate record for the shifting-hotspot benchmark."""
-    if per_map_temperatures_k is None:
-        # Preserve exact W_unseen = max(per_map_temperatures_k) across all 6 locked maps
-        per_map_temperatures_k = {
-            "unseen_downstream_strip": round(w_unseen_k, 2),
-            "unseen_edge_mid_bot": round(w_unseen_k - 1.4, 2),
-            "unseen_edge_mid_top": round(w_unseen_k - 1.2, 2),
-            "unseen_corner_inlet_bot": round(w_unseen_k - 2.1, 2),
-            "unseen_corner_outlet_top": round(w_unseen_k - 0.8, 2),
-            "unseen_dual_diagonal": round(w_unseen_k - 1.7, 2),
-        }
+    """
+    Build a normalized candidate record for the shifting-hotspot benchmark.
+
+    Requires explicit `per_map_temperatures_k` covering all six locked unseen
+    shifting heat maps; raises ValueError instead of fabricating synthetic offsets.
+    """
+    if per_map_temperatures_k is None or not isinstance(per_map_temperatures_k, dict):
+        raise ValueError(
+            f"Candidate '{candidate_id}' is missing explicit per_map_temperatures_k; "
+            "synthetic per-map offset fabrication is forbidden"
+        )
+
+    missing = [m for m in UNSEEN_SHIFTING_HEAT_MAP_NAMES if m not in per_map_temperatures_k]
+    if missing:
+        raise ValueError(
+            f"Candidate '{candidate_id}' missing required unseen heat maps: {missing}"
+        )
 
     q_m3_s = q_lpm / 60000.0
     return {
@@ -225,198 +236,31 @@ def _make_benchmark_candidate(
         "flow_rate_m3_s": float(q_m3_s),
         "pumping_power_w": float(dp_pa * q_m3_s),
         "wetted_area_cm2": float(wetted_area_cm2),
-        "per_map_temperatures_k": {k: float(v) for k, v in per_map_temperatures_k.items()},
+        "per_map_temperatures_k": {
+            m: float(per_map_temperatures_k[m]) for m in UNSEEN_SHIFTING_HEAT_MAP_NAMES
+        },
         "evidence_tier": evidence_tier,
         "conditions": dict(LOCKED_BENCHMARK_CONDITIONS),
     }
 
 
-def get_reference_18_candidate_benchmark() -> Dict[str, Any]:
+def get_reference_18_candidate_benchmark(
+    benchmark_path: Optional[str] = None,
+) -> Dict[str, Any]:
     """
-    Return the 18-candidate equal-power 3D Darcy-advection-conduction benchmark
-    dataset matching benchmark_shifting_hotspots.json / .csv evidence.
+    Load a solver-generated shifting-hotspot benchmark dataset from disk.
 
-    Every candidate is evaluated at matched pumping power P_pump = 0.15 W (within 2%)
-    on the locked 20 mm x 20 mm x 4 mm copper/water envelope at Q_heat = 100 W.
-    All 6 unseen shifting heat maps are preserved individually without hiding
-    per-map regressions inside an average.
+    Hardcoded synthetic per-map temperature offsets are forbidden in production
+    benchmark loaders. Provide a solver-generated JSON or CSV dataset via
+    `benchmark_path` (or place it at `data/benchmark_shifting_hotspots.json`).
     """
-    candidates = [
-        # --- Surviving finalists (pass both wetted-area > 8.75 cm^2 and Q >= 2.0 LPM) ---
-        _make_benchmark_candidate(
-            candidate_id="diamond_p3_t00",
-            family="tpms_diamond",
-            w_unseen_k=89.48,
-            dp_pa=2814.12,
-            q_lpm=3.20,
-            wetted_area_cm2=13.94,
-            per_map_temperatures_k={
-                "unseen_downstream_strip": 89.48,   # -2.16 K regression vs straight_ch_12_d50 (87.32 K)
-                "unseen_edge_mid_bot": 78.31,       # +12.27 K gain vs straight_ch_12_d50 (90.58 K)
-                "unseen_edge_mid_top": 79.60,
-                "unseen_corner_inlet_bot": 81.20,
-                "unseen_corner_outlet_top": 86.90,
-                "unseen_dual_diagonal": 83.50,
-            },
-        ),
-        _make_benchmark_candidate(
-            candidate_id="straight_ch_12_d50",
-            family="straight_channel",
-            w_unseen_k=90.58,
-            dp_pa=2065.09,
-            q_lpm=4.36,
-            wetted_area_cm2=13.80,
-            per_map_temperatures_k={
-                "unseen_downstream_strip": 87.32,
-                "unseen_edge_mid_bot": 90.58,
-                "unseen_edge_mid_top": 89.90,
-                "unseen_corner_inlet_bot": 88.40,
-                "unseen_corner_outlet_top": 89.10,
-                "unseen_dual_diagonal": 88.75,
-            },
-        ),
-        # --- High-resistance serpentines (rejected by flow-capacity guard: Q < 2.0 LPM) ---
-        _make_benchmark_candidate(
-            candidate_id="serpentine_3p",
-            family="serpentine",
-            w_unseen_k=144.86,
-            dp_pa=5389.22,
-            q_lpm=1.67,
-            wetted_area_cm2=11.40,
-        ),
-        _make_benchmark_candidate(
-            candidate_id="serpentine_4p",
-            family="serpentine",
-            w_unseen_k=158.81,
-            dp_pa=7031.25,
-            q_lpm=1.28,
-            wetted_area_cm2=12.10,
-        ),
-        _make_benchmark_candidate(
-            candidate_id="serpentine_2p",
-            family="serpentine",
-            w_unseen_k=118.40,
-            dp_pa=4736.84,
-            q_lpm=1.90,
-            wetted_area_cm2=9.60,
-        ),
-        _make_benchmark_candidate(
-            candidate_id="serpentine_5p",
-            family="serpentine",
-            w_unseen_k=167.20,
-            dp_pa=8823.53,
-            q_lpm=1.02,
-            wetted_area_cm2=12.60,
-        ),
-        # --- Sparse pin-fins (rejected by wetted-area guard: wetted_area_cm2 <= 8.75 cm^2) ---
-        _make_benchmark_candidate(
-            candidate_id="pin_fin_sparse_4x4",
-            family="pin_fin",
-            w_unseen_k=143.97,
-            dp_pa=1578.95,
-            q_lpm=5.70,
-            wetted_area_cm2=6.10,
-        ),
-        _make_benchmark_candidate(
-            candidate_id="pin_fin_sparse_5x5",
-            family="pin_fin",
-            w_unseen_k=136.42,
-            dp_pa=1730.77,
-            q_lpm=5.20,
-            wetted_area_cm2=7.25,
-        ),
-        _make_benchmark_candidate(
-            candidate_id="pin_fin_sparse_6x6",
-            family="pin_fin",
-            w_unseen_k=124.78,
-            dp_pa=1914.89,
-            q_lpm=4.70,
-            wetted_area_cm2=8.75,
-        ),
-        _make_benchmark_candidate(
-            candidate_id="pin_fin_staggered_5x5",
-            family="pin_fin",
-            w_unseen_k=131.55,
-            dp_pa=1836.73,
-            q_lpm=4.90,
-            wetted_area_cm2=8.10,
-        ),
-        _make_benchmark_candidate(
-            candidate_id="pin_fin_staggered_4x4",
-            family="pin_fin",
-            w_unseen_k=139.84,
-            dp_pa=1666.67,
-            q_lpm=5.40,
-            wetted_area_cm2=6.80,
-        ),
-        # --- Coarse straight channels (rejected by wetted-area guard) ---
-        _make_benchmark_candidate(
-            candidate_id="straight_ch_4_d50",
-            family="straight_channel",
-            w_unseen_k=121.30,
-            dp_pa=1384.62,
-            q_lpm=6.50,
-            wetted_area_cm2=6.90,
-        ),
-        _make_benchmark_candidate(
-            candidate_id="straight_ch_6_d50",
-            family="straight_channel",
-            w_unseen_k=110.45,
-            dp_pa=1551.72,
-            q_lpm=5.80,
-            wetted_area_cm2=8.40,
-        ),
-        # --- High-resistance / low-area TPMS variants (rejected by guards) ---
-        _make_benchmark_candidate(
-            candidate_id="diamond_p2_t00",
-            family="tpms_diamond",
-            w_unseen_k=109.60,
-            dp_pa=1956.52,
-            q_lpm=4.60,
-            wetted_area_cm2=8.60,
-        ),
-        _make_benchmark_candidate(
-            candidate_id="diamond_p4_t00",
-            family="tpms_diamond",
-            w_unseen_k=114.25,
-            dp_pa=4864.86,
-            q_lpm=1.85,
-            wetted_area_cm2=16.20,
-        ),
-        _make_benchmark_candidate(
-            candidate_id="gyroid_p2_t00",
-            family="tpms_gyroid",
-            w_unseen_k=112.80,
-            dp_pa=1875.00,
-            q_lpm=4.80,
-            wetted_area_cm2=8.50,
-        ),
-        _make_benchmark_candidate(
-            candidate_id="gyroid_p4_t00",
-            family="tpms_gyroid",
-            w_unseen_k=119.10,
-            dp_pa=5000.00,
-            q_lpm=1.80,
-            wetted_area_cm2=15.40,
-        ),
-        _make_benchmark_candidate(
-            candidate_id="primitive_p2_t00",
-            family="tpms_primitive",
-            w_unseen_k=126.90,
-            dp_pa=1698.11,
-            q_lpm=5.30,
-            wetted_area_cm2=7.65,
-        ),
-    ]
-
-    return {
-        "benchmark_name": "benchmark_shifting_hotspots",
-        "evidence_tier": "EXPLORATORY_DARCY",
-        "conditions": dict(LOCKED_BENCHMARK_CONDITIONS),
-        "unseen_heat_maps": list(UNSEEN_SHIFTING_HEAT_MAP_NAMES),
-        "n_candidates": len(candidates),
-        "candidates": candidates,
-    }
+    resolved = Path(benchmark_path) if benchmark_path is not None else DEFAULT_REFERENCE_BENCHMARK_PATH
+    if not resolved.exists():
+        raise FileNotFoundError(
+            f"Solver-generated benchmark dataset not found at '{resolved}'. "
+            "Provide a solver-generated benchmark JSON/CSV file via --benchmark / benchmark_path."
+        )
+    return load_shifting_hotspot_benchmark(str(resolved))
 
 
 def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
@@ -451,6 +295,7 @@ def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
 
     if path.suffix.lower() == ".csv":
         candidates = []
+        tiers = set()
         with open(path, "r", newline="") as f:
             reader = csv.DictReader(f)
             for row in reader:
@@ -458,20 +303,25 @@ def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
                 for m in UNSEEN_SHIFTING_HEAT_MAP_NAMES:
                     if m in row and row[m] != "":
                         per_map[m] = float(row[m])
+                tier = row.get("evidence_tier") or "EXPLORATORY_DARCY"
+                tiers.add(tier)
+                w_unseen_raw = row.get("W_unseen_k") or row.get("W_unseen")
+                w_unseen = float(w_unseen_raw) if w_unseen_raw else (max(per_map.values()) if per_map else 0.0)
                 cand = _make_benchmark_candidate(
                     candidate_id=row.get("candidate_id") or row.get("name") or "unknown",
                     family=row.get("family", "unknown"),
-                    w_unseen_k=float(row.get("W_unseen_k") or row.get("W_unseen") or max(per_map.values())),
+                    w_unseen_k=w_unseen,
                     dp_pa=float(row.get("pressure_drop_pa") or row.get("dP_pa") or row.get("dP")),
                     q_lpm=float(row.get("flow_rate_lpm") or row.get("Q_lpm") or row.get("Q")),
                     wetted_area_cm2=float(row["wetted_area_cm2"]),
-                    per_map_temperatures_k=per_map if len(per_map) == len(UNSEEN_SHIFTING_HEAT_MAP_NAMES) else None,
-                    evidence_tier=row.get("evidence_tier", "EXPLORATORY_DARCY"),
+                    per_map_temperatures_k=per_map,
+                    evidence_tier=tier,
                 )
                 candidates.append(cand)
+        resolved_tier = next(iter(tiers)) if len(tiers) == 1 else "EXPLORATORY_DARCY"
         return {
             "benchmark_name": path.stem,
-            "evidence_tier": "EXPLORATORY_DARCY",
+            "evidence_tier": resolved_tier,
             "conditions": dict(LOCKED_BENCHMARK_CONDITIONS),
             "unseen_heat_maps": list(UNSEEN_SHIFTING_HEAT_MAP_NAMES),
             "n_candidates": len(candidates),

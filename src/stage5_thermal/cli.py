@@ -202,10 +202,13 @@ def run_two_regime_cli(
     benchmark_path: Optional[str] = None,
     output_dir: str = 'results/stage5_two_regime',
     run_cht_gate: bool = False,
+    external_cht_json: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Run the two-regime fixed cold plate selection rule on the shifting-hotspot
-    benchmark and optionally execute the reproducible matched-power CHT CFD gate.
+    Run the two-regime fixed cold plate selection rule on a solver-generated
+    shifting-hotspot benchmark, optionally run the built-in exploratory
+    heuristic check (`--run-cht-gate`), and optionally ingest strictly validated
+    external Navier-Stokes CHT results (`--external-cht-json`) for Section B.
     """
     from stage4_cfd import cht_gate
 
@@ -222,12 +225,27 @@ def run_two_regime_cli(
         command=cmd_str,
     )
 
-    cht_bundle = None
-    cht_decision = None
+    heuristic_bundle = None
     if run_cht_gate:
-        cht_bundle = cht_gate.run_matched_power_cht_gate_benchmark(command=cmd_str)
-        cht_decision = cht_bundle["decision"]
+        heuristic_bundle = cht_gate.run_matched_power_cht_gate_benchmark(command=cmd_str)
 
+    cht_decision = None
+    if external_cht_json:
+        with open(external_cht_json, "r") as f:
+            external_payload = json.load(f)
+        if isinstance(external_payload, dict):
+            external_candidates = external_payload.get("candidates", [])
+        elif isinstance(external_payload, list):
+            external_candidates = external_payload
+        else:
+            raise ValueError("External CHT JSON must contain a list of candidates or a dict with a 'candidates' key")
+        cht_decision = cht_gate.evaluate_external_cht_results(
+            external_candidates,
+            command=cmd_str,
+        )
+
+    # Exploratory heuristic results NEVER populate Section B (Section B remains NOT_EXECUTED
+    # unless strictly validated external Navier-Stokes CHT results are supplied)
     report_md = compare_module.generate_two_regime_decision_report(
         darcy_decision=darcy_decision,
         cht_decision=cht_decision,
@@ -242,10 +260,15 @@ def run_two_regime_cli(
     with open(darcy_json_path, "w") as f:
         json.dump(darcy_decision, f, indent=2)
 
-    if cht_bundle is not None:
+    if heuristic_bundle is not None:
+        heuristic_json_path = os.path.join(output_dir, "exploratory_heuristic_check.json")
+        with open(heuristic_json_path, "w") as f:
+            json.dump(heuristic_bundle, f, indent=2)
+
+    if cht_decision is not None:
         cht_json_path = os.path.join(output_dir, "cht_gate_verification.json")
         with open(cht_json_path, "w") as f:
-            json.dump(cht_bundle, f, indent=2)
+            json.dump(cht_decision, f, indent=2)
 
     print(f"=== Two-Regime Selection Complete ===")
     print(f"Darcy Verdict: {darcy_decision['two_regime_verdict']}")
@@ -253,13 +276,22 @@ def run_two_regime_cli(
         f"Surviving Finalists: {[c['candidate_id'] for c in darcy_decision['surviving_finalists']]}"
     )
     print(f"Rejected Candidates: {darcy_decision['n_rejected']}")
+    if heuristic_bundle is not None:
+        print(
+            f"Exploratory Heuristic Check ({heuristic_bundle['evidence_tier']}, non-approving): "
+            f"{heuristic_bundle['decision']['two_regime_verdict']}"
+        )
     if cht_decision is not None:
-        print(f"CHT Gate Verdict: {cht_decision['two_regime_verdict']}")
+        print(
+            f"Calibrated External CHT Gate Verdict ({cht_decision['evidence_tier']}): "
+            f"{cht_decision['two_regime_verdict']}"
+        )
     print(f"Report saved to: {report_path}")
 
     return {
         "status": "success",
         "darcy_decision": darcy_decision,
+        "heuristic_bundle": heuristic_bundle,
         "cht_decision": cht_decision,
         "report_path": report_path,
     }
@@ -286,15 +318,15 @@ def main():
     run_parser.add_argument('--family', default=None,
                           help='Filter by family name')
 
-    # Two-regime shifting-hotspot comparison + optional CHT CFD gate
+    # Two-regime shifting-hotspot comparison + optional heuristic check / external CHT ingestion
     tr_parser = subparsers.add_parser(
         'two-regime',
-        help='Run two-regime matched-power selection rule and optional CHT CFD gate',
+        help='Run two-regime matched-power selection rule with optional exploratory heuristic check or external CHT ingestion',
     )
     tr_parser.add_argument(
         '--benchmark',
         default=None,
-        help='Path to benchmark_shifting_hotspots.json or .csv (defaults to locked 18-candidate benchmark)',
+        help='Path to solver-generated benchmark_shifting_hotspots.json or .csv',
     )
     tr_parser.add_argument(
         '--output', '-o',
@@ -304,7 +336,12 @@ def main():
     tr_parser.add_argument(
         '--run-cht-gate',
         action='store_true',
-        help='Execute the reproducible matched-power CHT CFD verification gate on the finalists',
+        help='Run the built-in exploratory heuristic check (EXPLORATORY_HEURISTIC; does not grant manufacturing approval or populate Section B)',
+    )
+    tr_parser.add_argument(
+        '--external-cht-json',
+        default=None,
+        help='Path to external Navier-Stokes CHT results JSON (e.g. OpenFOAM chtMultiRegionFoam) with full provenance for strict Section B verification',
     )
     
     args = parser.parse_args()
@@ -325,6 +362,7 @@ def main():
             benchmark_path=args.benchmark,
             output_dir=args.output,
             run_cht_gate=args.run_cht_gate,
+            external_cht_json=args.external_cht_json,
         )
         sys.exit(0 if result['status'] == 'success' else 1)
     else:

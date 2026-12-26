@@ -1,9 +1,10 @@
 """
 Tests for the two-regime wetted-area & flow-capacity selection rule,
 six locked unseen shifting heat maps, matched pumping-power enforcement,
-and mandatory matched-power CHT CFD verification gate.
+exploratory heuristic tier isolation, and strict external Navier-Stokes CHT adapter.
 """
 
+import csv
 import json
 import os
 import sys
@@ -13,12 +14,228 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stage4_sim import compare as stage4_compare
-from stage5_thermal import load_cases, compare as stage5_compare
+from stage5_thermal import cli as stage5_cli, load_cases, compare as stage5_compare
 from stage4_cfd import cht_gate
 
 
+def _build_explicit_per_map(w_unseen_k: float) -> dict:
+    """Explicit synthetic per-map values for unit-test-only fixture candidates."""
+    return {
+        "unseen_downstream_strip": round(w_unseen_k, 2),
+        "unseen_edge_mid_bot": round(w_unseen_k - 1.4, 2),
+        "unseen_edge_mid_top": round(w_unseen_k - 1.2, 2),
+        "unseen_corner_inlet_bot": round(w_unseen_k - 2.1, 2),
+        "unseen_corner_outlet_top": round(w_unseen_k - 0.8, 2),
+        "unseen_dual_diagonal": round(w_unseen_k - 1.7, 2),
+    }
+
+
+def make_synthetic_18_candidate_fixture(
+    evidence_tier: str = stage5_compare.EVIDENCE_TIER_SYNTHETIC_FIXTURE,
+) -> dict:
+    """
+    Synthetic 18-candidate unit-test fixture tagged explicitly as
+    SYNTHETIC_TEST_FIXTURE by default so it can never enter production
+    engineering reports.
+    """
+    candidates = [
+        load_cases._make_benchmark_candidate(
+            candidate_id="diamond_p3_t00",
+            family="tpms_diamond",
+            w_unseen_k=89.48,
+            dp_pa=2814.12,
+            q_lpm=3.20,
+            wetted_area_cm2=13.94,
+            per_map_temperatures_k={
+                "unseen_downstream_strip": 89.48,
+                "unseen_edge_mid_bot": 78.31,
+                "unseen_edge_mid_top": 79.60,
+                "unseen_corner_inlet_bot": 81.20,
+                "unseen_corner_outlet_top": 86.90,
+                "unseen_dual_diagonal": 83.50,
+            },
+            evidence_tier=evidence_tier,
+        ),
+        load_cases._make_benchmark_candidate(
+            candidate_id="straight_ch_12_d50",
+            family="straight_channel",
+            w_unseen_k=90.58,
+            dp_pa=2065.09,
+            q_lpm=4.36,
+            wetted_area_cm2=13.80,
+            per_map_temperatures_k={
+                "unseen_downstream_strip": 87.32,
+                "unseen_edge_mid_bot": 90.58,
+                "unseen_edge_mid_top": 89.90,
+                "unseen_corner_inlet_bot": 88.40,
+                "unseen_corner_outlet_top": 89.10,
+                "unseen_dual_diagonal": 88.75,
+            },
+            evidence_tier=evidence_tier,
+        ),
+        # High-resistance serpentines (Q < 2.0 LPM)
+        load_cases._make_benchmark_candidate(
+            "serpentine_3p", "serpentine", 144.86, 5389.22, 1.67, 11.40,
+            per_map_temperatures_k=_build_explicit_per_map(144.86),
+            evidence_tier=evidence_tier,
+        ),
+        load_cases._make_benchmark_candidate(
+            "serpentine_4p", "serpentine", 158.81, 7031.25, 1.28, 12.10,
+            per_map_temperatures_k=_build_explicit_per_map(158.81),
+            evidence_tier=evidence_tier,
+        ),
+        load_cases._make_benchmark_candidate(
+            "serpentine_2p", "serpentine", 118.40, 4736.84, 1.90, 9.60,
+            per_map_temperatures_k=_build_explicit_per_map(118.40),
+            evidence_tier=evidence_tier,
+        ),
+        load_cases._make_benchmark_candidate(
+            "serpentine_5p", "serpentine", 167.20, 8823.53, 1.02, 12.60,
+            per_map_temperatures_k=_build_explicit_per_map(167.20),
+            evidence_tier=evidence_tier,
+        ),
+        # Sparse pin-fins (wetted_area_cm2 <= 8.75 cm^2)
+        load_cases._make_benchmark_candidate(
+            "pin_fin_sparse_4x4", "pin_fin", 143.97, 1578.95, 5.70, 6.10,
+            per_map_temperatures_k=_build_explicit_per_map(143.97),
+            evidence_tier=evidence_tier,
+        ),
+        load_cases._make_benchmark_candidate(
+            "pin_fin_sparse_5x5", "pin_fin", 136.42, 1730.77, 5.20, 7.25,
+            per_map_temperatures_k=_build_explicit_per_map(136.42),
+            evidence_tier=evidence_tier,
+        ),
+        load_cases._make_benchmark_candidate(
+            "pin_fin_sparse_6x6", "pin_fin", 124.78, 1914.89, 4.70, 8.75,
+            per_map_temperatures_k=_build_explicit_per_map(124.78),
+            evidence_tier=evidence_tier,
+        ),
+        load_cases._make_benchmark_candidate(
+            "pin_fin_staggered_5x5", "pin_fin", 131.55, 1836.73, 4.90, 8.10,
+            per_map_temperatures_k=_build_explicit_per_map(131.55),
+            evidence_tier=evidence_tier,
+        ),
+        load_cases._make_benchmark_candidate(
+            "pin_fin_staggered_4x4", "pin_fin", 139.84, 1666.67, 5.40, 6.80,
+            per_map_temperatures_k=_build_explicit_per_map(139.84),
+            evidence_tier=evidence_tier,
+        ),
+        # Coarse straight channels
+        load_cases._make_benchmark_candidate(
+            "straight_ch_4_d50", "straight_channel", 121.30, 1384.62, 6.50, 6.90,
+            per_map_temperatures_k=_build_explicit_per_map(121.30),
+            evidence_tier=evidence_tier,
+        ),
+        load_cases._make_benchmark_candidate(
+            "straight_ch_6_d50", "straight_channel", 110.45, 1551.72, 5.80, 8.40,
+            per_map_temperatures_k=_build_explicit_per_map(110.45),
+            evidence_tier=evidence_tier,
+        ),
+        # High-resistance / low-area TPMS variants
+        load_cases._make_benchmark_candidate(
+            "diamond_p2_t00", "tpms_diamond", 109.60, 1956.52, 4.60, 8.60,
+            per_map_temperatures_k=_build_explicit_per_map(109.60),
+            evidence_tier=evidence_tier,
+        ),
+        load_cases._make_benchmark_candidate(
+            "diamond_p4_t00", "tpms_diamond", 114.25, 4864.86, 1.85, 16.20,
+            per_map_temperatures_k=_build_explicit_per_map(114.25),
+            evidence_tier=evidence_tier,
+        ),
+        load_cases._make_benchmark_candidate(
+            "gyroid_p2_t00", "tpms_gyroid", 112.80, 1875.00, 4.80, 8.50,
+            per_map_temperatures_k=_build_explicit_per_map(112.80),
+            evidence_tier=evidence_tier,
+        ),
+        load_cases._make_benchmark_candidate(
+            "gyroid_p4_t00", "tpms_gyroid", 119.10, 5000.00, 1.80, 15.40,
+            per_map_temperatures_k=_build_explicit_per_map(119.10),
+            evidence_tier=evidence_tier,
+        ),
+        load_cases._make_benchmark_candidate(
+            "primitive_p2_t00", "tpms_primitive", 126.90, 1698.11, 5.30, 7.65,
+            per_map_temperatures_k=_build_explicit_per_map(126.90),
+            evidence_tier=evidence_tier,
+        ),
+    ]
+    return {
+        "benchmark_name": "synthetic_18_candidate_test_fixture",
+        "evidence_tier": evidence_tier,
+        "conditions": dict(load_cases.LOCKED_BENCHMARK_CONDITIONS),
+        "unseen_heat_maps": list(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+        "n_candidates": len(candidates),
+        "candidates": candidates,
+    }
+
+
+def make_valid_openfoam_cht_payload() -> list:
+    """Complete, valid external OpenFOAM chtMultiRegionFoam payload with full provenance."""
+    return [
+        {
+            "candidate_id": "straight_ch_12_d50",
+            "family": "straight_channel",
+            "pressure_drop_pa": 2065.09,
+            "flow_rate_lpm": 4.36,
+            "wetted_area_cm2": 13.80,
+            "per_map_temperatures_k": {
+                "unseen_downstream_strip": 52.10,
+                "unseen_edge_mid_bot": 55.40,
+                "unseen_edge_mid_top": 55.10,
+                "unseen_corner_inlet_bot": 53.80,
+                "unseen_corner_outlet_top": 54.60,
+                "unseen_dual_diagonal": 54.00,
+            },
+            "conditions": dict(load_cases.LOCKED_BENCHMARK_CONDITIONS),
+            "provenance": {
+                "solver_name": "chtMultiRegionFoam",
+                "solver_version": "OpenFOAM-v2312",
+                "coarse_cell_count": 1200000,
+                "fine_cell_count": 3600000,
+                "continuity_residual": 1.2e-5,
+                "energy_residual": 4.5e-7,
+                "energy_balance_error_pct": 0.42,
+                "pumping_power_error_pct": 0.04,
+                "grid_independence_error_pct": 1.45,
+            },
+        },
+        {
+            "candidate_id": "diamond_p3_t00",
+            "family": "tpms_diamond",
+            "pressure_drop_pa": 2814.12,
+            "flow_rate_lpm": 3.20,
+            "wetted_area_cm2": 13.94,
+            "per_map_temperatures_k": {
+                "unseen_downstream_strip": 50.80,
+                "unseen_edge_mid_bot": 47.90,
+                "unseen_edge_mid_top": 48.20,
+                "unseen_corner_inlet_bot": 49.10,
+                "unseen_corner_outlet_top": 50.20,
+                "unseen_dual_diagonal": 49.50,
+            },
+            "conditions": dict(load_cases.LOCKED_BENCHMARK_CONDITIONS),
+            "provenance": {
+                "solver_name": "chtMultiRegionFoam",
+                "solver_version": "OpenFOAM-v2312",
+                "coarse_cell_count": 1800000,
+                "fine_cell_count": 5200000,
+                "continuity_residual": 2.4e-5,
+                "energy_residual": 3.1e-7,
+                "energy_balance_error_pct": 0.65,
+                "pumping_power_error_pct": 0.06,
+                "grid_independence_error_pct": 1.85,
+            },
+        },
+    ]
+
+
 class TestUnseenShiftingHeatMaps:
-    """Verify all six locked unseen shifting heat maps in stage5_thermal.load_cases."""
+    """Verify all six locked unseen shifting heat maps and strict benchmark loading."""
+
+    def test_evidence_tier_constants_defined_in_stage4_and_stage5(self):
+        assert stage4_compare.EVIDENCE_TIER_HEURISTIC == "EXPLORATORY_HEURISTIC"
+        assert stage5_compare.EVIDENCE_TIER_HEURISTIC == "EXPLORATORY_HEURISTIC"
+        assert stage4_compare.EVIDENCE_TIER_SYNTHETIC_FIXTURE == "SYNTHETIC_TEST_FIXTURE"
+        assert stage5_compare.EVIDENCE_TIER_SYNTHETIC_FIXTURE == "SYNTHETIC_TEST_FIXTURE"
 
     def test_six_locked_unseen_maps_defined(self):
         maps = load_cases.get_unseen_shifting_heat_maps()
@@ -40,25 +257,64 @@ class TestUnseenShiftingHeatMaps:
             assert abs(total_w - 100.0) < 1e-6
             fluxes[name] = q
 
-        # Downstream strip concentrates heat near outlet (x > 10 mm)
         q_down = fluxes["unseen_downstream_strip"]
         assert float(np.sum(q_down[nx // 2 :, :])) > float(np.sum(q_down[: nx // 2, :]))
 
-        # Edge mid-bottom concentrates heat near bottom edge (y < 10 mm)
         q_bot = fluxes["unseen_edge_mid_bot"]
         assert float(np.sum(q_bot[:, : ny // 2])) > float(np.sum(q_bot[:, ny // 2 :]))
 
+    def test_make_benchmark_candidate_rejects_missing_per_map_temperatures(self):
+        with pytest.raises(ValueError, match="per_map_temperatures_k"):
+            load_cases._make_benchmark_candidate(
+                candidate_id="serpentine_3p",
+                family="serpentine",
+                w_unseen_k=144.86,
+                dp_pa=5389.22,
+                q_lpm=1.67,
+                wetted_area_cm2=11.40,
+            )
+
+        incomplete_maps = {
+            m: 80.0 for m in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES[:-1]
+        }
+        with pytest.raises(ValueError, match="unseen_dual_diagonal"):
+            load_cases._make_benchmark_candidate(
+                candidate_id="serpentine_3p",
+                family="serpentine",
+                w_unseen_k=80.0,
+                dp_pa=5389.22,
+                q_lpm=1.67,
+                wetted_area_cm2=11.40,
+                per_map_temperatures_k=incomplete_maps,
+            )
+
+    def test_reference_benchmark_loader_requires_solver_file(self, tmp_path):
+        missing_path = tmp_path / "does_not_exist.json"
+        with pytest.raises(FileNotFoundError, match="Solver-generated benchmark dataset not found"):
+            load_cases.get_reference_18_candidate_benchmark(str(missing_path))
+
+        bench = make_synthetic_18_candidate_fixture(
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY
+        )
+        json_path = tmp_path / "solver_benchmark.json"
+        json_path.write_text(json.dumps(bench, indent=2))
+        loaded = load_cases.get_reference_18_candidate_benchmark(str(json_path))
+        assert loaded["n_candidates"] == 18
+        assert loaded["evidence_tier"] == stage5_compare.EVIDENCE_TIER_DARCY
+
     def test_load_shifting_hotspot_benchmark_from_json_and_csv(self, tmp_path):
-        bench = load_cases.get_reference_18_candidate_benchmark()
+        bench = make_synthetic_18_candidate_fixture()
         assert bench["n_candidates"] == 18
+        assert bench["evidence_tier"] == stage5_compare.EVIDENCE_TIER_SYNTHETIC_FIXTURE
 
         json_path = tmp_path / "benchmark_shifting_hotspots.json"
         json_path.write_text(json.dumps(bench, indent=2))
         loaded = load_cases.load_shifting_hotspot_benchmark(str(json_path))
         assert loaded["n_candidates"] == 18
         assert len(loaded["unseen_heat_maps"]) == 6
+        assert loaded["evidence_tier"] == stage5_compare.EVIDENCE_TIER_SYNTHETIC_FIXTURE
 
-        # Missing a map must fail loudly instead of silently averaging
+        # Missing a map in JSON must fail loudly
         broken = json.loads(json_path.read_text())
         del broken["candidates"][0]["per_map_temperatures_k"]["unseen_downstream_strip"]
         broken_path = tmp_path / "broken.json"
@@ -66,12 +322,47 @@ class TestUnseenShiftingHeatMaps:
         with pytest.raises(ValueError, match="unseen_downstream_strip"):
             load_cases.load_shifting_hotspot_benchmark(str(broken_path))
 
+        # CSV with all 6 maps loads cleanly; CSV missing a map fails loudly
+        csv_path = tmp_path / "benchmark.csv"
+        fieldnames = [
+            "candidate_id", "family", "W_unseen_k", "pressure_drop_pa",
+            "flow_rate_lpm", "wetted_area_cm2", "evidence_tier",
+            *load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES,
+        ]
+        with open(csv_path, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            c0 = bench["candidates"][0]
+            row = {
+                "candidate_id": c0["candidate_id"],
+                "family": c0["family"],
+                "W_unseen_k": c0["W_unseen_k"],
+                "pressure_drop_pa": c0["pressure_drop_pa"],
+                "flow_rate_lpm": c0["flow_rate_lpm"],
+                "wetted_area_cm2": c0["wetted_area_cm2"],
+                "evidence_tier": c0["evidence_tier"],
+                **c0["per_map_temperatures_k"],
+            }
+            writer.writerow(row)
+        loaded_csv = load_cases.load_shifting_hotspot_benchmark(str(csv_path))
+        assert loaded_csv["n_candidates"] == 1
+        assert loaded_csv["evidence_tier"] == stage5_compare.EVIDENCE_TIER_SYNTHETIC_FIXTURE
+
+        broken_csv_path = tmp_path / "broken.csv"
+        with open(broken_csv_path, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            row["unseen_downstream_strip"] = ""
+            writer.writerow(row)
+        with pytest.raises(ValueError, match="unseen_downstream_strip"):
+            load_cases.load_shifting_hotspot_benchmark(str(broken_csv_path))
+
 
 class TestStage4MatchedPowerAndHydraulicGuards:
     """Verify matched pumping power (0.15 W +/- 2%) and two-regime hydraulic guards."""
 
     def test_matched_pumping_power_passes_18_candidate_benchmark(self):
-        bench = load_cases.get_reference_18_candidate_benchmark()
+        bench = make_synthetic_18_candidate_fixture()
         check = stage4_compare.verify_matched_pumping_power(
             bench["candidates"],
             target_pumping_power_w=0.15,
@@ -87,12 +378,12 @@ class TestStage4MatchedPowerAndHydraulicGuards:
             {
                 "candidate_id": "over_power",
                 "pressure_drop_pa": 3000.0,
-                "flow_rate_lpm": 4.0,  # P = 0.20 W (+33% > 2%)
+                "flow_rate_lpm": 4.0,
                 "wetted_area_cm2": 14.0,
             },
             {
                 "candidate_id": "over_dp_max",
-                "pressure_drop_pa": 35000.0,  # > 30 kPa ceiling
+                "pressure_drop_pa": 35000.0,
                 "flow_rate_lpm": 0.2571,
                 "wetted_area_cm2": 14.0,
             },
@@ -103,7 +394,7 @@ class TestStage4MatchedPowerAndHydraulicGuards:
         assert len(check["violations"]) == 2
 
     def test_stage4_two_regime_hydraulic_screen_18_candidates(self):
-        bench = load_cases.get_reference_18_candidate_benchmark()
+        bench = make_synthetic_18_candidate_fixture()
         screen = stage4_compare.evaluate_two_regime_hydraulic_screen(bench["candidates"])
 
         surviving_ids = {c["candidate_id"] for c in screen["surviving_candidates"]}
@@ -117,17 +408,16 @@ class TestStage4MatchedPowerAndHydraulicGuards:
         assert "low_wetted_area" in rejected_map["pin_fin_sparse_6x6"]
 
 
-class TestStage5TwoRegimeSelectionAndCHTGate:
-    """Verify full two-regime decision rule, per-map deltas, and mandatory CHT gate."""
+class TestStage5TwoRegimeSelectionAndTierIsolation:
+    """Verify two-regime decision rule, per-map deltas, and strict tier isolation."""
 
     def test_18_candidate_benchmark_two_surviving_finalists_and_downstream_regression(self):
-        bench = load_cases.get_reference_18_candidate_benchmark()
+        bench = make_synthetic_18_candidate_fixture()
         decision = stage5_compare.evaluate_two_regime_selection(
             bench["candidates"],
             command="pytest tests/test_two_regime_cht_gate.py",
         )
 
-        # Acceptance Criterion 1: serpentine_3p, serpentine_4p, and sparse pin-fins rejected
         rejected_ids = {r["candidate_id"]: r for r in decision["rejected_candidates"]}
         assert "serpentine_3p" in rejected_ids
         assert "flow_starvation" in rejected_ids["serpentine_3p"]["rejection_reasons"]
@@ -138,7 +428,6 @@ class TestStage5TwoRegimeSelectionAndCHTGate:
             assert "low_wetted_area" in rejected_ids[pin_id]["rejection_reasons"]
             assert 124.78 <= rejected_ids[pin_id]["W_unseen_k"] <= 143.97
 
-        # Acceptance Criterion 2: exact two surviving finalists + exact margins & regressions
         finalists = {f["candidate_id"]: f for f in decision["surviving_finalists"]}
         assert set(finalists.keys()) == {"diamond_p3_t00", "straight_ch_12_d50"}
 
@@ -152,40 +441,56 @@ class TestStage5TwoRegimeSelectionAndCHTGate:
         assert diamond["worst_counterexample_map"] == "unseen_downstream_strip"
         assert diamond["worst_map_regression_k"] == pytest.approx(-2.16, abs=1e-2)
 
-        # Requirement 4 & Guardrail: must route to CHT gate and never approve TPMS from Darcy alone
         assert diamond["requires_cht_gate"] is True
         assert diamond["manufacturing_approved"] is False
         assert diamond["gate_status"] == "ROUTED_TO_MANDATORY_CHT_GATE"
         assert straight["manufacturing_approved"] is True
 
-        # Worst counterexample tracked at top level
         assert decision["worst_counterexample"]["candidate_id"] == "diamond_p3_t00"
         assert decision["worst_counterexample"]["map_name"] == "unseen_downstream_strip"
         assert decision["worst_counterexample"]["delta_k"] == pytest.approx(-2.16, abs=1e-2)
 
+    def test_synthetic_fixture_cannot_enter_engineering_decision_report(self):
+        bench = make_synthetic_18_candidate_fixture()
+        synthetic_decision = stage5_compare.evaluate_two_regime_selection(bench["candidates"])
+        assert synthetic_decision["evidence_tier"] == stage5_compare.EVIDENCE_TIER_SYNTHETIC_FIXTURE
+        with pytest.raises(ValueError, match="EXPLORATORY_DARCY"):
+            stage5_compare.generate_two_regime_decision_report(darcy_decision=synthetic_decision)
+
     def test_tpms_with_large_darcy_margin_still_blocked_if_downstream_regresses(self):
-        bench = load_cases.get_reference_18_candidate_benchmark()
+        bench = make_synthetic_18_candidate_fixture(
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY
+        )
         subset = [c for c in bench["candidates"] if c["candidate_id"] in ("straight_ch_12_d50", "diamond_p3_t00")]
-        # Give diamond a > 5 K overall margin but keep a downstream strip regression
         for c in subset:
             if c["candidate_id"] == "diamond_p3_t00":
                 c["W_unseen_k"] = 84.0
-                c["per_map_temperatures_k"]["unseen_downstream_strip"] = 88.50  # hotter than 87.32 K ref
+                c["per_map_temperatures_k"]["unseen_downstream_strip"] = 88.50
         decision = stage5_compare.evaluate_two_regime_selection(subset)
         diamond = next(f for f in decision["surviving_finalists"] if f["candidate_id"] == "diamond_p3_t00")
         assert diamond["requires_cht_gate"] is True
         assert diamond["manufacturing_approved"] is False
 
-    def test_strict_separation_of_darcy_and_cht_tiers(self):
-        bench = load_cases.get_reference_18_candidate_benchmark()
+    @pytest.mark.parametrize(
+        "tier_a,tier_b",
+        [
+            (stage5_compare.EVIDENCE_TIER_DARCY, stage5_compare.EVIDENCE_TIER_CHT),
+            (stage5_compare.EVIDENCE_TIER_DARCY, stage5_compare.EVIDENCE_TIER_HEURISTIC),
+            (stage5_compare.EVIDENCE_TIER_HEURISTIC, stage5_compare.EVIDENCE_TIER_CHT),
+        ],
+    )
+    def test_strict_separation_of_all_evidence_tiers(self, tier_a, tier_b):
+        bench = make_synthetic_18_candidate_fixture()
         mixed = [dict(c) for c in bench["candidates"][:2]]
-        mixed[0]["evidence_tier"] = stage5_compare.EVIDENCE_TIER_DARCY
-        mixed[1]["evidence_tier"] = stage5_compare.EVIDENCE_TIER_CHT
-        with pytest.raises(ValueError, match="Cannot mix exploratory Darcy and calibrated CHT CFD"):
+        mixed[0]["evidence_tier"] = tier_a
+        mixed[1]["evidence_tier"] = tier_b
+        with pytest.raises(ValueError, match="Cannot mix evidence tiers"):
             stage5_compare.evaluate_two_regime_selection(mixed)
 
-    def test_decision_report_contains_required_provenance_and_separated_sections(self):
-        bench = load_cases.get_reference_18_candidate_benchmark()
+    def test_decision_report_contains_required_provenance_and_not_executed_section_b(self):
+        bench = make_synthetic_18_candidate_fixture(
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY
+        )
         darcy_decision = stage5_compare.evaluate_two_regime_selection(
             bench["candidates"],
             command="python src/stage5_thermal/cli.py two-regime",
@@ -197,52 +502,163 @@ class TestStage5TwoRegimeSelectionAndCHTGate:
         assert "Commit:" in report
         assert "Command:" in report
         assert "EXPLORATORY_DARCY" in report
-        assert "CALIBRATED_NAVIER_STOKES_CHT" in report
         assert "unseen_downstream_strip" in report
         assert "-2.16" in report
         assert "+12.27" in report
         assert "Two-Regime Rule Verdict:" in report
         assert "Section A: Exploratory Darcy Screening Results" in report
         assert "Section B: Calibrated Navier-Stokes CHT CFD Verification" in report
+        assert "`NOT_EXECUTED`" in report
 
 
-class TestReproducibleMatchedPowerCHTCFDGate:
-    """Acceptance Criterion 3: reproducible matched-power CHT CFD test on all 6 unseen maps."""
+class TestExploratoryHeuristicIsolationAndTemperatureRise:
+    """Verify built-in heuristic emits EXPLORATORY_HEURISTIC, true delta_T_max_k, and never approves."""
 
-    def test_matched_power_cht_gate_compares_finalists_on_all_six_maps(self):
-        cht_run = cht_gate.run_matched_power_cht_gate_benchmark(
+    def test_dead_u_mix_removed_from_matched_power_flow(self):
+        geom = cht_gate.build_matched_power_geometry("diamond_p3_t00", nx=12, ny=24, nz=4)
+        flow = cht_gate._solve_matched_power_flow(geom)
+        assert "u_mix" not in flow
+
+    def test_heuristic_benchmark_emits_exploratory_heuristic_and_true_delta_t(self):
+        heuristic_run = cht_gate.run_matched_power_cht_gate_benchmark(
             coarse_grid=(12, 24, 4),
             fine_grid=(16, 24, 8),
-            command="pytest tests/test_two_regime_cht_gate.py -k cht_gate",
+            command="pytest tests/test_two_regime_cht_gate.py -k heuristic",
         )
 
-        assert cht_run["evidence_tier"] == stage5_compare.EVIDENCE_TIER_CHT
-        assert cht_run["pumping_power_check"]["matched"] is True
-        assert cht_run["pumping_power_check"]["max_observed_power_rel_error"] <= 0.02
+        assert heuristic_run["evidence_tier"] == stage5_compare.EVIDENCE_TIER_HEURISTIC
+        assert heuristic_run["pumping_power_check"]["matched"] is True
+        assert heuristic_run["pumping_power_check"]["max_observed_power_rel_error"] <= 0.02
 
-        decision = cht_run["decision"]
-        assert decision["evidence_tier"] == stage5_compare.EVIDENCE_TIER_CHT
+        decision = heuristic_run["decision"]
+        assert decision["evidence_tier"] == stage5_compare.EVIDENCE_TIER_HEURISTIC
+        assert decision["two_regime_verdict"] == "EXPLORATORY_HEURISTIC_ONLY"
         assert len(decision["unseen_heat_maps"]) == 6
 
-        finalists = {f["candidate_id"]: f for f in decision["surviving_finalists"]}
-        assert set(finalists.keys()) == {"straight_ch_12_d50", "diamond_p3_t00"}
+        for cand in heuristic_run["candidates"]:
+            assert cand["evidence_tier"] == stage5_compare.EVIDENCE_TIER_HEURISTIC
+            peak_c_by_map = cand["per_map_peak_temperatures_c"]
+            for m, dt_k in cand["per_map_temperatures_k"].items():
+                assert dt_k == pytest.approx(peak_c_by_map[m] - cht_gate.INLET_TEMP_C, abs=1e-3)
+            max_peak_c = max(peak_c_by_map.values())
+            assert cand["W_unseen_k"] == pytest.approx(max_peak_c - 25.0, abs=1e-3)
 
-        for cid in ("straight_ch_12_d50", "diamond_p3_t00"):
-            gi = cht_run["grid_independence"][cid]
-            assert gi["max_grid_independence_error_pct"] >= 0.0
-            assert gi["pumping_power_error_pct"] <= 2.0
-            assert len(finalists[cid]["per_map_deltas_k"]) == 6
-            assert finalists[cid]["grid_independence_error_pct"] == gi["max_grid_independence_error_pct"]
+        # Heuristic tier NEVER grants manufacturing_approved = True (even for reference)
+        for finalist in decision["surviving_finalists"]:
+            assert finalist["manufacturing_approved"] is False
+            assert finalist["gate_status"] == "EXPLORATORY_HEURISTIC_ONLY"
 
-        # Verify strictly separated combined report (Section A = Darcy, Section B = CHT)
-        bench = load_cases.get_reference_18_candidate_benchmark()
+        # Passing EXPLORATORY_HEURISTIC as cht_decision into decision report MUST raise ValueError
+        bench = make_synthetic_18_candidate_fixture(
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY
+        )
+        darcy_decision = stage5_compare.evaluate_two_regime_selection(bench["candidates"])
+        with pytest.raises(ValueError, match="CALIBRATED_NAVIER_STOKES_CHT"):
+            stage5_compare.generate_two_regime_decision_report(
+                darcy_decision=darcy_decision,
+                cht_decision=decision,
+            )
+
+
+class TestStrictExternalCHTAdapter:
+    """Verify strict external CHT provenance schema and Section B rendering."""
+
+    def test_valid_openfoam_payload_produces_calibrated_cht_and_renders_section_b(self):
+        payload = make_valid_openfoam_cht_payload()
+        cht_decision = cht_gate.evaluate_external_cht_results(
+            payload,
+            command="pytest tests/test_two_regime_cht_gate.py -k openfoam",
+        )
+
+        assert cht_decision["evidence_tier"] == stage5_compare.EVIDENCE_TIER_CHT
+        assert cht_decision["two_regime_verdict"] == "PASS"
+        finalists = {f["candidate_id"]: f for f in cht_decision["surviving_finalists"]}
+        assert finalists["diamond_p3_t00"]["gate_status"] == "CHT_GATE_PASSED"
+        assert finalists["diamond_p3_t00"]["manufacturing_approved"] is True
+
+        bench = make_synthetic_18_candidate_fixture(
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY
+        )
         darcy_decision = stage5_compare.evaluate_two_regime_selection(bench["candidates"])
         report = stage5_compare.generate_two_regime_decision_report(
             darcy_decision=darcy_decision,
-            cht_decision=decision,
-            command="python src/stage5_thermal/cli.py two-regime --run-cht-gate",
+            cht_decision=cht_decision,
+            command="python src/stage5_thermal/cli.py two-regime --external-cht-json openfoam.json",
         )
         assert "Section A: Exploratory Darcy Screening Results (EXPLORATORY_DARCY)" in report
         assert "Section B: Calibrated Navier-Stokes CHT CFD Verification (CALIBRATED_NAVIER_STOKES_CHT)" in report
-        assert "grid-independence error" in report
-        assert "pumping-power error" in report
+        assert "`NOT_EXECUTED`" not in report
+        assert "grid-independence error = 1.85%" in report
+
+    @pytest.mark.parametrize(
+        "mutator,expected_msg",
+        [
+            (lambda c: c["provenance"].pop("solver_name"), "solver_name"),
+            (lambda c: c["provenance"].__setitem__("solver_name", "1d_plug_flow_heuristic"), "disallowed"),
+            (lambda c: c["provenance"].pop("solver_version"), "solver_version"),
+            (lambda c: c["provenance"].__setitem__("coarse_cell_count", 0), "coarse_cell_count"),
+            (lambda c: c["provenance"].__setitem__("fine_cell_count", 1000000), "strictly greater"),
+            (lambda c: c["provenance"].__setitem__("continuity_residual", 5e-4), "continuity_residual"),
+            (lambda c: c["provenance"].__setitem__("energy_residual", 5e-5), "energy_residual"),
+            (lambda c: c["provenance"].__setitem__("energy_balance_error_pct", 3.5), "energy_balance_error_pct"),
+            (lambda c: c["provenance"].__setitem__("grid_independence_error_pct", 3.5), "grid_independence_error_pct"),
+            (lambda c: c.__setitem__("flow_rate_lpm", 5.0), "pumping_power_error_pct"),
+            (lambda c: (c.__setitem__("pressure_drop_pa", 35000.0), c.__setitem__("flow_rate_lpm", 0.2571)), "dP_max"),
+            (lambda c: c["per_map_temperatures_k"].pop("unseen_downstream_strip"), "unseen_downstream_strip"),
+        ],
+    )
+    def test_incomplete_or_invalid_external_cht_payload_rejected_loudly(self, mutator, expected_msg):
+        payload = make_valid_openfoam_cht_payload()
+        mutator(payload[1])
+        with pytest.raises(ValueError, match=expected_msg):
+            cht_gate.evaluate_external_cht_results(payload)
+
+
+class TestStage5TwoRegimeCLI:
+    """Verify CLI --run-cht-gate heuristic separation and --external-cht-json ingestion."""
+
+    def test_cli_heuristic_flag_keeps_section_b_not_executed(self, tmp_path):
+        bench = make_synthetic_18_candidate_fixture(
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY
+        )
+        bench_path = tmp_path / "solver_benchmark.json"
+        bench_path.write_text(json.dumps(bench, indent=2))
+        out_dir = tmp_path / "out_heuristic"
+
+        result = stage5_cli.run_two_regime_cli(
+            benchmark_path=str(bench_path),
+            output_dir=str(out_dir),
+            run_cht_gate=True,
+        )
+        assert result["status"] == "success"
+        assert result["cht_decision"] is None
+        assert result["heuristic_bundle"]["evidence_tier"] == stage5_compare.EVIDENCE_TIER_HEURISTIC
+        assert (out_dir / "exploratory_heuristic_check.json").exists()
+        assert not (out_dir / "cht_gate_verification.json").exists()
+
+        report_text = (out_dir / "two_regime_decision_report.md").read_text()
+        assert "`NOT_EXECUTED`" in report_text
+
+    def test_cli_external_cht_json_populates_section_b(self, tmp_path):
+        bench = make_synthetic_18_candidate_fixture(
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY
+        )
+        bench_path = tmp_path / "solver_benchmark.json"
+        bench_path.write_text(json.dumps(bench, indent=2))
+
+        ext_cht_path = tmp_path / "openfoam_cht.json"
+        ext_cht_path.write_text(json.dumps({"candidates": make_valid_openfoam_cht_payload()}, indent=2))
+        out_dir = tmp_path / "out_external_cht"
+
+        result = stage5_cli.run_two_regime_cli(
+            benchmark_path=str(bench_path),
+            output_dir=str(out_dir),
+            external_cht_json=str(ext_cht_path),
+        )
+        assert result["status"] == "success"
+        assert result["cht_decision"]["evidence_tier"] == stage5_compare.EVIDENCE_TIER_CHT
+        assert (out_dir / "cht_gate_verification.json").exists()
+
+        report_text = (out_dir / "two_regime_decision_report.md").read_text()
+        assert "`NOT_EXECUTED`" not in report_text
+        assert "Section B: Calibrated Navier-Stokes CHT CFD Verification (CALIBRATED_NAVIER_STOKES_CHT)" in report_text
