@@ -4,49 +4,776 @@ Comparison framework for Stage 5 thermal validation.
 Compares candidates under matched thermal boundary conditions.
 """
 
-from typing import Any, Dict, List
+import subprocess
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from stage4_sim import compare as stage4_compare
 
-def verify_matched_thermal_conditions(results: List[Dict[str, Any]]) -> bool:
+from . import load_cases
+
+# Strictly separated evidence tiers
+EVIDENCE_TIER_DARCY = "EXPLORATORY_DARCY"
+EVIDENCE_TIER_CHT = "CALIBRATED_NAVIER_STOKES_CHT"
+
+# Two-regime selection rule & CHT gate constants
+DEFAULT_REFERENCE_CANDIDATE = "straight_ch_12_d50"
+DEFAULT_DARCY_CHT_GATE_MARGIN_K = (
+    5.0  # Candidates beating reference by < 5 K require CHT gate
+)
+DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT = 3.0
+DOWNSTREAM_STRIP_MAP = "unseen_downstream_strip"
+
+
+def _extract_target_pumping_power(result: Dict[str, Any]) -> Optional[float]:
+    """Extract target hydraulic pumping power (W) from a Stage 5 result."""
+    if result.get("target_pumping_power_w") is not None:
+        return float(result["target_pumping_power_w"])
+    bc = result.get("boundary_conditions", {})
+    if bc.get("target_pumping_power_w") is not None:
+        return float(bc["target_pumping_power_w"])
+    stage4_prov = (
+        result.get("provenance", {}).get("stage4_source", {}).get("provenance", {})
+    )
+    sim_bc = stage4_prov.get("simulation", {}).get("boundary_conditions", {})
+    if sim_bc.get("target_pumping_power_w") is not None:
+        return float(sim_bc["target_pumping_power_w"])
+    scaling = stage4_prov.get("simulation", {}).get("pumping_power_scaling", {})
+    if scaling.get("target_pumping_power_w") is not None:
+        return float(scaling["target_pumping_power_w"])
+    return None
+
+
+def _extract_measured_pumping_power(result: Dict[str, Any]) -> Optional[float]:
+    """Extract simulated Stage 4 pumping power (W) carried into Stage 5."""
+    flow_q = result.get("metrics", {}).get("flow_simulated_quantities", {})
+    pp = flow_q.get("pumping_power")
+    if isinstance(pp, dict) and pp.get("pumping_power_w") is not None:
+        return float(pp["pumping_power_w"])
+    dp = flow_q.get("pressure_drop", {}).get("pressure_drop_pa")
+    q = flow_q.get("flow_rate", {}).get("flow_rate_m3_s")
+    if dp is not None and q is not None:
+        return float(dp) * float(q)
+    return None
+
+
+def _extract_heatmap_suite_signature(
+    result: Dict[str, Any],
+) -> Optional[Tuple[Any, ...]]:
+    """Extract canonical heat map suite signature (suite_id, suite_hash, splits)."""
+    hs = result.get("hotspot_evaluation")
+    if isinstance(hs, dict):
+        return (
+            hs.get("suite_id"),
+            hs.get("suite_hash"),
+            tuple(sorted(hs.get("splits", {}).keys())),
+        )
+    bc = result.get("boundary_conditions", {})
+    if (
+        bc.get("heatmap_suite_id") is not None
+        or bc.get("heatmap_suite_hash") is not None
+    ):
+        return (
+            bc.get("heatmap_suite_id"),
+            bc.get("heatmap_suite_hash"),
+            (),
+        )
+    return None
+
+
+def verify_comparison_preconditions(
+    results: List[Dict[str, Any]], pumping_power_rel_tol: float = 0.005
+) -> Dict[str, Any]:
+    """Verify all Stage 5 comparison preconditions (fail-closed guard).
+
+    Checks:
+    1. Matched thermal boundary conditions across all candidates.
+    2. Matching target hydraulic pumping power across candidates (and that
+       measured pumping power matches target within ``pumping_power_rel_tol``
+       when equal-pumping-power mode is active).
+    3. Matching locked heat map suite ID, checksum hash, and evaluated splits.
+
+    Returns:
+        Dictionary with ``passed`` (bool) and ``errors`` (list of strings)
     """
-    Verify all candidates use matched thermal boundary conditions.
+    if len(results) < 2:
+        return {"passed": True, "errors": []}
+
+    from . import boundary_conditions
+
+    errors: List[str] = []
+
+    # 1. Thermal boundary conditions match
+    bc_ref = results[0].get("boundary_conditions", {})
+    for idx, result in enumerate(results[1:], start=1):
+        bc = result.get("boundary_conditions", {})
+        if not boundary_conditions.verify_matched_thermal_conditions(bc_ref, bc):
+            errors.append(
+                f"Thermal boundary condition mismatch between "
+                f"{results[0].get('candidate_id', 'cand_0')} and "
+                f"{result.get('candidate_id', f'cand_{idx}')}"
+            )
+            break
+
+    # 2. Target hydraulic pumping power match
+    target_powers = [_extract_target_pumping_power(r) for r in results]
+    if any(t is not None for t in target_powers):
+        if any(t is None for t in target_powers):
+            errors.append(
+                "Target pumping power mismatch: some candidates specify "
+                "target_pumping_power_w while others do not"
+            )
+        else:
+            ref_target = target_powers[0]
+            for r, tp in zip(results, target_powers):
+                if abs(tp - ref_target) > pumping_power_rel_tol * max(
+                    abs(ref_target), 1e-15
+                ):
+                    errors.append(
+                        f"Target pumping power mismatch: "
+                        f"{results[0].get('candidate_id')}={ref_target} W vs "
+                        f"{r.get('candidate_id')}={tp} W"
+                    )
+                    break
+
+            # Also verify measured pumping power matches target when present
+            measured_powers = [_extract_measured_pumping_power(r) for r in results]
+            if all(p is not None for p in measured_powers):
+                for r, mp in zip(results, measured_powers):
+                    rel_err = abs(mp - ref_target) / max(abs(ref_target), 1e-15)
+                    if rel_err > pumping_power_rel_tol:
+                        errors.append(
+                            f"Measured pumping power out of tolerance for "
+                            f"{r.get('candidate_id')}: {mp:.6f} W vs target {ref_target:.6f} W "
+                            f"(rel_err={rel_err:.4%}, tol={pumping_power_rel_tol:.4%})"
+                        )
+
+    # 3. Heat map suite consistency
+    signatures = [_extract_heatmap_suite_signature(r) for r in results]
+    if any(sig is not None for sig in signatures):
+        ref_sig = signatures[0]
+        if ref_sig is None or any(sig != ref_sig for sig in signatures[1:]):
+            errors.append(
+                f"Mismatched heat map suites across compared candidates: {signatures}"
+            )
+
+    return {
+        "passed": len(errors) == 0,
+        "errors": errors,
+    }
+
+
+def _get_git_commit() -> str:
+    """Return current git HEAD SHA or 'unknown' if unavailable."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        return proc.stdout.strip() or "unknown"
+    except (subprocess.SubprocessError, OSError):
+        return "unknown"
+
+
+def verify_constant_benchmark_envelope(
+    results: List[Dict[str, Any]],
+    expected_conditions: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Verify that every candidate holds physical size (20 mm x 20 mm x 4 mm),
+    materials (k_solid = 385 W/m-K, water at T_inlet = 25 C), total heat load
+    (100 W), and pumping power (0.15 W) constant across families.
+    """
+    expected = dict(expected_conditions or load_cases.LOCKED_BENCHMARK_CONDITIONS)
+    mismatches: List[str] = []
+
+    for r in results:
+        cid = r.get("candidate_id", "unknown")
+        cond = r.get("conditions", {})
+        if not cond:
+            continue
+
+        size = tuple(cond.get("size_mm", expected["size_mm"]))
+        if size != tuple(expected["size_mm"]):
+            mismatches.append(f"{cid}: size_mm={size} != {tuple(expected['size_mm'])}")
+
+        for key in (
+            "k_solid_w_m_k",
+            "inlet_temperature_c",
+            "total_heat_load_w",
+            "pumping_power_w",
+        ):
+            if key in cond and cond[key] is not None:
+                val = float(cond[key])
+                ref = float(expected[key])
+                if abs(val - ref) / max(abs(ref), 1e-12) > 0.02:
+                    mismatches.append(f"{cid}: {key}={val} != {ref}")
+
+        fluid = cond.get("fluid")
+        if fluid is not None and str(fluid).lower() != str(expected["fluid"]).lower():
+            mismatches.append(f"{cid}: fluid={fluid} != {expected['fluid']}")
+
+    return {
+        "matched": len(mismatches) == 0,
+        "verification": "PASS" if len(mismatches) == 0 else "FAIL",
+        "expected_conditions": expected,
+        "mismatches": mismatches,
+    }
+
+
+def evaluate_two_regime_selection(
+    results: List[Dict[str, Any]],
+    reference_candidate_id: str = DEFAULT_REFERENCE_CANDIDATE,
+    target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
+    pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
+    max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+    min_flow_rate_lpm: float = stage4_compare.DEFAULT_MIN_FLOW_RATE_LPM,
+    min_wetted_area_cm2: float = stage4_compare.DEFAULT_MIN_WETTED_AREA_CM2,
+    min_darcy_margin_k: float = DEFAULT_DARCY_CHT_GATE_MARGIN_K,
+    max_cht_grid_error_pct: float = DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT,
+    required_maps: Tuple[str, ...] = load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES,
+    command: Optional[str] = None,
+    commit: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Evaluate fixed cold plate candidates using the two-regime wetted-area and
+    flow-capacity screening rule with a mandatory matched-power CHT CFD gate.
+
+    Rules enforced:
+    1. Strictly separates exploratory Darcy screening results from calibrated
+       Navier-Stokes CHT CFD results (mixed-tier batches raise ValueError).
+    2. Verifies constant physical/operating envelope (20x20x4 mm, Cu 385 W/m-K,
+       water at 25 C, 100 W heat load) and matched pumping power
+       (P_pump = dP * Q within 2% of 0.15 W) under dP_max = 30 kPa.
+    3. Rejects candidates violating hydraulic capacity (Q < 2.0 LPM, e.g.
+       serpentine_3p at 1.67 LPM and serpentine_4p at 1.28 LPM) or wetted area
+       (wetted_area_cm2 <= 8.75 cm^2, e.g. sparse pin-fins).
+    4. Evaluates all six locked unseen shifting heat maps without hiding
+       per-map regressions inside an average, computing W(reference) - W(candidate)
+       in kelvin, per-map deltas, and worst-map regression.
+    5. Routes any candidate that beats `straight_ch_12_d50` by < 5 K in Darcy
+       screening OR exhibits any regression on `unseen_downstream_strip` through
+       a mandatory matched-power Navier-Stokes CHT CFD verification gate before
+       manufacturing approval.
+
+    Returns:
+        Structured decision summary dictionary.
+    """
+    if not results:
+        raise ValueError(
+            "At least one candidate result is required for two-regime selection"
+        )
+
+    # Enforce strict evidence-tier separation
+    tiers = sorted({r.get("evidence_tier", EVIDENCE_TIER_DARCY) for r in results})
+    if len(tiers) > 1:
+        raise ValueError(
+            f"Cannot mix exploratory Darcy and calibrated CHT CFD results in one evaluation: {tiers}"
+        )
+    evidence_tier = tiers[0]
+
+    # Verify constant envelope and Stage 4 two-regime hydraulic/wetted-area guards
+    envelope_check = verify_constant_benchmark_envelope(results)
+    hydraulic_screen = stage4_compare.evaluate_two_regime_hydraulic_screen(
+        results,
+        target_pumping_power_w=target_pumping_power_w,
+        pumping_power_tolerance=pumping_power_tolerance,
+        max_pressure_drop_pa=max_pressure_drop_pa,
+        min_flow_rate_lpm=min_flow_rate_lpm,
+        min_wetted_area_cm2=min_wetted_area_cm2,
+        command=command,
+        commit=commit,
+    )
+
+    # Index raw candidates by ID
+    by_id = {r["candidate_id"]: r for r in results}
+    surviving_ids = [
+        c["candidate_id"] for c in hydraulic_screen["surviving_candidates"]
+    ]
+
+    rejected_records = []
+    for rej in hydraulic_screen["rejected_candidates"]:
+        raw = by_id[rej["candidate_id"]]
+        per_map = load_cases.extract_per_map_temperatures(
+            raw, required_maps=required_maps
+        )
+        w_unseen = float(raw.get("W_unseen_k", max(per_map.values())))
+        rejected_records.append(
+            {
+                "candidate_id": rej["candidate_id"],
+                "family": raw.get("family", "unknown"),
+                "W_unseen_k": w_unseen,
+                "pressure_drop_pa": rej["pressure_drop_pa"],
+                "flow_rate_lpm": rej["flow_rate_lpm"],
+                "pumping_power_w": rej["pumping_power_w"],
+                "wetted_area_cm2": rej["wetted_area_cm2"],
+                "rejection_reasons": list(rej["rejection_reasons"]),
+                "evidence_tier": evidence_tier,
+            }
+        )
+
+    if reference_candidate_id not in by_id:
+        raise ValueError(
+            f"Reference candidate '{reference_candidate_id}' not found in candidate results"
+        )
+
+    ref_raw = by_id[reference_candidate_id]
+    ref_per_map = load_cases.extract_per_map_temperatures(
+        ref_raw, required_maps=required_maps
+    )
+    ref_w_unseen = float(ref_raw.get("W_unseen_k", max(ref_per_map.values())))
+
+    finalist_comparisons: List[Dict[str, Any]] = []
+    global_worst_regression_k = 0.0
+    global_worst_counterexample: Dict[str, Any] = {
+        "candidate_id": reference_candidate_id,
+        "map_name": None,
+        "delta_k": 0.0,
+    }
+
+    for cid in surviving_ids:
+        raw = by_id[cid]
+        hyd = stage4_compare._extract_hydraulic_record(raw)
+        per_map = load_cases.extract_per_map_temperatures(
+            raw, required_maps=required_maps
+        )
+        w_unseen = float(raw.get("W_unseen_k", max(per_map.values())))
+
+        # Positive delta means candidate is cooler (better) than reference
+        margin_vs_ref_k = round(ref_w_unseen - w_unseen, 4)
+        per_map_deltas_k = {
+            m: round(ref_per_map[m] - per_map[m], 4) for m in required_maps
+        }
+
+        worst_map = min(per_map_deltas_k, key=lambda m: per_map_deltas_k[m])
+        worst_delta_k = per_map_deltas_k[worst_map]
+        best_map = max(per_map_deltas_k, key=lambda m: per_map_deltas_k[m])
+        best_delta_k = per_map_deltas_k[best_map]
+        downstream_delta_k = per_map_deltas_k.get(DOWNSTREAM_STRIP_MAP, 0.0)
+
+        if cid != reference_candidate_id and worst_delta_k < global_worst_regression_k:
+            global_worst_regression_k = worst_delta_k
+            global_worst_counterexample = {
+                "candidate_id": cid,
+                "map_name": worst_map,
+                "delta_k": worst_delta_k,
+                "candidate_temp_k": per_map[worst_map],
+                "reference_temp_k": ref_per_map[worst_map],
+            }
+
+        is_reference = cid == reference_candidate_id
+        is_tpms = "tpms" in str(raw.get("family", "")).lower() or any(
+            tok in cid.lower() for tok in ("diamond", "gyroid", "primitive")
+        )
+
+        # CHT CFD gate & manufacturing approval logic
+        gate_reasons: List[str] = []
+        grid_err_pct = raw.get("grid_independence_error_pct")
+        p_err_pct = (
+            abs(hyd["pumping_power_w"] - target_pumping_power_w)
+            / target_pumping_power_w
+            * 100.0
+            if hyd["pumping_power_w"] is not None
+            else None
+        )
+
+        if is_reference:
+            requires_cht_gate = False
+            manufacturing_approved = True
+            gate_status = "REFERENCE_BASELINE_ELIGIBLE"
+            workload_recommendation = (
+                "Select straight_ch_12_d50 (machined fine channels) when downstream strip "
+                "loads dominate or lowest fabrication cost is required."
+            )
+        elif evidence_tier != EVIDENCE_TIER_CHT:
+            # Exploratory Darcy tier: enforce mandatory CHT gate
+            if margin_vs_ref_k < min_darcy_margin_k:
+                gate_reasons.append(
+                    f"darcy_margin_below_5k ({margin_vs_ref_k:+.2f} K < {min_darcy_margin_k:.2f} K)"
+                )
+            if downstream_delta_k < 0.0:
+                gate_reasons.append(
+                    f"downstream_strip_regression ({downstream_delta_k:+.2f} K on {DOWNSTREAM_STRIP_MAP})"
+                )
+            # Never approve a TPMS design from Darcy screening alone when downstream strip regresses
+            requires_cht_gate = len(gate_reasons) > 0
+            manufacturing_approved = not requires_cht_gate and not (
+                is_tpms and downstream_delta_k < 0.0
+            )
+            gate_status = (
+                "ROUTED_TO_MANDATORY_CHT_GATE"
+                if requires_cht_gate
+                else "DARCY_ELIGIBLE"
+            )
+            if is_tpms:
+                workload_recommendation = (
+                    "Reserve for edge-dominated or corner-dominated hotspot profiles ONLY "
+                    "after passing the mandatory matched-power Navier-Stokes CHT CFD gate; "
+                    "do NOT use on downstream-strip workloads."
+                )
+            else:
+                workload_recommendation = (
+                    "Requires CHT CFD verification before manufacturing approval."
+                    if requires_cht_gate
+                    else "Eligible based on screening margin."
+                )
+        else:
+            # Calibrated Navier-Stokes CHT CFD tier
+            requires_cht_gate = False
+            if grid_err_pct is None:
+                gate_reasons.append("missing_grid_independence_error_pct")
+            elif float(grid_err_pct) > max_cht_grid_error_pct:
+                gate_reasons.append(
+                    f"grid_independence_error_exceeds_limit ({grid_err_pct:.2f}% > {max_cht_grid_error_pct:.2f}%)"
+                )
+            if p_err_pct is None or (p_err_pct / 100.0) > pumping_power_tolerance:
+                gate_reasons.append("pumping_power_tolerance_exceeded")
+
+            if len(gate_reasons) > 0:
+                manufacturing_approved = False
+                gate_status = "CHT_GATE_FAILED"
+            elif downstream_delta_k < 0.0:
+                manufacturing_approved = False
+                gate_status = "CHT_VERIFIED_REGIME_SPECIFIC_ONLY"
+                gate_reasons.append(
+                    f"confirmed_downstream_strip_regression ({downstream_delta_k:+.2f} K)"
+                )
+            else:
+                manufacturing_approved = margin_vs_ref_k > 0.0
+                gate_status = (
+                    "CHT_GATE_PASSED"
+                    if manufacturing_approved
+                    else "CHT_NO_IMPROVEMENT"
+                )
+
+            workload_recommendation = (
+                "CHT-verified for edge/corner-dominated profiles; use straight_ch_12_d50 "
+                "for downstream-strip workloads."
+                if downstream_delta_k < 0.0
+                else "CHT-verified across all six unseen maps."
+            )
+
+        finalist_comparisons.append(
+            {
+                "candidate_id": cid,
+                "family": raw.get("family", "unknown"),
+                "is_reference": is_reference,
+                "W_unseen_k": w_unseen,
+                "W_reference_minus_candidate_k": margin_vs_ref_k,
+                "per_map_temperatures_k": per_map,
+                "per_map_deltas_k": per_map_deltas_k,
+                "worst_map_regression_k": worst_delta_k,
+                "worst_counterexample_map": worst_map,
+                "best_map_gain_k": best_delta_k,
+                "best_gain_map": best_map,
+                "downstream_strip_delta_k": downstream_delta_k,
+                "flow_rate_lpm": hyd["flow_rate_lpm"],
+                "pressure_drop_pa": hyd["pressure_drop_pa"],
+                "pumping_power_w": hyd["pumping_power_w"],
+                "pumping_power_error_pct": round(p_err_pct, 4)
+                if p_err_pct is not None
+                else None,
+                "wetted_area_cm2": hyd["wetted_area_cm2"],
+                "grid_independence_error_pct": float(grid_err_pct)
+                if grid_err_pct is not None
+                else None,
+                "evidence_tier": evidence_tier,
+                "requires_cht_gate": requires_cht_gate,
+                "manufacturing_approved": manufacturing_approved,
+                "gate_status": gate_status,
+                "gate_reasons": gate_reasons,
+                "workload_recommendation": workload_recommendation,
+            }
+        )
+
+    # Rank finalists by lowest W_unseen_k (best thermal worst-case first)
+    finalist_comparisons.sort(key=lambda x: x["W_unseen_k"])
+
+    # Determine overall two-regime rule verdict
+    if (
+        not envelope_check["matched"]
+        or not hydraulic_screen["matched_pumping_power"]["matched"]
+    ):
+        two_regime_verdict = "FAIL"
+    elif len(finalist_comparisons) == 0:
+        two_regime_verdict = "FAIL"
+    elif evidence_tier != EVIDENCE_TIER_CHT and any(
+        f["requires_cht_gate"] for f in finalist_comparisons
+    ):
+        two_regime_verdict = "PASS_SCREENING_CHT_GATE_REQUIRED"
+    elif evidence_tier == EVIDENCE_TIER_CHT and any(
+        f["gate_status"] == "CHT_GATE_FAILED" for f in finalist_comparisons
+    ):
+        two_regime_verdict = "FAIL"
+    else:
+        two_regime_verdict = "PASS"
+
+    return {
+        "commit": commit or _get_git_commit(),
+        "command": command or "stage5_thermal.compare.evaluate_two_regime_selection",
+        "evidence_tier": evidence_tier,
+        "reference_candidate_id": reference_candidate_id,
+        "unseen_heat_maps": list(required_maps),
+        "envelope_verification": envelope_check,
+        "hydraulic_screen": hydraulic_screen,
+        "n_candidates_total": len(results),
+        "n_surviving_finalists": len(finalist_comparisons),
+        "n_rejected": len(rejected_records),
+        "surviving_finalists": finalist_comparisons,
+        "rejected_candidates": rejected_records,
+        "worst_counterexample": global_worst_counterexample,
+        "two_regime_verdict": two_regime_verdict,
+    }
+
+
+def _render_tier_section(decision: Dict[str, Any], section_title: str) -> List[str]:
+    """Render a single evidence-tier section cleanly without mixing tiers."""
+    lines: List[str] = [f"## {section_title}", ""]
+    lines.append(f"- **Evidence Tier:** `{decision['evidence_tier']}`")
+    lines.append(f"- **Verdict:** `{decision['two_regime_verdict']}`")
+    lines.append(f"- **Reference Baseline:** `{decision['reference_candidate_id']}`")
+    lines.append(
+        f"- **Candidates:** {decision['n_candidates_total']} total | "
+        f"{decision['n_surviving_finalists']} surviving finalists | "
+        f"{decision['n_rejected']} rejected"
+    )
+    wc = decision.get("worst_counterexample", {})
+    if wc.get("map_name"):
+        lines.append(
+            f"- **Worst Counterexample:** `{wc['candidate_id']}` on `{wc['map_name']}` "
+            f"(`{wc['delta_k']:+.2f} K`, candidate `{wc['candidate_temp_k']:.2f} K` vs "
+            f"reference `{wc['reference_temp_k']:.2f} K`)"
+        )
+    else:
+        lines.append("- **Worst Counterexample:** None (no regression vs reference)")
+    lines.append("")
+
+    # Surviving finalists table
+    lines.append("### Surviving Finalists (Matched Pumping Power)")
+    lines.append("")
+    lines.append(
+        "| Candidate | W_unseen (K) | W(ref)-W(cand) (K) | Worst-Map Reg. (K) | "
+        "Q (LPM) | dP (Pa) | P_pump (W) | Wetted Area (cm²) | Gate Status | Mfg Approved |"
+    )
+    lines.append(
+        "|-----------|--------------|--------------------|--------------------|"
+        "---------|---------|------------|-------------------|-------------|--------------|"
+    )
+    for f in decision["surviving_finalists"]:
+        lines.append(
+            f"| `{f['candidate_id']}` | {f['W_unseen_k']:.2f} | "
+            f"{f['W_reference_minus_candidate_k']:+.2f} | "
+            f"{f['worst_map_regression_k']:+.2f} ({f['worst_counterexample_map']}) | "
+            f"{f['flow_rate_lpm']:.2f} | {f['pressure_drop_pa']:.2f} | "
+            f"{f['pumping_power_w']:.4f} | {f['wetted_area_cm2']:.2f} | "
+            f"`{f['gate_status']}` | {'YES' if f['manufacturing_approved'] else 'NO'} |"
+        )
+    lines.append("")
+
+    # Per-map deltas across all six unseen maps (never hidden inside an average)
+    lines.append(
+        "### Per-Map Deltas Across All Six Locked Unseen Heat Maps (`T_ref - T_cand`, K)"
+    )
+    lines.append("")
+    maps = decision["unseen_heat_maps"]
+    header = "| Candidate | " + " | ".join(maps) + " |"
+    sep = "|-----------|" + "|".join(["---"] * len(maps)) + "|"
+    lines.append(header)
+    lines.append(sep)
+    for f in decision["surviving_finalists"]:
+        vals = " | ".join(f"{f['per_map_deltas_k'][m]:+.2f}" for m in maps)
+        lines.append(f"| `{f['candidate_id']}` | {vals} |")
+    lines.append("")
+
+    # Grid independence & pumping-power tolerance if present (CHT tier)
+    if decision["evidence_tier"] == EVIDENCE_TIER_CHT:
+        lines.append("### CHT Verification Quality Metrics")
+        lines.append("")
+        for f in decision["surviving_finalists"]:
+            g_err = f.get("grid_independence_error_pct")
+            p_err = f.get("pumping_power_error_pct")
+            g_str = f"{g_err:.2f}%" if g_err is not None else "N/A"
+            p_str = f"{p_err:.2f}%" if p_err is not None else "N/A"
+            lines.append(
+                f"- `{f['candidate_id']}`: grid-independence error = {g_str}, "
+                f"pumping-power error = {p_str}"
+            )
+        lines.append("")
+
+    # Rejected candidates table
+    if decision["rejected_candidates"]:
+        lines.append("### Rejected Candidates (Two-Regime Screening Guards)")
+        lines.append("")
+        lines.append(
+            "| Candidate | Family | W_unseen (K) | Q (LPM) | dP (Pa) | Wetted Area (cm²) | Rejection Reasons |"
+        )
+        lines.append(
+            "|-----------|--------|--------------|---------|---------|-------------------|-------------------|"
+        )
+        for r in decision["rejected_candidates"]:
+            reasons = ", ".join(r["rejection_reasons"])
+            lines.append(
+                f"| `{r['candidate_id']}` | {r['family']} | {r['W_unseen_k']:.2f} | "
+                f"{r['flow_rate_lpm']:.2f} | {r['pressure_drop_pa']:.2f} | "
+                f"{r['wetted_area_cm2']:.2f} | `{reasons}` |"
+            )
+        lines.append("")
+
+    return lines
+
+
+def generate_two_regime_decision_report(
+    darcy_decision: Optional[Dict[str, Any]] = None,
+    cht_decision: Optional[Dict[str, Any]] = None,
+    command: Optional[str] = None,
+    commit: Optional[str] = None,
+) -> str:
+    """
+    Generate the two-regime cold plate selection decision report in Markdown.
+
+    Strictly separates exploratory Darcy screening results from calibrated
+    Navier-Stokes CHT CFD results, and states the exact commit, command,
+    evidence tier, worst counterexample, and pass/fail verdict.
+    """
+    if darcy_decision is None and cht_decision is None:
+        raise ValueError(
+            "At least one of darcy_decision or cht_decision must be provided"
+        )
+
+    primary = cht_decision or darcy_decision
+    resolved_commit = commit or primary.get("commit") or _get_git_commit()
+    resolved_command = (
+        command
+        or primary.get("command")
+        or "stage5_thermal.compare.generate_two_regime_decision_report"
+    )
+
+    tiers_present = []
+    if darcy_decision is not None:
+        tiers_present.append(darcy_decision["evidence_tier"])
+    if cht_decision is not None:
+        tiers_present.append(cht_decision["evidence_tier"])
+
+    lines: List[str] = [
+        "# Two-Regime Fixed Cold Plate Selection Decision Report",
+        "",
+        "## Provenance & Governance Verdict",
+        "",
+        f"- **Commit:** `{resolved_commit}`",
+        f"- **Command:** `{resolved_command}`",
+        f"- **Evidence Tiers Reported (Strictly Separated):** {', '.join(f'`{t}`' for t in tiers_present)}",
+        f"- **Two-Regime Rule Verdict:** `{primary['two_regime_verdict']}`",
+    ]
+
+    wc = primary.get("worst_counterexample", {})
+    if wc.get("map_name"):
+        lines.append(
+            f"- **Worst Counterexample:** `{wc['candidate_id']}` on `{wc['map_name']}` "
+            f"(`{wc['delta_k']:+.2f} K`)"
+        )
+    else:
+        lines.append("- **Worst Counterexample:** None")
+
+    lines.extend(
+        [
+            "- **Locked Operating Envelope:** `20 mm x 20 mm x 4 mm`, Copper `k_solid = 385 W/m-K`, "
+            "Water `T_inlet = 25 C`, `Q_heat = 100 W`, `P_pump = 0.15 W (±2%)`, `dP_max = 30 kPa`",
+            "",
+            "---",
+            "",
+        ]
+    )
+
+    if darcy_decision is not None:
+        if darcy_decision["evidence_tier"] != EVIDENCE_TIER_DARCY:
+            raise ValueError(
+                f"darcy_decision must have evidence_tier={EVIDENCE_TIER_DARCY}, got {darcy_decision['evidence_tier']}"
+            )
+        lines.extend(
+            _render_tier_section(
+                darcy_decision,
+                "Section A: Exploratory Darcy Screening Results (EXPLORATORY_DARCY)",
+            )
+        )
+        lines.extend(["---", ""])
+
+    if cht_decision is not None:
+        if cht_decision["evidence_tier"] != EVIDENCE_TIER_CHT:
+            raise ValueError(
+                f"cht_decision must have evidence_tier={EVIDENCE_TIER_CHT}, got {cht_decision['evidence_tier']}"
+            )
+        lines.extend(
+            _render_tier_section(
+                cht_decision,
+                "Section B: Calibrated Navier-Stokes CHT CFD Verification (CALIBRATED_NAVIER_STOKES_CHT)",
+            )
+        )
+    else:
+        lines.extend(
+            [
+                "## Section B: Calibrated Navier-Stokes CHT CFD Verification (CALIBRATED_NAVIER_STOKES_CHT)",
+                "",
+                "- **Status:** `NOT_EXECUTED` — Mandatory matched-power Navier-Stokes CHT CFD gate is required before manufacturing approval for any candidate beating `straight_ch_12_d50` by `< 5 K` or regressing on `unseen_downstream_strip`.",
+                "",
+            ]
+        )
+
+    return "\n".join(lines)
+
+
+def verify_matched_thermal_conditions(
+    results: List[Dict[str, Any]], pumping_power_rel_tol: float = 0.005
+) -> bool:
+    """
+    Verify all candidates use matched thermal boundary conditions,
+    matched target pumping power, and matched heat map suites.
 
     Args:
         results: List of candidate result dictionaries
+        pumping_power_rel_tol: Relative tolerance for pumping power matching
 
     Returns:
         True if all conditions match
     """
-    if len(results) < 2:
-        return True
+    check = verify_comparison_preconditions(
+        results, pumping_power_rel_tol=pumping_power_rel_tol
+    )
+    return check["passed"]
 
-    from . import boundary_conditions
 
-    # Extract BCs from first candidate
-    bc_ref = results[0].get("boundary_conditions", {})
-
-    # Check all others match
-    for result in results[1:]:
-        bc = result.get("boundary_conditions", {})
-        if not boundary_conditions.verify_matched_thermal_conditions(bc_ref, bc):
-            return False
-
-    return True
+def _get_split_W(result: Dict[str, Any], split: str) -> float:
+    """Extract W = max_m (T_peak(m) - T_inlet) for a given split."""
+    hs = result.get("hotspot_evaluation", {})
+    split_data = hs.get("splits", {}).get(split, {})
+    if "W_c" in split_data:
+        return float(split_data["W_c"])
+    if "worst_case_peak_temp_rise_c" in split_data:
+        return float(split_data["worst_case_peak_temp_rise_c"])
+    return float("inf")
 
 
 def rank_candidates_by_thermal_performance(
-    results: List[Dict[str, Any]],
+    results: List[Dict[str, Any]], split: Optional[str] = None
 ) -> List[Dict[str, Any]]:
     """
     Rank candidates by thermal performance.
 
-    Primary metric: Thermal resistance (lower is better)
-    Secondary metric: Peak temperature (lower is better)
+    When ``split`` is specified (e.g., ``'dev'`` or ``'held_out'``), or when all
+    results contain locked shifting-hotspot evaluations (defaulting to ``'dev'``),
+    candidates are ranked by worst-case peak temperature rise
+    ``W = max_m (T_peak(m) - T_inlet)`` for that split (lower is better).
+
+    For legacy single-case uniform-flux results without hotspot evaluations,
+    falls back to primary metric Thermal Resistance (lower is better) and
+    secondary metric Peak Temperature (lower is better).
 
     Args:
         results: List of candidate result dictionaries
+        split: Optional hotspot split name ('dev' or 'held_out')
 
     Returns:
         Sorted list (best to worst)
@@ -64,26 +791,84 @@ def rank_candidates_by_thermal_performance(
         temp_stats = thermal_sim.get("temperature_statistics", {})
         return temp_stats.get("T_max_c", float("inf"))
 
-    # Sort by thermal resistance, then by peak temperature
-    sorted_results = sorted(
+    has_hotspot = bool(results) and all(
+        isinstance(r.get("hotspot_evaluation"), dict)
+        and bool(r["hotspot_evaluation"].get("splits"))
+        for r in results
+    )
+
+    active_split = split
+    if active_split is None and has_hotspot:
+        # Default to 'dev' split for candidate selection to avoid overfitting to held_out
+        if all("dev" in r["hotspot_evaluation"]["splits"] for r in results):
+            active_split = "dev"
+        else:
+            first_splits = list(results[0]["hotspot_evaluation"]["splits"].keys())
+            active_split = first_splits[0] if first_splits else None
+
+    if active_split is not None:
+        return sorted(
+            results,
+            key=lambda r: (
+                _get_split_W(r, active_split),
+                get_thermal_resistance(r),
+                get_peak_temperature(r),
+            ),
+        )
+
+    # Legacy single-case ranking: sort by thermal resistance, then peak temperature
+    return sorted(
         results, key=lambda r: (get_thermal_resistance(r), get_peak_temperature(r))
     )
 
-    return sorted_results
+
+def rank_candidates_by_split(
+    results: List[Dict[str, Any]], splits: Tuple[str, ...] = ("dev", "held_out")
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Rank candidates separately for each requested hotspot split by W."""
+    rankings: Dict[str, List[Dict[str, Any]]] = {}
+    for split_name in splits:
+        if all(
+            isinstance(r.get("hotspot_evaluation"), dict)
+            and split_name in r["hotspot_evaluation"].get("splits", {})
+            for r in results
+        ):
+            rankings[split_name] = rank_candidates_by_thermal_performance(
+                results, split=split_name
+            )
+    return rankings
 
 
-def compute_comparison_metrics(results: List[Dict[str, Any]]) -> Dict[str, Any]:
+def compute_comparison_metrics(
+    results: List[Dict[str, Any]],
+    fail_closed: bool = True,
+    pumping_power_rel_tol: float = 0.005,
+) -> Dict[str, Any]:
     """
     Compute comparison metrics across candidates.
 
+    Fails closed (raises ``ValueError``) when ``fail_closed=True`` and compared
+    candidates differ in target pumping power, thermal BCs, or heat map suites.
+
     Args:
         results: List of candidate result dictionaries
+        fail_closed: Whether to raise ValueError on precondition mismatch
+        pumping_power_rel_tol: Relative tolerance for pumping power verification
 
     Returns:
         Comparison metrics dictionary
     """
     if not results:
         return {}
+
+    preconditions = verify_comparison_preconditions(
+        results, pumping_power_rel_tol=pumping_power_rel_tol
+    )
+    if fail_closed and not preconditions["passed"]:
+        raise ValueError(
+            "Stage 5 comparison failed closed due to mismatched conditions: "
+            + "; ".join(preconditions["errors"])
+        )
 
     # Extract thermal resistances
     R_th_list = []
@@ -106,9 +891,10 @@ def compute_comparison_metrics(results: List[Dict[str, Any]]) -> Dict[str, Any]:
     T_max_arr = np.array(T_max_list)
 
     # Compute statistics
-    comparison = {
+    comparison: Dict[str, Any] = {
         "n_candidates": len(results),
         "candidate_ids": candidate_ids,
+        "preconditions_verified": preconditions["passed"],
         "thermal_resistance": {
             "values_k_w": R_th_list,
             "best_k_w": float(np.min(R_th_arr)),
@@ -129,22 +915,70 @@ def compute_comparison_metrics(results: List[Dict[str, Any]]) -> Dict[str, Any]:
         },
     }
 
+    # Include per-split worst-case peak temperature rise W if hotspot evaluations present
+    if all(isinstance(r.get("hotspot_evaluation"), dict) for r in results):
+        hs_ref = results[0]["hotspot_evaluation"]
+        split_names = list(hs_ref.get("splits", {}).keys())
+        hotspot_splits: Dict[str, Any] = {}
+        for split_name in split_names:
+            W_vals = [_get_split_W(r, split_name) for r in results]
+            W_arr = np.array(W_vals, dtype=float)
+            ranked_split = rank_candidates_by_thermal_performance(
+                results, split=split_name
+            )
+            hotspot_splits[split_name] = {
+                "metric": "W = max_m (T_peak(m) - T_inlet)",
+                "values_c": W_vals,
+                "best_W_c": float(np.min(W_arr)),
+                "worst_W_c": float(np.max(W_arr)),
+                "mean_W_c": float(np.mean(W_arr)),
+                "std_W_c": float(np.std(W_arr)),
+                "best_candidate": ranked_split[0]["candidate_id"],
+                "ranking": [r["candidate_id"] for r in ranked_split],
+                "label": "SIMULATED",
+            }
+
+        comparison["hotspot_suite"] = {
+            "suite_id": hs_ref.get("suite_id"),
+            "suite_hash": hs_ref.get("suite_hash"),
+            "locked": hs_ref.get("locked", True),
+            "splits": hotspot_splits,
+        }
+
     return comparison
 
 
 def generate_comparison_summary(
-    results: List[Dict[str, Any]], comparison: Dict[str, Any]
+    results: List[Dict[str, Any]],
+    comparison: Dict[str, Any],
+    fail_closed: bool = True,
+    pumping_power_rel_tol: float = 0.005,
 ) -> str:
     """
     Generate human-readable comparison summary.
 
+    Fails closed (raises ``ValueError``) if preconditions fail when
+    ``fail_closed=True``.
+
     Args:
         results: List of candidate result dictionaries
         comparison: Comparison metrics
+        fail_closed: Whether to raise ValueError on precondition mismatch
+        pumping_power_rel_tol: Relative tolerance for pumping power verification
 
     Returns:
         Markdown-formatted summary string
     """
+    if fail_closed:
+        preconditions = verify_comparison_preconditions(
+            results, pumping_power_rel_tol=pumping_power_rel_tol
+        )
+        if not preconditions["passed"]:
+            raise ValueError(
+                "Stage 5 comparison report failed closed: "
+                + "; ".join(preconditions["errors"])
+            )
+
     lines = []
     lines.append("# Stage 5 Thermal Validation Comparison\n")
     lines.append(f"**Candidates evaluated:** {comparison['n_candidates']}\n")
@@ -169,6 +1003,39 @@ def generate_comparison_summary(
     lines.append(f"- **Mean:** {T_max['mean_c']:.2f} °C")
     lines.append(f"- **Range:** {T_max['range_c']:.2f} °C")
     lines.append("")
+
+    # Per-split shifting-hotspot worst-case temperature rise W tables
+    if "hotspot_suite" in comparison:
+        hs_comp = comparison["hotspot_suite"]
+        lines.append(
+            "## Shifting-Hotspot Benchmark Splits (W = max_m (T_peak(m) - T_inlet))\n"
+        )
+        lines.append(
+            f"- **Suite ID:** `{hs_comp['suite_id']}` (locked={hs_comp['locked']})"
+        )
+        lines.append(f"- **Suite Hash:** `{hs_comp['suite_hash'][:16]}...`")
+        lines.append("")
+
+        for split_name, split_stats in hs_comp["splits"].items():
+            ranked_split = rank_candidates_by_thermal_performance(
+                results, split=split_name
+            )
+            lines.append(
+                f"### Split: `{split_name}` (Best: {split_stats['best_candidate']}, W = {split_stats['best_W_c']:.2f} °C)\n"
+            )
+            lines.append(
+                "| Rank | Candidate | W (°C) | Worst Map | T_peak_worst (°C) |"
+            )
+            lines.append(
+                "|------|-----------|--------|-----------|-------------------|"
+            )
+            for idx, res in enumerate(ranked_split, 1):
+                split_info = res["hotspot_evaluation"]["splits"][split_name]
+                lines.append(
+                    f"| {idx} | {res['candidate_id']} | {split_info['W_c']:.2f} | "
+                    f"{split_info['worst_map_id']} | {split_info['T_peak_worst_c']:.2f} |"
+                )
+            lines.append("")
 
     # Ranking table
     ranked = rank_candidates_by_thermal_performance(results)

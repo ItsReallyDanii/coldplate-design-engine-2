@@ -39,6 +39,9 @@ def save_candidate_results(
         "iterations": result["simulation_result"]["iterations"],
         "solve_time_s": result["simulation_result"]["solve_time_s"],
         "tolerance": result["simulation_result"]["tolerance"],
+        "pumping_power_scaling": result["simulation_result"].get(
+            "pumping_power_scaling"
+        ),
     }
     solver_path = candidate_dir / "solver_info.json"
     with open(solver_path, "w") as f:
@@ -147,19 +150,20 @@ def save_stage4_summary(output_dir: Path, results: List[Dict[str, Any]]) -> Path
     summary = {"n_candidates": len(results), "candidates": []}
 
     for r in results:
+        sim_q = r["metrics"]["simulated_quantities"]
+        dp_val = sim_q["pressure_drop"]["pressure_drop_pa"]
+        q_val = sim_q["flow_rate"]["flow_rate_m3_s"]
+        pp_val = sim_q.get("pumping_power", {}).get("pumping_power_w", dp_val * q_val)
         candidate_summary = {
             "candidate_id": r["candidate_id"],
             "converged": r["simulation_result"]["converged"],
             "solve_time_s": r["simulation_result"]["solve_time_s"],
-            "pressure_drop_pa": r["metrics"]["simulated_quantities"]["pressure_drop"][
-                "pressure_drop_pa"
+            "pressure_drop_pa": dp_val,
+            "flow_rate_m3_s": q_val,
+            "pumping_power_w": pp_val,
+            "hydraulic_resistance": sim_q["hydraulic_resistance"][
+                "hydraulic_resistance_pa_s_m3"
             ],
-            "flow_rate_m3_s": r["metrics"]["simulated_quantities"]["flow_rate"][
-                "flow_rate_m3_s"
-            ],
-            "hydraulic_resistance": r["metrics"]["simulated_quantities"][
-                "hydraulic_resistance"
-            ]["hydraulic_resistance_pa_s_m3"],
             "porosity": r["metrics"]["geometric_quantities"]["porosity"],
         }
         summary["candidates"].append(candidate_summary)

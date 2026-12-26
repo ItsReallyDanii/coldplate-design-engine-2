@@ -24,7 +24,7 @@ def get_git_sha() -> str:
             timeout=5,
             check=True,
         )
-        return result.stdout.strip()
+        return result.stdout.strip() or "unknown"
     except (subprocess.SubprocessError, OSError):
         return "unknown"
 
@@ -71,6 +71,19 @@ def create_provenance_record(
                 "porosity": grid["porosity"],
             },
             "boundary_conditions": boundary_conditions,
+            "pumping_power_scaling": simulation_result.get(
+                "pumping_power_scaling",
+                {
+                    "enabled": False,
+                    "reference_pressure_drop_pa": boundary_conditions.get(
+                        "pressure_drop_pa"
+                    ),
+                    "scaled_pressure_drop_pa": boundary_conditions.get(
+                        "pressure_drop_pa"
+                    ),
+                    "scale_factor": 1.0,
+                },
+            ),
             "solver": {
                 "type": "pressure_poisson",
                 "method": "finite_difference",

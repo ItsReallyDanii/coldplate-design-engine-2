@@ -137,11 +137,49 @@ def check_bounding_box(volume: np.ndarray, voxel_size: float = 0.25) -> Dict[str
     }
 
 
+def check_inlet_outlet_connectivity(volume: np.ndarray) -> Dict[str, Any]:
+    """Verify that inlet (axis-2 index 0) and outlet (axis-2 index -1) faces
+    are connected through a continuous fluid path.
+
+    Args:
+        volume: 3D binary array (1=fluid, 0=solid)
+
+    Returns:
+        Dictionary with inlet/outlet connectivity metrics
+    """
+    fluid = volume > 0
+    inlet_fluid = int(np.sum(fluid[:, :, 0]))
+    outlet_fluid = int(np.sum(fluid[:, :, -1]))
+
+    labeled, num_components = ndimage.label(fluid)
+
+    inlet_labels = set(np.unique(labeled[:, :, 0])) - {0}
+    outlet_labels = set(np.unique(labeled[:, :, -1])) - {0}
+    shared_labels = inlet_labels & outlet_labels
+
+    inlet_outlet_connected = len(shared_labels) > 0
+    is_single_continuous_path = (
+        inlet_fluid > 0
+        and outlet_fluid > 0
+        and inlet_outlet_connected
+        and num_components == 1
+    )
+
+    return {
+        "inlet_fluid_voxels": inlet_fluid,
+        "outlet_fluid_voxels": outlet_fluid,
+        "num_fluid_components": int(num_components),
+        "inlet_outlet_connected": bool(inlet_outlet_connected),
+        "is_single_continuous_path": bool(is_single_continuous_path),
+    }
+
+
 def validate_geometry(
     volume: np.ndarray,
     voxel_size: float = 0.25,  # REMEDIATION v1: was 0.1
     min_feature_size_mm: float = 0.5,  # REMEDIATION v1: was 0.1, now matches Stage 6 requirement
     require_connected: bool = True,
+    require_inlet_outlet_connected: bool = False,
 ) -> Tuple[bool, Dict[str, Any], List[str]]:
     """Validate 3D geometry for mesh readiness.
 
@@ -150,6 +188,8 @@ def validate_geometry(
         voxel_size: Size of each voxel in mm
         min_feature_size_mm: Minimum acceptable feature size in mm
         require_connected: Whether to require single connected fluid region
+        require_inlet_outlet_connected: Whether to require single continuous
+            fluid path connecting inlet and outlet faces
 
     Returns:
         Tuple of (is_valid, validation_results, errors)
@@ -169,6 +209,22 @@ def validate_geometry(
     if require_connected and not connectivity["is_connected"]:
         errors.append(
             f"Fluid region not connected ({connectivity['num_fluid_components']} components)"
+        )
+
+    # Check inlet-to-outlet connectivity
+    io_connectivity = check_inlet_outlet_connectivity(volume)
+    results["inlet_outlet_connectivity"] = io_connectivity
+
+    if (
+        require_inlet_outlet_connected
+        and not io_connectivity["is_single_continuous_path"]
+    ):
+        errors.append(
+            "Inlet and outlet faces are not connected through a single continuous fluid path "
+            f"(inlet_voxels={io_connectivity['inlet_fluid_voxels']}, "
+            f"outlet_voxels={io_connectivity['outlet_fluid_voxels']}, "
+            f"components={io_connectivity['num_fluid_components']}, "
+            f"connected={io_connectivity['inlet_outlet_connected']})"
         )
 
     # Check solid connectivity

@@ -22,7 +22,7 @@ def get_git_sha() -> str:
             timeout=5,
             check=True,
         )
-        return result.stdout.strip()
+        return result.stdout.strip() or "unknown"
     except (subprocess.SubprocessError, OSError):
         return "unknown"
 
@@ -32,6 +32,7 @@ def create_stage5_provenance(
     boundary_conditions: Dict[str, Any],
     solver_params: Dict[str, Any],
     thermal_result: Dict[str, Any],
+    hotspot_evaluation: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Create provenance record for Stage 5 thermal validation.
@@ -41,11 +42,12 @@ def create_stage5_provenance(
         boundary_conditions: BC dictionary
         solver_params: Solver parameters
         thermal_result: Thermal simulation result
+        hotspot_evaluation: Optional shifting-hotspot benchmark evaluation summary
 
     Returns:
         Provenance dictionary
     """
-    return {
+    record = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "stage": "stage5_thermal",
         "schema_version": "1.0",
@@ -67,6 +69,23 @@ def create_stage5_provenance(
         "solver_params": solver_params,
         "grid_info": candidate.get("grid_info", {}),
     }
+    if hotspot_evaluation is not None:
+        record["hotspot_suite"] = {
+            "suite_id": hotspot_evaluation.get("suite_id"),
+            "suite_hash": hotspot_evaluation.get("suite_hash"),
+            "locked": hotspot_evaluation.get("locked", True),
+            "splits": {
+                split_name: {
+                    "W_c": split_data.get("W_c"),
+                    "worst_map_id": split_data.get("worst_map_id"),
+                    "n_maps": split_data.get("n_maps"),
+                }
+                for split_name, split_data in hotspot_evaluation.get(
+                    "splits", {}
+                ).items()
+            },
+        }
+    return record
 
 
 def create_run_manifest(

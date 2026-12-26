@@ -80,12 +80,18 @@ def generate_serpentine_channel_3d(
     height_mm: float = 2.0,
     resolution: int = 100,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
-    """Generate 3D serpentine channel geometry.
+    """Generate 3D serpentine channel geometry with alternating U-turn bends.
 
-    Extrudes 2D serpentine channel pattern in Z direction.
+    Carves a single continuous serpentine channel along the flow axis (axis 2 / x)
+    with ``num_passes`` transverse passes along axis 1 (y), connected by alternating
+    top and bottom U-turn bends, extruded through axis 0 (z).
+
+    Flow enters at the inlet face (x=0) into pass 0, traverses back and forth
+    across y through alternating U-turns, and exits at the outlet face (x=nx-1)
+    from the final pass.
 
     Args:
-        params: Parameters dict (must have channel width, num_passes)
+        params: Parameters dict (channel_width_px, num_passes)
         grid_config: Grid configuration
         height_mm: Height of extrusion in mm
         resolution: Grid resolution
@@ -97,28 +103,84 @@ def generate_serpentine_channel_3d(
     nx = ny = nz = resolution
 
     # Get parameters
-    channel_width_px = int(params.get("channel_width_px", 10))
-    num_passes = int(params.get("num_passes", 3))
+    requested_width_px = max(1, int(params.get("channel_width_px", 10)))
+    num_passes = max(1, int(params.get("num_passes", 3)))
 
-    # Create 3D volume
+    # Clamp effective channel width so solid walls separate adjacent passes
+    # and top/bottom U-turn channels never short-circuit across y.
+    max_width_x = (
+        max(1, int(nx / (num_passes * 1.5))) if num_passes > 1 else max(1, nx // 3)
+    )
+    max_width_y = max(1, (ny - 2) // 3)
+    eff_width = max(1, min(requested_width_px, max_width_x, max_width_y))
+
+    # Create 3D volume (0=solid, 1=fluid)
     volume = np.zeros((nz, ny, nx), dtype=np.uint8)
 
-    # Calculate pass spacing
-    pass_spacing = ny // num_passes
+    # Transverse (y) bounds for passes and U-turn channels
+    y_margin = 1 if ny >= 6 else 0
+    y_lo = y_margin
+    y_hi = ny - y_margin
+    if y_hi - y_lo < 2 * eff_width + 1:
+        y_lo = 0
+        y_hi = ny
 
-    # Draw horizontal segments (extruded in Z)
+    # Compute x-centers and x-spans for each pass along the flow axis (axis 2)
+    pass_pitch = nx / num_passes
+    pass_spans = []
     for i in range(num_passes):
-        y_center = int((i + 0.5) * pass_spacing)
-        y_start = max(0, y_center - channel_width_px // 2)
-        y_end = min(ny, y_center + channel_width_px // 2)
+        x_center = int((i + 0.5) * pass_pitch)
+        x_start = max(0, x_center - eff_width // 2)
+        x_end = min(nx, x_start + eff_width)
+        # Ensure at least 1 voxel of solid wall between adjacent passes when possible
+        if i > 0 and x_start <= pass_spans[-1][1] and pass_spans[-1][1] + 1 < nx:
+            shift = pass_spans[-1][1] + 1 - x_start
+            x_start = min(nx - 1, x_start + shift)
+            x_end = min(nx, x_start + eff_width)
+        pass_spans.append((x_start, x_end))
 
-        # Extrude through all Z layers
-        volume[:, y_start:y_end, :] = 1
+    # Carve each transverse pass (spanning y_lo:y_hi at its x span)
+    for x_start, x_end in pass_spans:
+        volume[:, y_lo:y_hi, x_start:x_end] = 1
+
+    # Carve inlet entry stub from x=0 to pass 0 at bottom y band
+    first_x_end = pass_spans[0][1]
+    volume[:, y_lo : min(y_hi, y_lo + eff_width), 0:first_x_end] = 1
+
+    # Carve alternating U-turns connecting pass i to pass i+1
+    # Even i: top U-turn (near y_hi); Odd i: bottom U-turn (near y_lo)
+    for i in range(num_passes - 1):
+        u_x_start = pass_spans[i][0]
+        u_x_end = pass_spans[i + 1][1]
+        if i % 2 == 0:
+            # Top U-turn
+            u_y_start = max(y_lo, y_hi - eff_width)
+            u_y_end = y_hi
+        else:
+            # Bottom U-turn
+            u_y_start = y_lo
+            u_y_end = min(y_hi, y_lo + eff_width)
+        volume[:, u_y_start:u_y_end, u_x_start:u_x_end] = 1
+
+    # Carve outlet exit stub from last pass to x=nx-1
+    # After (num_passes - 1) U-turns, flow ends at top if num_passes is odd,
+    # or at bottom if num_passes is even.
+    last_x_start = pass_spans[-1][0]
+    if num_passes % 2 == 1:
+        out_y_start = max(y_lo, y_hi - eff_width)
+        out_y_end = y_hi
+    else:
+        out_y_start = y_lo
+        out_y_end = min(y_hi, y_lo + eff_width)
+    volume[:, out_y_start:out_y_end, last_x_start:nx] = 1
 
     metadata = {
         "type": "3d_serpentine_channel",
-        "channel_width_px": channel_width_px,
+        "channel_width_px": requested_width_px,
+        "effective_channel_width_px": eff_width,
         "num_passes": num_passes,
+        "num_u_turns": max(0, num_passes - 1),
+        "has_u_turns": num_passes > 1,
         "height_mm": height_mm,
         "resolution": resolution,
         "dimensions": {"nx": nx, "ny": ny, "nz": nz},

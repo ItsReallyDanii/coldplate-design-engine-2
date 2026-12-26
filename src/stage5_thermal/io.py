@@ -4,9 +4,26 @@ I/O utilities for Stage 5 thermal validation.
 
 import json
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
+
+
+def _to_json_safe(obj: Any) -> Any:
+    """Recursively convert numpy arrays/scalars to JSON-serializable Python types."""
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, (np.floating,)):
+        return float(obj)
+    if isinstance(obj, (np.integer,)):
+        return int(obj)
+    if isinstance(obj, (np.bool_,)):
+        return bool(obj)
+    if isinstance(obj, dict):
+        return {str(k): _to_json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_to_json_safe(v) for v in obj]
+    return obj
 
 
 def create_output_directory(base_dir: str, candidate_id: str) -> str:
@@ -32,6 +49,7 @@ def save_candidate_results(
     metrics: Dict[str, Any],
     provenance: Dict[str, Any],
     boundary_conditions: Dict[str, Any],
+    hotspot_evaluation: Optional[Dict[str, Any]] = None,
 ) -> None:
     """
     Save candidate results to disk.
@@ -43,6 +61,7 @@ def save_candidate_results(
         metrics: Metrics dictionary
         provenance: Provenance dictionary
         boundary_conditions: BC dictionary
+        hotspot_evaluation: Optional shifting-hotspot split evaluation dict
     """
     cand_dir = create_output_directory(output_dir, candidate_id)
 
@@ -53,17 +72,23 @@ def save_candidate_results(
     # Save metrics
     metrics_path = os.path.join(cand_dir, "thermal_metrics.json")
     with open(metrics_path, "w") as f:
-        json.dump(metrics, f, indent=2)
+        json.dump(_to_json_safe(metrics), f, indent=2)
 
     # Save provenance
     prov_path = os.path.join(cand_dir, "provenance.json")
     with open(prov_path, "w") as f:
-        json.dump(provenance, f, indent=2)
+        json.dump(_to_json_safe(provenance), f, indent=2)
 
     # Save boundary conditions
     bc_path = os.path.join(cand_dir, "boundary_conditions.json")
     with open(bc_path, "w") as f:
-        json.dump(boundary_conditions, f, indent=2)
+        json.dump(_to_json_safe(boundary_conditions), f, indent=2)
+
+    # Save hotspot suite evaluation if present
+    if hotspot_evaluation is not None:
+        hs_path = os.path.join(cand_dir, "hotspot_evaluation.json")
+        with open(hs_path, "w") as f:
+            json.dump(_to_json_safe(hotspot_evaluation), f, indent=2)
 
     # Save solver info
     solver_info = {
@@ -115,24 +140,34 @@ def save_stage5_summary(output_dir: str, results: List[Dict[str, Any]]) -> None:
     for result in results:
         metrics = result["metrics"]
         thermal_sim = metrics["thermal_simulated_quantities"]
+        coupling_diag = thermal_sim.get("coupling_diagnostics", {})
 
-        summary["candidates"].append(
-            {
-                "candidate_id": result["candidate_id"],
-                "thermal_converged": result.get("thermal_result", {}).get(
-                    "converged", False
-                ),
-                "thermal_solve_time_s": result.get("thermal_result", {}).get(
-                    "solve_time_s", 0.0
-                ),
-                "thermal_resistance_k_w": thermal_sim["thermal_resistance"][
-                    "thermal_resistance_k_w"
-                ],
-                "T_max_c": thermal_sim["temperature_statistics"]["T_max_c"],
-                "T_mean_c": thermal_sim["temperature_statistics"]["T_mean_c"],
-                "T_spread_c": thermal_sim["uniformity"]["temperature_spread_c"],
+        entry = {
+            "candidate_id": result["candidate_id"],
+            "thermal_converged": result.get("thermal_result", {}).get(
+                "converged", False
+            ),
+            "thermal_solve_time_s": result.get("thermal_result", {}).get(
+                "solve_time_s", 0.0
+            ),
+            "thermal_resistance_k_w": thermal_sim["thermal_resistance"][
+                "thermal_resistance_k_w"
+            ],
+            "T_max_c": thermal_sim["temperature_statistics"]["T_max_c"],
+            "T_mean_c": thermal_sim["temperature_statistics"]["T_mean_c"],
+            "T_spread_c": thermal_sim["uniformity"]["temperature_spread_c"],
+            "T_out_c": coupling_diag.get("T_out_c"),
+            "energy_balance_error_pct": coupling_diag.get("energy_balance_error_pct"),
+            "h_clamped_fraction": coupling_diag.get("h_clamped_fraction"),
+        }
+        if isinstance(result.get("hotspot_evaluation"), dict):
+            hs = result["hotspot_evaluation"]
+            entry["hotspot_suite_id"] = hs.get("suite_id")
+            entry["hotspot_splits_W_c"] = {
+                split_name: split_data.get("W_c")
+                for split_name, split_data in hs.get("splits", {}).items()
             }
-        )
+        summary["candidates"].append(entry)
 
     summary_path = os.path.join(output_dir, "stage5_summary.json")
     with open(summary_path, "w") as f:
