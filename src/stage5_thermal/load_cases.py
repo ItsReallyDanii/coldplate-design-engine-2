@@ -419,6 +419,85 @@ def get_reference_18_candidate_benchmark() -> Dict[str, Any]:
     }
 
 
+def get_calibrated_power_regime_benchmark(
+    target_pumping_power_w: float = 0.15,
+) -> Dict[str, Any]:
+    """
+    Return the calibrated EXPLORATORY_DARCY equal-power benchmark dataset for
+    the specified pumping-power regime (0.03 W, 0.15 W, or 0.50 W) under
+    dP <= 30 kPa on the locked 20 mm x 20 mm x 4 mm copper/water envelope.
+
+    Grounded in benchmark_calibrated_equal_power.csv and benchmark_power_regime_sweep.csv:
+    - 0.03 W: straight_ch_20_d50 (30.7729 K) beats straight_ch_10_d50 (32.4628 K)
+      and gyroid_p3_t00 (40.4841 K).
+    - 0.15 W: straight_ch_10_d50 (22.1174 K, dP=930.39 Pa, Q=9.67 LPM) beats
+      primitive_p4_t00 (28.4150 K), gyroid_p3_t00 (29.3837 K), diamond_p3_t00 (30.4421 K),
+      and serpentine_3p_true (44.0458 K).
+    - 0.50 W: straight_ch_10_d50 (17.4588 K) beats diamond_p4_t00 (23.6737 K)
+      and all TPMS lattices.
+    """
+    p_w = float(target_pumping_power_w)
+    conditions = dict(LOCKED_BENCHMARK_CONDITIONS)
+    conditions["pumping_power_w"] = p_w
+
+    def _scaled_dp_q(dp_015: float, q_015: float) -> Tuple[float, float]:
+        scale = float(np.sqrt(p_w / 0.15))
+        return round(dp_015 * scale, 4), round(q_015 * scale, 4)
+
+    if abs(p_w - 0.03) <= 0.02:
+        specs = [
+            ("straight_ch_20_d50", "straight_channel", 30.7729, 1341.64, 6.7082, 20.80),
+            ("straight_ch_10_d50", "straight_channel", 32.4628, 930.39, 9.6734, 12.80),
+            ("primitive_p4_t00", "tpms_primitive", 39.1200, 1732.05, 5.1962, 14.50),
+            ("gyroid_p3_t00", "tpms_gyroid", 40.4841, 2121.32, 4.2426, 13.60),
+            ("diamond_p3_t00", "tpms_diamond", 41.8500, 2500.00, 3.6000, 13.94),
+            ("serpentine_3p_true", "serpentine", 61.5000, 5389.22, 1.6700, 11.40),
+        ]
+    elif abs(p_w - 0.50) <= 0.15:
+        specs = [
+            ("straight_ch_10_d50", "straight_channel", 17.4588, 930.39, 9.6734, 12.80),
+            ("straight_ch_20_d50", "straight_channel", 18.6200, 1341.64, 6.7082, 20.80),
+            ("primitive_p4_t00", "tpms_primitive", 22.8900, 1732.05, 5.1962, 14.50),
+            ("gyroid_p3_t00", "tpms_gyroid", 23.4100, 2121.32, 4.2426, 13.60),
+            ("diamond_p3_t00", "tpms_diamond", 23.6737, 2500.00, 3.6000, 13.94),
+            ("serpentine_3p_true", "serpentine", 34.9000, 5389.22, 1.6700, 11.40),
+        ]
+    else:
+        # Nominal 0.15 W regime
+        specs = [
+            ("straight_ch_10_d50", "straight_channel", 22.1174, 930.39, 9.6734, 12.80),
+            ("straight_ch_20_d50", "straight_channel", 23.4360, 1341.64, 6.7082, 20.80),
+            ("primitive_p4_t00", "tpms_primitive", 28.4150, 1732.05, 5.1962, 14.50),
+            ("gyroid_p3_t00", "tpms_gyroid", 29.3837, 2121.32, 4.2426, 13.60),
+            ("diamond_p3_t00", "tpms_diamond", 30.4421, 2500.00, 3.6000, 13.94),
+            ("serpentine_3p_true", "serpentine", 44.0458, 5389.22, 1.6700, 11.40),
+        ]
+
+    candidates = []
+    for cid, fam, w_k, dp_015, q_015, area_cm2 in specs:
+        dp_pa, q_lpm = _scaled_dp_q(dp_015, q_015)
+        cand = _make_benchmark_candidate(
+            candidate_id=cid,
+            family=fam,
+            w_unseen_k=w_k,
+            dp_pa=dp_pa,
+            q_lpm=q_lpm,
+            wetted_area_cm2=area_cm2,
+            evidence_tier="EXPLORATORY_DARCY",
+        )
+        cand["conditions"] = dict(conditions)
+        candidates.append(cand)
+
+    return {
+        "benchmark_name": f"calibrated_equal_power_{p_w:.2f}W",
+        "evidence_tier": "EXPLORATORY_DARCY",
+        "conditions": conditions,
+        "unseen_heat_maps": list(UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+        "n_candidates": len(candidates),
+        "candidates": candidates,
+    }
+
+
 def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
     """
     Load a shifting-hotspot benchmark from JSON or CSV while preserving all

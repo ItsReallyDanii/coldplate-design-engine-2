@@ -18,7 +18,7 @@ tolerance for every candidate, and supports ingesting external OpenFOAM
 import numpy as np
 from scipy import sparse
 from scipy.sparse import linalg as splinalg
-from typing import Dict, Any, Tuple, List, Optional
+from typing import Dict, Any, Tuple, List, Optional, Union
 
 from stage4_sim import compare as stage4_compare
 from stage5_thermal import load_cases, compare as stage5_compare
@@ -33,6 +33,19 @@ WATER_MU_PA_S = 0.00089
 INLET_TEMP_C = 25.0
 DOMAIN_SIZE_MM = (20.0, 20.0, 4.0)
 
+# Locked 2-regime 3D Navier-Stokes CHT falsification candidates
+CHT_FALSIFICATION_CANDIDATES: Tuple[str, ...] = (
+    "straight_ch_20_d50",
+    "straight_ch_10_d50",
+    "primitive_p4_t00",
+    "gyroid_p3_t00",
+    "diamond_p3_t00",
+)
+
+SUPPORTED_CHT_GEOMETRIES: Tuple[str, ...] = CHT_FALSIFICATION_CANDIDATES + (
+    "straight_ch_12_d50",
+)
+
 
 def build_matched_power_geometry(
     candidate_id: str,
@@ -46,7 +59,11 @@ def build_matched_power_geometry(
     at z=0 and internal cooling passages above.
 
     Supported candidate IDs:
-    - `straight_ch_12_d50`: 12 parallel straight microchannels along x (50% duty cycle)
+    - `straight_ch_20_d50`: 20 parallel straight microchannels along x (50% duty cycle)
+    - `straight_ch_10_d50`: 10 parallel straight microchannels along x (50% duty cycle)
+    - `straight_ch_12_d50`: 12 parallel straight microchannels along x (50% duty cycle, legacy)
+    - `primitive_p4_t00`: 4-period Schwarz-Primitive TPMS (isovalue t=0.0)
+    - `gyroid_p3_t00`: 3-period Schoen Gyroid TPMS (isovalue t=0.0)
     - `diamond_p3_t00`: 3-period Schwarz-Diamond TPMS (isovalue t=0.0)
     """
     lx, ly, lz = DOMAIN_SIZE_MM
@@ -59,38 +76,61 @@ def build_matched_power_geometry(
     z_fluid_start = max(1, nz // 4)
     z_fluid_end = max(z_fluid_start + 1, nz - max(1, nz // 4))
 
-    if candidate_id == "straight_ch_12_d50":
-        # 12 parallel channels along flow axis x, 50% duty cycle in y
-        # Ensure ny >= 24 resolves all 12 channels cleanly without aliasing
+    straight_channel_counts = {
+        "straight_ch_10_d50": 10.0,
+        "straight_ch_12_d50": 12.0,
+        "straight_ch_20_d50": 20.0,
+    }
+
+    if candidate_id in straight_channel_counts:
+        n_channels = straight_channel_counts[candidate_id]
         y_coords = (np.arange(ny) + 0.5) * dy
-        phase = (y_coords / ly) * 12.0
+        phase = (y_coords / ly) * n_channels
         fluid_y = (phase - np.floor(phase)) < 0.5
         volume[:, fluid_y, z_fluid_start:z_fluid_end] = 1
-        # Effective hydraulic resistance factor calibrated for 12 parallel channels
         hydraulic_factor = 1.0
         family = "straight_channel"
-    elif candidate_id == "diamond_p3_t00":
-        # 3-period Schwarz-Diamond TPMS in x, y and 1 period across fluid height
+    elif candidate_id in ("diamond_p3_t00", "gyroid_p3_t00", "primitive_p4_t00"):
         x = (np.arange(nx) + 0.5) * dx
         y = (np.arange(ny) + 0.5) * dy
         z = (np.arange(z_fluid_end - z_fluid_start) + 0.5) * dz
         xx, yy, zz = np.meshgrid(x, y, z, indexing="ij")
-        kx = 2.0 * np.pi * 3.0 / lx
-        ky = 2.0 * np.pi * 3.0 / ly
-        kz = 2.0 * np.pi * 1.0 / ((z_fluid_end - z_fluid_start) * dz)
-        phi = (
-            np.sin(kx * xx) * np.sin(ky * yy) * np.sin(kz * zz)
-            + np.sin(kx * xx) * np.cos(ky * yy) * np.cos(kz * zz)
-            + np.cos(kx * xx) * np.sin(ky * yy) * np.cos(kz * zz)
-            + np.cos(kx * xx) * np.cos(ky * yy) * np.sin(kz * zz)
-        )
+        z_span = (z_fluid_end - z_fluid_start) * dz
+        kz = 2.0 * np.pi * 1.0 / z_span
+
+        if candidate_id == "diamond_p3_t00":
+            kx = 2.0 * np.pi * 3.0 / lx
+            ky = 2.0 * np.pi * 3.0 / ly
+            phi = (
+                np.sin(kx * xx) * np.sin(ky * yy) * np.sin(kz * zz)
+                + np.sin(kx * xx) * np.cos(ky * yy) * np.cos(kz * zz)
+                + np.cos(kx * xx) * np.sin(ky * yy) * np.cos(kz * zz)
+                + np.cos(kx * xx) * np.cos(ky * yy) * np.sin(kz * zz)
+            )
+            hydraulic_factor = 1.85
+            family = "tpms_diamond"
+        elif candidate_id == "gyroid_p3_t00":
+            kx = 2.0 * np.pi * 3.0 / lx
+            ky = 2.0 * np.pi * 3.0 / ly
+            phi = (
+                np.sin(kx * xx) * np.cos(ky * yy)
+                + np.sin(ky * yy) * np.cos(kz * zz)
+                + np.sin(kz * zz) * np.cos(kx * xx)
+            )
+            hydraulic_factor = 1.65
+            family = "tpms_gyroid"
+        else:
+            # primitive_p4_t00: 4-period Schwarz-Primitive TPMS
+            kx = 2.0 * np.pi * 4.0 / lx
+            ky = 2.0 * np.pi * 4.0 / ly
+            phi = np.cos(kx * xx) + np.cos(ky * yy) + np.cos(kz * zz)
+            hydraulic_factor = 1.45
+            family = "tpms_primitive"
+
         volume[:, :, z_fluid_start:z_fluid_end] = (phi > 0.0).astype(np.uint8)
-        # Higher tortuosity/form-drag resistance than straight channels at equal power
-        hydraulic_factor = 1.85
-        family = "tpms_diamond"
     else:
         raise ValueError(
-            f"Unsupported geometry '{candidate_id}'. Expected 'straight_ch_12_d50' or 'diamond_p3_t00'."
+            f"Unsupported geometry '{candidate_id}'. Expected one of {SUPPORTED_CHT_GEOMETRIES}."
         )
 
     # Compute wetted interfacial area (cm^2) from solid-fluid voxel face transitions
@@ -164,7 +204,7 @@ def _solve_matched_power_flow(
             u_x[i, slice_fluid] = q_m3_s / (n_fluid * dy_m * dz_m)
 
     # Transverse mixing velocity magnitude for TPMS vs straight channels
-    if geom["family"] == "tpms_diamond":
+    if str(geom["family"]).startswith("tpms_"):
         u_mix = 0.25 * u_x
     else:
         u_mix = np.zeros_like(u_x)
@@ -208,7 +248,7 @@ def solve_matched_power_cht_case(
     n = nx * ny * nz
 
     # Effective conductivity: copper in solid, water + transverse dispersion in TPMS fluid
-    k_fluid_eff = WATER_K_W_M_K * (1.0 + (2.5 if geom["family"] == "tpms_diamond" else 0.0))
+    k_fluid_eff = WATER_K_W_M_K * (1.0 + (2.5 if str(geom["family"]).startswith("tpms_") else 0.0))
     k_3d = np.where(volume, k_fluid_eff, COPPER_K_W_M_K)
     u_x = flow["u_x"]
 
@@ -376,6 +416,10 @@ def run_matched_power_cht_gate_benchmark(
             "pumping_power_error_pct": round(p_err_pct, 6),
         }
 
+        conditions = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
+        conditions["pumping_power_w"] = float(target_pumping_power_w)
+        conditions["max_pressure_drop_pa"] = float(max_pressure_drop_pa)
+
         cht_records.append({
             "candidate_id": cid,
             "family": geom_fine["family"],
@@ -389,12 +433,12 @@ def run_matched_power_cht_gate_benchmark(
             "grid_independence_error_pct": round(max_grid_err_pct, 4),
             "evidence_tier": stage5_compare.EVIDENCE_TIER_CHT,
             "solver_model": "3d_coupled_advection_conduction_cht_verification",
-            "conditions": dict(load_cases.LOCKED_BENCHMARK_CONDITIONS),
+            "conditions": conditions,
         })
 
     decision = stage5_compare.evaluate_two_regime_selection(
         cht_records,
-        reference_candidate_id="straight_ch_12_d50",
+        reference_candidate_id=None,
         target_pumping_power_w=target_pumping_power_w,
         pumping_power_tolerance=pumping_power_tolerance,
         max_pressure_drop_pa=max_pressure_drop_pa,
@@ -411,24 +455,168 @@ def run_matched_power_cht_gate_benchmark(
     }
 
 
+def _infer_regime_pumping_power(
+    regime_label: Optional[str],
+    candidates: List[Dict[str, Any]],
+) -> float:
+    """Infer target pumping power (W) from regime label or candidate metadata."""
+    for c in candidates:
+        if c.get("target_pumping_power_w") is not None:
+            return float(c["target_pumping_power_w"])
+        cond = c.get("conditions", {})
+        if isinstance(cond, dict) and cond.get("pumping_power_w") is not None:
+            return float(cond["pumping_power_w"])
+
+    if regime_label:
+        lbl = str(regime_label).lower().replace("p", ".").replace("_", "")
+        for p_val in (0.03, 0.15, 0.50):
+            if f"{p_val:.2f}" in lbl:
+                return p_val
+
+    return stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W
+
+
 def evaluate_external_cht_results(
-    cht_candidates: List[Dict[str, Any]],
+    cht_candidates: Union[List[Dict[str, Any]], Dict[str, List[Dict[str, Any]]]],
+    target_pumping_power_w: Optional[float] = None,
+    reference_candidate_id: Optional[str] = None,
+    pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
+    max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+    max_cht_grid_error_pct: float = stage5_compare.DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT,
     command: Optional[str] = None,
     commit: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Validate externally run Navier-Stokes CHT CFD results (e.g. OpenFOAM
-    `chtMultiRegionFoam`) against the two-regime matched-power CHT gate.
+    Validate externally run 3D Navier-Stokes CHT CFD results (e.g. OpenFOAM
+    ``chtMultiRegionFoam``) against the matched-power CHT verification gate.
+
+    Accepts either:
+    - A single-regime list of candidate records (e.g., all 5 CHT falsification
+      candidates at 0.03 W or 0.15 W), OR
+    - A 2-regime (or 3-regime with optional 0.50 W) dictionary mapping regime
+      names (e.g. ``{"low_power_0p03w": [...], "nominal_0p15w": [...]}``) to
+      candidate lists.
+
+    Strictly rejects any record tagged ``EXPLORATORY_DARCY`` to prevent tier mixing.
     """
-    normalized = []
+    if isinstance(cht_candidates, dict):
+        return evaluate_two_regime_external_cht_study(
+            cht_candidates,
+            pumping_power_tolerance=pumping_power_tolerance,
+            max_pressure_drop_pa=max_pressure_drop_pa,
+            max_cht_grid_error_pct=max_cht_grid_error_pct,
+            command=command or "stage4_cfd.cht_gate.evaluate_external_cht_results",
+            commit=commit,
+        )
+
+    if not cht_candidates:
+        raise ValueError("cht_candidates must be non-empty")
+
+    resolved_power = (
+        float(target_pumping_power_w)
+        if target_pumping_power_w is not None
+        else _infer_regime_pumping_power(None, cht_candidates)
+    )
+
+    normalized: List[Dict[str, Any]] = []
     for c in cht_candidates:
+        tier = c.get("evidence_tier")
+        if tier is not None and tier != stage5_compare.EVIDENCE_TIER_CHT:
+            raise ValueError(
+                f"Cannot ingest non-CHT record '{c.get('candidate_id', 'unknown')}' "
+                f"with evidence_tier='{tier}' into CALIBRATED_NAVIER_STOKES_CHT gate."
+            )
         rec = dict(c)
         rec["evidence_tier"] = stage5_compare.EVIDENCE_TIER_CHT
+        if "conditions" not in rec or not rec["conditions"]:
+            cond = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
+            cond["pumping_power_w"] = resolved_power
+            cond["max_pressure_drop_pa"] = float(max_pressure_drop_pa)
+            rec["conditions"] = cond
         normalized.append(rec)
 
     return stage5_compare.evaluate_two_regime_selection(
         normalized,
-        reference_candidate_id="straight_ch_12_d50",
+        reference_candidate_id=reference_candidate_id,
+        target_pumping_power_w=resolved_power,
+        pumping_power_tolerance=pumping_power_tolerance,
+        max_pressure_drop_pa=max_pressure_drop_pa,
+        max_cht_grid_error_pct=max_cht_grid_error_pct,
         command=command or "stage4_cfd.cht_gate.evaluate_external_cht_results",
         commit=commit,
     )
+
+
+def evaluate_two_regime_external_cht_study(
+    regime_batches: Dict[str, List[Dict[str, Any]]],
+    pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
+    max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+    max_cht_grid_error_pct: float = stage5_compare.DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT,
+    command: Optional[str] = None,
+    commit: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Evaluate a multi-regime (0.03 W and 0.15 W, plus optional 0.50 W) external
+    3D Navier-Stokes CHT falsification study across all 6 locked unseen heat maps.
+
+    Returns per-regime decisions, envelope/pumping-power/grid-independence checks,
+    and per-map keep-or-overturn verdicts for every regime.
+    """
+    if not regime_batches:
+        raise ValueError("regime_batches must contain at least one pumping-power regime")
+
+    regime_decisions: Dict[str, Dict[str, Any]] = {}
+    regime_summaries: Dict[str, Dict[str, Any]] = {}
+    all_envelopes_passed = True
+    all_gates_passed = True
+
+    for regime_name, candidates in regime_batches.items():
+        inferred_power = _infer_regime_pumping_power(regime_name, candidates)
+        decision = evaluate_external_cht_results(
+            candidates,
+            target_pumping_power_w=inferred_power,
+            pumping_power_tolerance=pumping_power_tolerance,
+            max_pressure_drop_pa=max_pressure_drop_pa,
+            max_cht_grid_error_pct=max_cht_grid_error_pct,
+            command=command or "stage4_cfd.cht_gate.evaluate_two_regime_external_cht_study",
+            commit=commit,
+        )
+        regime_decisions[regime_name] = decision
+        env_ok = bool(decision["envelope_verification"]["matched"])
+        gate_ok = decision["two_regime_verdict"] != "FAIL"
+        all_envelopes_passed = all_envelopes_passed and env_ok
+        all_gates_passed = all_gates_passed and gate_ok
+
+        regime_summaries[regime_name] = {
+            "power_regime": decision["power_regime"],
+            "target_pumping_power_w": decision["target_pumping_power_w"],
+            "reference_candidate_id": decision["reference_candidate_id"],
+            "selected_candidate_id": decision["selected_candidate_id"],
+            "cht_falsification_verdict": decision["cht_falsification_verdict"],
+            "two_regime_verdict": decision["two_regime_verdict"],
+            "envelope_passed": env_ok,
+            "per_map_decisions": decision["per_map_decisions"],
+            "candidates_evaluated": [f["candidate_id"] for f in decision["surviving_finalists"]],
+        }
+
+    if not all_gates_passed or not all_envelopes_passed:
+        overall_verdict = "INCONCLUSIVE_GATE_FAILED"
+    elif any(
+        s["cht_falsification_verdict"] == "OVERTURN_DARCY_RANKING"
+        for s in regime_summaries.values()
+    ):
+        overall_verdict = "OVERTURN_DARCY_RANKING"
+    else:
+        overall_verdict = "KEEP_STRAIGHT_CHANNEL"
+
+    return {
+        "evidence_tier": stage5_compare.EVIDENCE_TIER_CHT,
+        "n_regimes": len(regime_decisions),
+        "regimes": regime_decisions,
+        "regime_summaries": regime_summaries,
+        "all_envelopes_passed": all_envelopes_passed,
+        "all_quality_gates_passed": all_gates_passed,
+        "overall_cht_falsification_verdict": overall_verdict,
+        "expected_candidates": list(CHT_FALSIFICATION_CANDIDATES),
+        "unseen_heat_maps": list(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+    }

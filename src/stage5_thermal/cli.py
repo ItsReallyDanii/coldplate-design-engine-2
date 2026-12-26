@@ -234,6 +234,7 @@ def run_two_regime_cli(
     benchmark_path: Optional[str] = None,
     output_dir: str = 'results/stage5_two_regime',
     run_cht_gate: bool = False,
+    target_pumping_power_w: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Run the two-regime fixed cold plate selection rule on the shifting-hotspot
@@ -244,20 +245,27 @@ def run_two_regime_cli(
     os.makedirs(output_dir, exist_ok=True)
     cmd_str = " ".join(sys.argv) if sys.argv else "python src/stage5_thermal/cli.py two-regime"
 
+    resolved_power = float(target_pumping_power_w) if target_pumping_power_w is not None else 0.15
     if benchmark_path:
         benchmark = load_cases.load_shifting_hotspot_benchmark(benchmark_path)
+    elif target_pumping_power_w is not None:
+        benchmark = load_cases.get_calibrated_power_regime_benchmark(resolved_power)
     else:
         benchmark = load_cases.get_reference_18_candidate_benchmark()
 
     darcy_decision = compare_module.evaluate_two_regime_selection(
         benchmark["candidates"],
+        target_pumping_power_w=resolved_power,
         command=cmd_str,
     )
 
     cht_bundle = None
     cht_decision = None
     if run_cht_gate:
-        cht_bundle = cht_gate.run_matched_power_cht_gate_benchmark(command=cmd_str)
+        cht_bundle = cht_gate.run_matched_power_cht_gate_benchmark(
+            target_pumping_power_w=resolved_power,
+            command=cmd_str,
+        )
         cht_decision = cht_bundle["decision"]
 
     report_md = compare_module.generate_two_regime_decision_report(
@@ -350,6 +358,12 @@ def main():
         action='store_true',
         help='Execute the reproducible matched-power CHT CFD verification gate on the finalists',
     )
+    tr_parser.add_argument(
+        '--pumping-power',
+        type=float,
+        default=None,
+        help='Target pumping power in Watts (e.g., 0.03, 0.15, or 0.50) for power-regime screening',
+    )
     
     args = parser.parse_args()
     
@@ -371,6 +385,7 @@ def main():
             benchmark_path=args.benchmark,
             output_dir=args.output,
             run_cht_gate=args.run_cht_gate,
+            target_pumping_power_w=args.pumping_power,
         )
         sys.exit(0 if result['status'] == 'success' else 1)
     else:

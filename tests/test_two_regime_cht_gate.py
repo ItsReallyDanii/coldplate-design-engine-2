@@ -246,3 +246,200 @@ class TestReproducibleMatchedPowerCHTCFDGate:
         assert "Section B: Calibrated Navier-Stokes CHT CFD Verification (CALIBRATED_NAVIER_STOKES_CHT)" in report
         assert "grid-independence error" in report
         assert "pumping-power error" in report
+
+
+class TestStraightChannelPowerRegimeRule:
+    """Codified straight-channel-first equal-power screening rule under dP <= 30 kPa."""
+
+    @pytest.mark.parametrize(
+        "p_pump_w,expected_baseline,expected_regime",
+        [
+            (0.03, "straight_ch_20_d50", "low_power_0p03w"),
+            (0.15, "straight_ch_10_d50", "nominal_0p15w"),
+            (0.50, "straight_ch_10_d50", "high_power_0p50w"),
+        ],
+    )
+    def test_stage5_screening_selects_power_regime_straight_channel(
+        self, p_pump_w, expected_baseline, expected_regime
+    ):
+        bench = load_cases.get_calibrated_power_regime_benchmark(p_pump_w)
+        decision = stage5_compare.evaluate_two_regime_selection(
+            bench["candidates"],
+            target_pumping_power_w=p_pump_w,
+        )
+
+        assert decision["evidence_tier"] == stage5_compare.EVIDENCE_TIER_DARCY
+        assert decision["power_regime"] == expected_regime
+        assert decision["reference_candidate_id"] == expected_baseline
+        assert decision["selected_candidate_id"] == expected_baseline
+        assert decision["topobridge_secondary_ranking_enabled"] is False
+        assert decision["topobridge_gate_status"] == "PROMOTION_BLOCKED"
+        assert decision["envelope_verification"]["matched"] is True
+        assert decision["hydraulic_screen"]["matched_pumping_power"]["matched"] is True
+
+        # Straight-channel baseline is lowest W_unseen_k across all surviving finalists
+        assert decision["surviving_finalists"][0]["candidate_id"] == expected_baseline
+        # Serpentine is rejected by flow-starvation guard
+        rejected_ids = {r["candidate_id"] for r in decision["rejected_candidates"]}
+        assert "serpentine_3p_true" in rejected_ids
+
+
+class TestTwoRegimeExternalCHTFalsification:
+    """Verify 5-geometry builder, 2-regime external CHT ingestion, and OpenFOAM protocol."""
+
+    def test_build_matched_power_geometry_supports_all_five_falsification_candidates(self):
+        expected_families = {
+            "straight_ch_20_d50": "straight_channel",
+            "straight_ch_10_d50": "straight_channel",
+            "primitive_p4_t00": "tpms_primitive",
+            "gyroid_p3_t00": "tpms_gyroid",
+            "diamond_p3_t00": "tpms_diamond",
+        }
+        for cid, fam in expected_families.items():
+            geom = cht_gate.build_matched_power_geometry(cid, nx=20, ny=40, nz=8)
+            assert geom["candidate_id"] == cid
+            assert geom["family"] == fam
+            assert geom["shape"] == (20, 40, 8)
+            assert 0.05 < geom["porosity"] < 0.95
+            assert geom["wetted_area_cm2"] > 0.0
+
+    @staticmethod
+    def _make_external_cht_regime_records(
+        p_pump_w: float,
+        tpms_overturns: bool = False,
+        grid_err_pct: float = 1.8,
+        power_scale_err: float = 1.005,
+    ):
+        scale = float(np.sqrt(p_pump_w / 0.15))
+        cond = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
+        cond["pumping_power_w"] = p_pump_w
+
+        # Base peak temperature rise (K) at matched pumping power
+        if p_pump_w <= 0.075:
+            base_temps = {
+                "straight_ch_20_d50": 30.5,
+                "straight_ch_10_d50": 32.1,
+                "primitive_p4_t00": 27.2 if tpms_overturns else 36.8,
+                "gyroid_p3_t00": 26.4 if tpms_overturns else 37.5,
+                "diamond_p3_t00": 28.0 if tpms_overturns else 38.2,
+            }
+        else:
+            base_temps = {
+                "straight_ch_20_d50": 23.2,
+                "straight_ch_10_d50": 21.8,
+                "primitive_p4_t00": 19.5 if tpms_overturns else 26.5,
+                "gyroid_p3_t00": 18.9 if tpms_overturns else 27.1,
+                "diamond_p3_t00": 19.2 if tpms_overturns else 27.8,
+            }
+
+        hydraulics_015 = {
+            "straight_ch_20_d50": ("straight_channel", 1341.64, 6.7082, 20.80),
+            "straight_ch_10_d50": ("straight_channel", 930.39, 9.6734, 12.80),
+            "primitive_p4_t00": ("tpms_primitive", 1732.05, 5.1962, 14.50),
+            "gyroid_p3_t00": ("tpms_gyroid", 2121.32, 4.2426, 13.60),
+            "diamond_p3_t00": ("tpms_diamond", 2500.00, 3.6000, 13.94),
+        }
+
+        records = []
+        for cid in cht_gate.CHT_FALSIFICATION_CANDIDATES:
+            fam, dp_015, q_015, area_cm2 = hydraulics_015[cid]
+            dp_pa = round(dp_015 * scale * power_scale_err, 4)
+            q_lpm = round(q_015 * scale, 4)
+            w_k = base_temps[cid]
+            per_map = {
+                m: round(w_k - 0.3 * idx, 4)
+                for idx, m in enumerate(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES)
+            }
+            records.append({
+                "candidate_id": cid,
+                "family": fam,
+                "W_unseen_k": max(per_map.values()),
+                "pressure_drop_pa": dp_pa,
+                "flow_rate_lpm": q_lpm,
+                "wetted_area_cm2": area_cm2,
+                "per_map_temperatures_k": per_map,
+                "grid_independence_error_pct": grid_err_pct,
+                "evidence_tier": stage5_compare.EVIDENCE_TIER_CHT,
+                "conditions": dict(cond),
+            })
+        return records
+
+    def test_two_regime_external_cht_keep_and_overturn_decisions(self):
+        # Case 1: 3D Navier-Stokes CHT confirms straight channels beat TPMS in both regimes
+        keep_study = cht_gate.evaluate_external_cht_results({
+            "low_power_0p03w": self._make_external_cht_regime_records(0.03, tpms_overturns=False),
+            "nominal_0p15w": self._make_external_cht_regime_records(0.15, tpms_overturns=False),
+        })
+        assert keep_study["evidence_tier"] == stage5_compare.EVIDENCE_TIER_CHT
+        assert keep_study["all_envelopes_passed"] is True
+        assert keep_study["all_quality_gates_passed"] is True
+        assert keep_study["overall_cht_falsification_verdict"] == "KEEP_STRAIGHT_CHANNEL"
+        assert keep_study["regime_summaries"]["low_power_0p03w"]["reference_candidate_id"] == "straight_ch_20_d50"
+        assert keep_study["regime_summaries"]["nominal_0p15w"]["reference_candidate_id"] == "straight_ch_10_d50"
+
+        for rname, rdec in keep_study["regimes"].items():
+            assert rdec["envelope_verification"]["matched"] is True
+            assert len(rdec["per_map_decisions"]) == 6
+            for m, mdec in rdec["per_map_decisions"].items():
+                assert mdec["decision"] == "KEEP_STRAIGHT_CHANNEL"
+            for f in rdec["surviving_finalists"]:
+                assert f["pumping_power_error_pct"] <= 2.0
+                assert f["grid_independence_error_pct"] <= 3.0
+                assert len(f["per_map_peak_temp_rise_k"]) == 6
+                assert "W_reference_minus_candidate_k" in f
+
+        # Case 2: 3D Navier-Stokes CHT shows gyroid overturns straight channels across all 6 maps
+        overturn_study = cht_gate.evaluate_external_cht_results({
+            "low_power_0p03w": self._make_external_cht_regime_records(0.03, tpms_overturns=True),
+            "nominal_0p15w": self._make_external_cht_regime_records(0.15, tpms_overturns=True),
+        })
+        assert overturn_study["all_envelopes_passed"] is True
+        assert overturn_study["all_quality_gates_passed"] is True
+        assert overturn_study["overall_cht_falsification_verdict"] == "OVERTURN_DARCY_RANKING"
+        assert overturn_study["regime_summaries"]["low_power_0p03w"]["selected_candidate_id"] == "gyroid_p3_t00"
+        assert overturn_study["regime_summaries"]["nominal_0p15w"]["selected_candidate_id"] == "gyroid_p3_t00"
+        for rdec in overturn_study["regimes"].values():
+            for mdec in rdec["per_map_decisions"].values():
+                assert mdec["decision"] == "OVERTURN_DARCY_RANKING"
+
+    def test_external_cht_gate_rejects_darcy_records_and_excess_grid_error(self):
+        darcy_recs = self._make_external_cht_regime_records(0.15)
+        darcy_recs[0]["evidence_tier"] = stage5_compare.EVIDENCE_TIER_DARCY
+        with pytest.raises(ValueError, match="Cannot ingest non-CHT record"):
+            cht_gate.evaluate_external_cht_results(darcy_recs)
+
+        bad_grid = self._make_external_cht_regime_records(0.15, grid_err_pct=4.5)
+        dec_bad_grid = cht_gate.evaluate_external_cht_results(bad_grid)
+        assert dec_bad_grid["two_regime_verdict"] == "FAIL"
+        assert dec_bad_grid["cht_falsification_verdict"] == "INCONCLUSIVE_GATE_FAILED"
+
+    def test_openfoam_cht_protocol_builder_and_manifest(self, tmp_path):
+        from stage4_cfd import openfoam_protocol
+
+        proto = openfoam_protocol.build_openfoam_cht_protocol(include_high_power_0p50w=True)
+        assert proto["solver"] == "chtMultiRegionFoam"
+        assert proto["evidence_tier"] == stage5_compare.EVIDENCE_TIER_CHT
+        assert proto["locked_envelope"]["size_mm"] == [20.0, 20.0, 4.0]
+        assert proto["locked_envelope"]["k_solid_w_m_k"] == 385.0
+        assert proto["locked_envelope"]["total_heat_load_w"] == 100.0
+        assert proto["locked_envelope"]["inlet_temperature_c"] == 25.0
+        assert proto["locked_envelope"]["max_pressure_drop_pa"] == 30000.0
+        assert set(proto["regimes"].keys()) == {"low_power_0p03w", "nominal_0p15w", "high_power_0p50w"}
+        assert proto["regimes"]["low_power_0p03w"]["reference_candidate_id"] == "straight_ch_20_d50"
+        assert proto["regimes"]["nominal_0p15w"]["reference_candidate_id"] == "straight_ch_10_d50"
+        assert proto["regimes"]["high_power_0p50w"]["reference_candidate_id"] == "straight_ch_10_d50"
+        assert len(proto["candidates"]) == 5
+        assert len(proto["unseen_heat_maps"]) == 6
+
+        case_spec = openfoam_protocol.generate_openfoam_case_spec(
+            "gyroid_p3_t00", 0.03, "unseen_downstream_strip", grid_level="fine"
+        )
+        assert case_spec["reference_candidate_id"] == "straight_ch_20_d50"
+        assert case_spec["conditions"]["pumping_power_w"] == 0.03
+
+        manifest_path = openfoam_protocol.write_openfoam_protocol_manifest(
+            str(tmp_path / "openfoam_protocol.json"),
+            include_high_power_0p50w=False,
+        )
+        loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assert set(loaded["regimes"].keys()) == {"low_power_0p03w", "nominal_0p15w"}
