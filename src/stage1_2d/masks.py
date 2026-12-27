@@ -9,7 +9,7 @@ Validates binary masks for:
 
 import numpy as np
 from scipy import ndimage
-from typing import Tuple, List
+from typing import Tuple, List, Optional
 from .schemas import GridConfig
 
 
@@ -76,10 +76,25 @@ def compute_porosity(mask: np.ndarray) -> float:
     return mask.mean()
 
 
+def _get_boundary_slice(array: np.ndarray, side: str) -> Optional[np.ndarray]:
+    """Return 1D view of the requested boundary edge, or None if side is unknown."""
+    if side == "left":
+        return array[:, 0]
+    if side == "right":
+        return array[:, -1]
+    if side == "top":
+        return array[0, :]
+    if side == "bottom":
+        return array[-1, :]
+    return None
+
+
 def compute_dead_zone_fraction(
     mask: np.ndarray,
     inlet_side: str = "left",
-    outlet_side: str = "right"
+    outlet_side: str = "right",
+    labeled: Optional[np.ndarray] = None,
+    num_components: Optional[int] = None,
 ) -> float:
     """Compute dead zone fraction (disconnected from inlet-outlet path).
     
@@ -87,51 +102,58 @@ def compute_dead_zone_fraction(
         mask: Binary mask (1 = fluid)
         inlet_side: Inlet side ("left", "right", "top", "bottom")
         outlet_side: Outlet side
+        labeled: Optional precomputed 8-connected component labels from check_connectivity
+        num_components: Optional precomputed number of fluid components
         
     Returns:
         Dead zone fraction (0 to 1)
     """
-    # Find connected region from inlet
-    inlet_mask = np.zeros_like(mask)
-    
-    if inlet_side == "left":
-        inlet_mask[:, 0] = mask[:, 0]
-    elif inlet_side == "right":
-        inlet_mask[:, -1] = mask[:, -1]
-    elif inlet_side == "top":
-        inlet_mask[0, :] = mask[0, :]
-    elif inlet_side == "bottom":
-        inlet_mask[-1, :] = mask[-1, :]
-    
-    # Flood fill from inlet
-    structure = ndimage.generate_binary_structure(2, 2)  # 8-connectivity
-    flooded = ndimage.binary_dilation(inlet_mask, structure=structure, mask=mask, iterations=-1)
-    
-    # Check if reaches outlet
-    reaches_outlet = False
-    if outlet_side == "left":
-        reaches_outlet = flooded[:, 0].any()
-    elif outlet_side == "right":
-        reaches_outlet = flooded[:, -1].any()
-    elif outlet_side == "top":
-        reaches_outlet = flooded[0, :].any()
-    elif outlet_side == "bottom":
-        reaches_outlet = flooded[-1, :].any()
-    
-    if not reaches_outlet:
+    if labeled is None:
+        _, num_components, labeled = check_connectivity(mask)
+    elif num_components is None:
+        num_components = int(labeled.max()) if labeled.size > 0 else 0
+
+    if num_components == 0:
+        return 1.0
+
+    inlet_edge = _get_boundary_slice(labeled, inlet_side)
+    outlet_edge = _get_boundary_slice(labeled, outlet_side)
+    if inlet_edge is None or outlet_edge is None:
+        return 1.0
+
+    if num_components == 1:
+        return 0.0 if (inlet_edge.any() and outlet_edge.any()) else 1.0
+
+    inlet_labels = np.unique(inlet_edge)
+    inlet_labels = inlet_labels[inlet_labels > 0]
+    if inlet_labels.size == 0:
+        return 1.0
+
+    outlet_labels = np.unique(outlet_edge)
+    outlet_labels = outlet_labels[outlet_labels > 0]
+    if outlet_labels.size == 0:
+        return 1.0
+
+    in_inlet = np.zeros(num_components + 1, dtype=bool)
+    in_inlet[inlet_labels] = True
+    if not in_inlet[outlet_labels].any():
         # No connection from inlet to outlet
         return 1.0
-    
-    # Dead zones are fluid regions not in flooded area
-    dead_zones = mask & (~flooded)
-    
-    if mask.sum() == 0:
-        return 0.0
-    
-    return dead_zones.sum() / mask.sum()
+
+    counts = np.bincount(labeled.ravel(), minlength=num_components + 1)
+    total_fluid = int(counts[1:].sum())
+    if total_fluid == 0:
+        return 1.0
+
+    flooded_fluid = int(counts[inlet_labels].sum())
+    return float((total_fluid - flooded_fluid) / total_fluid)
 
 
-def find_minimum_feature_size(mask: np.ndarray, is_fluid: bool = True) -> int:
+def find_minimum_feature_size(
+    mask: np.ndarray,
+    is_fluid: bool = True,
+    dist: Optional[np.ndarray] = None,
+) -> int:
     """Find minimum feature size (approximate).
     
     Uses distance transform to estimate minimum feature width.
@@ -139,6 +161,7 @@ def find_minimum_feature_size(mask: np.ndarray, is_fluid: bool = True) -> int:
     Args:
         mask: Binary mask
         is_fluid: If True, measure fluid features; if False, measure solid features
+        dist: Optional precomputed Euclidean distance transform of the target mask
         
     Returns:
         Minimum feature size in pixels (approximate)
@@ -149,7 +172,8 @@ def find_minimum_feature_size(mask: np.ndarray, is_fluid: bool = True) -> int:
         return 0
     
     # Distance transform gives distance to nearest boundary
-    dist = ndimage.distance_transform_edt(target_mask)
+    if dist is None:
+        dist = ndimage.distance_transform_edt(target_mask)
     
     # Minimum feature size is approximately 2 * min(distance_to_boundary)
     # where min is taken over all non-zero regions
@@ -293,8 +317,10 @@ def load_and_validate_mask(
     validated_mask = enforce_binary(mask, enforce_binary_threshold)
     
     # Check connectivity
+    labeled = None
+    num_components = None
     if check_connectivity_flag:
-        is_connected, num_components, _ = check_connectivity(validated_mask)
+        is_connected, num_components, labeled = check_connectivity(validated_mask)
         if not is_connected:
             warnings.append(
                 f"Fluid region has {num_components} disconnected components"
@@ -307,7 +333,13 @@ def load_and_validate_mask(
     warnings.extend(io_warnings)
     
     # Check for dead zones
-    dead_zone_frac = compute_dead_zone_fraction(validated_mask, inlet_side, outlet_side)
+    dead_zone_frac = compute_dead_zone_fraction(
+        validated_mask,
+        inlet_side,
+        outlet_side,
+        labeled=labeled,
+        num_components=num_components,
+    )
     if dead_zone_frac > 0.1:
         warnings.append(f"High dead zone fraction: {dead_zone_frac:.3f}")
     

@@ -427,6 +427,68 @@ class TestNonTPMSReconstruction:
         vol_promoted = s5_load.reconstruct_geometry_from_metadata(promoted_meta)
         assert np.array_equal(vol_promoted, vol_orig)
 
+    @pytest.mark.parametrize("extra_params", [
+        {"orientation": "vertical", "baseplate_voxels": 0},
+        {"orientation": "horizontal", "baseplate_voxels": 0},
+        {"orientation": "vertical", "baseplate_voxels": 2},
+        {"orientation": "horizontal", "baseplate_voxels": 2},
+    ])
+    def test_reconstruct_straight_channel_orientation_and_baseplate(self, extra_params):
+        """Stage 5 metadata reconstruction round-trips straight-channel orientation and baseplate_voxels."""
+        params = {"num_channels": 3, "channel_width_fraction": 0.4, **extra_params}
+        vol_orig, meta = channels3d.generate_straight_channel_3d(
+            params, {}, height_mm=2.0, resolution=16
+        )
+        assert meta["orientation"] == extra_params["orientation"]
+        assert meta["baseplate_voxels"] == extra_params["baseplate_voxels"]
+        assert meta["heated_face_normal_axis"] == 0
+
+        vol_raw = s5_load.reconstruct_geometry_from_metadata(meta)
+        assert np.array_equal(vol_raw, vol_orig)
+
+        # Promoted metadata where stage2_params has only legacy keys
+        promoted_legacy = {
+            **meta,
+            "stage2_params": {"num_channels": 3, "channel_width_fraction": 0.4},
+        }
+        vol_promoted_legacy = s5_load.reconstruct_geometry_from_metadata(promoted_legacy)
+        assert np.array_equal(vol_promoted_legacy, vol_orig)
+
+        # Promoted metadata where stage2_params includes orientation and baseplate_voxels
+        promoted_full = {**meta, "stage2_params": params}
+        vol_promoted_full = s5_load.reconstruct_geometry_from_metadata(promoted_full)
+        assert np.array_equal(vol_promoted_full, vol_orig)
+
+    def test_straight_channel_stage4_hydraulics_invariant_to_orientation(self):
+        """Vertical fins and horizontal slabs have identical Stage 4 dP, Q, and porosity on cubic grids."""
+        vol_v, _ = channels3d.generate_straight_channel_3d(
+            {"num_channels": 3, "channel_width_fraction": 0.4, "orientation": "vertical"},
+            {},
+            resolution=12,
+        )
+        vol_h, _ = channels3d.generate_straight_channel_3d(
+            {"num_channels": 3, "channel_width_fraction": 0.4, "orientation": "horizontal"},
+            {},
+            resolution=12,
+        )
+        bc = s4_bc.get_equal_pumping_power_boundary_conditions(target_pumping_power_w=0.15)
+
+        grid_v = s4_grid.setup_simulation_grid(vol_v, voxel_size_mm=0.25)
+        grid_h = s4_grid.setup_simulation_grid(vol_h, voxel_size_mm=0.25)
+        assert grid_v["porosity"] == pytest.approx(grid_h["porosity"], rel=1e-12)
+
+        sim_v = s4_solver.run_flow_simulation(grid_v, bc)
+        sim_h = s4_solver.run_flow_simulation(grid_h, bc)
+        m_v = s4_metrics.compute_all_metrics(sim_v, grid_v, bc)["simulated_quantities"]
+        m_h = s4_metrics.compute_all_metrics(sim_h, grid_h, bc)["simulated_quantities"]
+
+        assert m_v["pressure_drop"]["pressure_drop_pa"] == pytest.approx(
+            m_h["pressure_drop"]["pressure_drop_pa"], rel=1e-9
+        )
+        assert m_v["flow_rate"]["flow_rate_lpm"] == pytest.approx(
+            m_h["flow_rate"]["flow_rate_lpm"], rel=1e-9
+        )
+
 
 # ---------------------------------------------------------------------------
 # 4. Stage 5 2D Heat Flux Maps, Locked Hotspot Suite & All 4 Families
