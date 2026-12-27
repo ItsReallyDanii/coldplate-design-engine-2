@@ -5,7 +5,7 @@ metric results, and sweep outputs.
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Any
+from typing import Any
 from enum import Enum
 
 
@@ -51,9 +51,9 @@ class BaselineParams:
     family: BaselineFamily
     grid: GridConfig
     seed: int
-    params: Dict[str, Any] = field(default_factory=dict)
+    params: dict[str, Any] = field(default_factory=dict)
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         result = {
             "family": self.family.value,
@@ -74,13 +74,13 @@ class MetricDefinition:
     """Definition of a single metric."""
     name: str
     category: MetricCategory
-    units: Optional[str]
+    units: str | None
     description: str
     is_proxy: bool
-    assumptions: List[str] = field(default_factory=list)
-    limitations: List[str] = field(default_factory=list)
+    assumptions: list[str] = field(default_factory=list)
+    limitations: list[str] = field(default_factory=list)
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "name": self.name,
@@ -99,7 +99,7 @@ class MetricResult:
     value: float
     definition: MetricDefinition
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "value": self.value,
@@ -114,12 +114,12 @@ class MetricResult:
 class EvaluationResult:
     """Complete evaluation result for a single mask."""
     mask_id: str
-    baseline_params: Optional[BaselineParams]
-    metrics: Dict[str, MetricResult]
+    baseline_params: BaselineParams | None
+    metrics: dict[str, MetricResult]
     timestamp: str
-    warnings: List[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "mask_id": self.mask_id,
@@ -135,12 +135,12 @@ class SweepConfig:
     """Configuration for a parameter sweep."""
     output_dir: str
     grid: GridConfig
-    families: List[BaselineFamily]
-    param_ranges: Dict[str, List[Any]]
+    families: list[BaselineFamily]
+    param_ranges: dict[str, list[Any]]
     seed_start: int = 0
     num_samples_per_config: int = 1
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "output_dir": self.output_dir,
@@ -161,12 +161,12 @@ class SweepConfig:
 class SweepManifest:
     """Manifest for a completed sweep run."""
     timestamp: str
-    git_sha: Optional[str]
+    git_sha: str | None
     config: SweepConfig
     num_evaluations: int
     metric_schema_version: str
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "timestamp": self.timestamp,

@@ -10,7 +10,7 @@ Implements geometry-based manufacturability screening including:
 """
 
 import numpy as np
-from typing import Dict, Any
+from typing import Any
 from scipy import ndimage
 
 
@@ -18,7 +18,7 @@ def check_minimum_wall_thickness(
     volume: np.ndarray,
     voxel_size_mm: float,
     min_thickness_mm: float = 0.5
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Check minimum wall thickness using distance transform.
     
@@ -68,7 +68,7 @@ def check_minimum_feature_size(
     volume: np.ndarray,
     voxel_size_mm: float,
     min_feature_mm: float = 0.5
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Check minimum feature size (channel diameter) using distance transform.
     
@@ -118,7 +118,7 @@ def check_unsupported_regions(
     voxel_size_mm: float,
     max_unsupported_mm: float = 10.0,
     gravity_direction: str = 'z'
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Check for unsupported overhangs (relevant for AM processes).
     
@@ -183,7 +183,7 @@ def check_unsupported_regions(
 def check_trapped_volumes(
     volume: np.ndarray,
     voxel_size_mm: float
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Check for trapped internal volumes (cannot be reached for powder removal).
     
@@ -242,8 +242,8 @@ def check_trapped_volumes(
 def run_all_manufacturability_checks(
     volume: np.ndarray,
     voxel_size_mm: float,
-    requirements: Dict[str, Any]
-) -> Dict[str, Any]:
+    requirements: dict[str, Any]
+) -> dict[str, Any]:
     """
     Run all manufacturability checks.
     

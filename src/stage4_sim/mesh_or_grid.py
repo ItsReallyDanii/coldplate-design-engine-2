@@ -3,7 +3,7 @@ Grid setup for Stage 4 voxel-based flow simulation.
 """
 
 import numpy as np
-from typing import Dict, Any, Tuple, Optional
+from typing import Any
 
 
 def compute_hydraulic_diameter(
@@ -96,7 +96,7 @@ def compute_calibrated_fluid_permeability(
 def setup_simulation_grid(
     volume: np.ndarray,
     voxel_size_mm: float = 0.1
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Setup simulation grid from Stage 3 volume data.
     
@@ -145,7 +145,7 @@ def setup_simulation_grid(
     }
 
 
-def get_inlet_outlet_faces(shape: Tuple[int, int, int]) -> Dict[str, np.ndarray]:
+def get_inlet_outlet_faces(shape: tuple[int, int, int]) -> dict[str, np.ndarray]:
     """
     Define inlet and outlet faces for flow simulation.
     
@@ -179,8 +179,8 @@ def get_inlet_outlet_faces(shape: Tuple[int, int, int]) -> Dict[str, np.ndarray]
 
 def compute_permeability_field(
     fluid_mask: np.ndarray,
-    k_fluid: Optional[float] = None,
-    k_solid: Optional[float] = None,
+    k_fluid: float | None = None,
+    k_solid: float | None = None,
     voxel_size_mm: float = 0.1
 ) -> np.ndarray:
     """

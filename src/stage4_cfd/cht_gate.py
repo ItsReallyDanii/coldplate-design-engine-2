@@ -18,7 +18,7 @@ tolerance for every candidate, and supports ingesting external OpenFOAM
 import numpy as np
 from scipy import sparse
 from scipy.sparse import linalg as splinalg
-from typing import Dict, Any, Tuple, List, Optional
+from typing import Any
 
 from stage4_sim import compare as stage4_compare
 from stage5_thermal import load_cases, compare as stage5_compare
@@ -54,7 +54,7 @@ def build_matched_power_geometry(
     nx: int = 24,
     ny: int = 24,
     nz: int = 8,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Build deterministic 3D voxel geometry (1=fluid, 0=solid) on the locked
     20 mm x 20 mm x 4 mm cold plate domain with a solid copper baseplate layer
@@ -131,10 +131,10 @@ def build_matched_power_geometry(
 
 
 def _solve_matched_power_flow(
-    geom: Dict[str, Any],
+    geom: dict[str, Any],
     target_pumping_power_w: float = 0.15,
     max_pressure_drop_pa: float = 30000.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Solve laminar flow distribution at matched pumping power P_pump = dP * Q = target_pumping_power_w.
 
@@ -190,11 +190,11 @@ def _solve_matched_power_flow(
 
 
 def solve_matched_power_cht_case(
-    geom: Dict[str, Any],
-    flow: Dict[str, Any],
+    geom: dict[str, Any],
+    flow: dict[str, Any],
     heat_flux_2d: np.ndarray,
     inlet_temp_c: float = INLET_TEMP_C,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Solve steady-state 3D coupled solid-conduction + fluid advection-diffusion
     conjugate heat transfer (CHT) equation on the voxel grid:
@@ -223,9 +223,9 @@ def solve_matched_power_cht_case(
     # Flat index: idx = (i * ny + j) * nz + k
     ids = np.arange(n, dtype=np.int64).reshape((nx, ny, nz))
 
-    rows: List[np.ndarray] = []
-    cols: List[np.ndarray] = []
-    vals: List[np.ndarray] = []
+    rows: list[np.ndarray] = []
+    cols: list[np.ndarray] = []
+    vals: list[np.ndarray] = []
     diag = np.zeros(n, dtype=np.float64)
     rhs = np.zeros(n, dtype=np.float64)
 
@@ -302,15 +302,15 @@ def solve_matched_power_cht_case(
 
 
 def run_matched_power_cht_gate_benchmark(
-    candidates: Tuple[str, ...] = ("straight_ch_12_d50", "diamond_p3_t00"),
-    coarse_grid: Tuple[int, int, int] = (16, 24, 8),
-    fine_grid: Tuple[int, int, int] = (24, 48, 8),
+    candidates: tuple[str, ...] = ("straight_ch_12_d50", "diamond_p3_t00"),
+    coarse_grid: tuple[int, int, int] = (16, 24, 8),
+    fine_grid: tuple[int, int, int] = (24, 48, 8),
     target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
     pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
     max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
-    command: Optional[str] = None,
-    commit: Optional[str] = None,
-) -> Dict[str, Any]:
+    command: str | None = None,
+    commit: str | None = None,
+) -> dict[str, Any]:
     """
     Run the fast built-in matched-power exploratory heuristic sanity check
     comparing `diamond_p3_t00` and `straight_ch_12_d50` across all six locked
@@ -330,8 +330,8 @@ def run_matched_power_cht_gate_benchmark(
         - `pumping_power_check`: Matched pumping-power verification summary
     """
     map_names = load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES
-    cht_records: List[Dict[str, Any]] = []
-    grid_independence_summary: Dict[str, Any] = {}
+    cht_records: list[dict[str, Any]] = []
+    grid_independence_summary: dict[str, Any] = {}
 
     for cid in candidates:
         geom_fine = build_matched_power_geometry(cid, *fine_grid)
@@ -348,10 +348,10 @@ def run_matched_power_cht_gate_benchmark(
             max_pressure_drop_pa=max_pressure_drop_pa,
         )
 
-        per_map_fine_k: Dict[str, float] = {}
-        per_map_coarse_k: Dict[str, float] = {}
-        per_map_fine_peak_c: Dict[str, float] = {}
-        per_map_grid_err_pct: Dict[str, float] = {}
+        per_map_fine_k: dict[str, float] = {}
+        per_map_coarse_k: dict[str, float] = {}
+        per_map_fine_peak_c: dict[str, float] = {}
+        per_map_grid_err_pct: dict[str, float] = {}
 
         for m in map_names:
             q_fine = load_cases.generate_unseen_heat_map_flux(
@@ -437,7 +437,7 @@ def _is_positive_int(val: Any) -> bool:
 
 
 def validate_external_cht_candidate(
-    candidate: Dict[str, Any],
+    candidate: dict[str, Any],
     target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
     pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
     max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
@@ -445,7 +445,7 @@ def validate_external_cht_candidate(
     max_continuity_residual: float = EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL,
     max_energy_residual: float = EXTERNAL_CHT_MAX_ENERGY_RESIDUAL,
     max_energy_balance_error_pct: float = EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Strictly validate an external 3D Navier-Stokes CHT candidate record and its
     solver provenance before it can receive `CALIBRATED_NAVIER_STOKES_CHT`.
@@ -466,7 +466,7 @@ def validate_external_cht_candidate(
             return prov[key]
         return candidate.get(key)
 
-    errors: List[str] = []
+    errors: list[str] = []
 
     solver_name = _get_prov("solver_name")
     if not isinstance(solver_name, str) or not solver_name.strip():
@@ -528,7 +528,7 @@ def validate_external_cht_candidate(
     dp_pa = hyd["pressure_drop_pa"]
     p_pump_w = hyd["pumping_power_w"]
     max_p_err_pct = pumping_power_tolerance * 100.0
-    computed_p_err_pct: Optional[float] = None
+    computed_p_err_pct: float | None = None
     if dp_pa is None or p_pump_w is None or not _is_finite_number(dp_pa) or not _is_finite_number(p_pump_w):
         errors.append("missing or invalid hydraulic quantities ('pressure_drop_pa' and flow rate)")
     else:
@@ -586,9 +586,9 @@ def validate_external_cht_candidate(
 
 
 def evaluate_external_cht_results(
-    cht_candidates: List[Dict[str, Any]],
-    command: Optional[str] = None,
-    commit: Optional[str] = None,
+    cht_candidates: list[dict[str, Any]],
+    command: str | None = None,
+    commit: str | None = None,
     target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
     pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
     max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
@@ -596,7 +596,7 @@ def evaluate_external_cht_results(
     max_continuity_residual: float = EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL,
     max_energy_residual: float = EXTERNAL_CHT_MAX_ENERGY_RESIDUAL,
     max_energy_balance_error_pct: float = EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Validate externally run Navier-Stokes CHT CFD results (e.g. OpenFOAM
     `chtMultiRegionFoam`) against the strict provenance schema and two-regime

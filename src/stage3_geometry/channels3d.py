@@ -9,15 +9,15 @@ Flow axis convention (from stage4_sim.mesh_or_grid.get_inlet_outlet_faces):
 """
 
 import numpy as np
-from typing import Tuple, Dict, Any
+from typing import Any
 
 
 def generate_straight_channel_3d(
-    params: Dict[str, Any],
-    grid_config: Dict[str, Any],
+    params: dict[str, Any],
+    grid_config: dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
-) -> Tuple[np.ndarray, Dict[str, Any]]:
+) -> tuple[np.ndarray, dict[str, Any]]:
     """Generate 3D straight channel geometry aligned with the flow axis.
 
     Channels are parallel slabs defined by their position along axis 0 (z),
@@ -74,11 +74,11 @@ def generate_straight_channel_3d(
 
 
 def generate_serpentine_channel_3d(
-    params: Dict[str, Any],
-    grid_config: Dict[str, Any],
+    params: dict[str, Any],
+    grid_config: dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
-) -> Tuple[np.ndarray, Dict[str, Any]]:
+) -> tuple[np.ndarray, dict[str, Any]]:
     """Generate 3D serpentine channel geometry with alternating U-turn bends.
 
     Carves a single continuous serpentine channel along the flow axis (axis 2 / x)
@@ -187,11 +187,11 @@ def generate_serpentine_channel_3d(
 
 
 def generate_pin_fin_3d(
-    params: Dict[str, Any],
-    grid_config: Dict[str, Any],
+    params: dict[str, Any],
+    grid_config: dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
-) -> Tuple[np.ndarray, Dict[str, Any]]:
+) -> tuple[np.ndarray, dict[str, Any]]:
     """Generate 3D pin-fin array geometry.
     
     Creates cylindrical obstacles in a regular array.

@@ -4,16 +4,16 @@ Maps Stage 2 2D proxy families to true 3D parametric geometry.
 """
 
 import numpy as np
-from typing import Tuple, Dict, Any, Optional
+from typing import Any
 from . import channels3d, tpms3d
 
 
 def promote_candidate_to_3d(
-    candidate: Dict[str, Any],
+    candidate: dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100,
-    grid_config: Optional[Dict[str, Any]] = None
-) -> Tuple[Optional[np.ndarray], Optional[Dict[str, Any]], Optional[str]]:
+    grid_config: dict[str, Any] | None = None
+) -> tuple[np.ndarray | None, dict[str, Any] | None, str | None]:
     """Promote a Stage 2 candidate to 3D geometry.
     
     Args:
@@ -76,7 +76,7 @@ def promote_candidate_to_3d(
         return None, None, f"Promotion failed: {str(e)}"
 
 
-def get_family_promotion_status() -> Dict[str, Dict[str, Any]]:
+def get_family_promotion_status() -> dict[str, dict[str, Any]]:
     """Get status of 3D promotion capability for each family.
     
     Returns:

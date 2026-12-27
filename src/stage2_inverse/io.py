@@ -6,12 +6,12 @@ Handles saving/loading results, manifests, and comparisons.
 import json
 import csv
 import os
-from typing import List, Dict, Any
-from datetime import datetime, timezone
+from typing import Any
+from datetime import datetime, UTC
 from pathlib import Path
 
 
-def save_jsonl(results: List[Dict[str, Any]], filepath: str):
+def save_jsonl(results: list[dict[str, Any]], filepath: str):
     """Save results as JSONL (one JSON object per line).
     
     Args:
@@ -28,7 +28,7 @@ def save_jsonl(results: List[Dict[str, Any]], filepath: str):
     print(f"Saved {len(results)} results to {filepath}")
 
 
-def save_json(data: Dict[str, Any], filepath: str):
+def save_json(data: dict[str, Any], filepath: str):
     """Save dictionary as JSON.
     
     Args:
@@ -59,7 +59,7 @@ def save_text(text: str, filepath: str):
 
 
 def save_best_candidates_csv(
-    candidates: List[Dict[str, Any]],
+    candidates: list[dict[str, Any]],
     filepath: str,
     method_name: str = ""
 ):
@@ -143,13 +143,13 @@ def save_best_candidates_csv(
 
 def create_run_manifest(
     method_name: str,
-    search_space_dict: Dict[str, Any],
-    objective_dict: Dict[str, Any],
+    search_space_dict: dict[str, Any],
+    objective_dict: dict[str, Any],
     budget: int,
     seed: int,
     num_evaluations: int,
     git_sha: str = None
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Create run manifest.
     
     Args:
@@ -165,7 +165,7 @@ def create_run_manifest(
         Manifest dictionary
     """
     manifest = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "git_sha": git_sha,
         "stage": "stage2_inverse",
         "method": method_name,
@@ -179,7 +179,7 @@ def create_run_manifest(
     return manifest
 
 
-def load_jsonl(filepath: str) -> List[Dict[str, Any]]:
+def load_jsonl(filepath: str) -> list[dict[str, Any]]:
     """Load JSONL file.
     
     Args:

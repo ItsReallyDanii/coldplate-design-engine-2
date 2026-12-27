@@ -10,7 +10,6 @@ Proxy metrics are clearly labeled with "_proxy" suffix and documented limitation
 
 import numpy as np
 from scipy import ndimage
-from typing import Dict
 from .schemas import MetricDefinition, MetricResult, MetricCategory
 from .masks import (
     compute_porosity,
@@ -26,7 +25,7 @@ from .masks import (
 METRIC_SCHEMA_VERSION = "1.0.0"
 
 
-def get_metric_definitions() -> Dict[str, MetricDefinition]:
+def get_metric_definitions() -> dict[str, MetricDefinition]:
     """Get all metric definitions with honest labeling.
     
     Returns:
@@ -242,7 +241,7 @@ def get_metric_definitions() -> Dict[str, MetricDefinition]:
     return definitions
 
 
-def compute_all_metrics(mask: np.ndarray, inlet_side: str = "left", outlet_side: str = "right") -> Dict[str, MetricResult]:
+def compute_all_metrics(mask: np.ndarray, inlet_side: str = "left", outlet_side: str = "right") -> dict[str, MetricResult]:
     """Compute all metrics for a given mask.
     
     Args:

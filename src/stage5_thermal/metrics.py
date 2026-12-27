@@ -5,13 +5,13 @@ Computes and labels thermal performance metrics HONESTLY.
 """
 
 import numpy as np
-from typing import Dict, Any, Optional
+from typing import Any
 
 
 def _compute_total_heat_input_w(
     volume_shape: tuple,
     voxel_size_mm: float,
-    boundary_conditions: Dict[str, Any]
+    boundary_conditions: dict[str, Any]
 ) -> float:
     """Compute total heat input (W) on the heated boundary face."""
     dx = voxel_size_mm / 1000.0
@@ -43,7 +43,7 @@ def _compute_total_heat_input_w(
 def compute_temperature_statistics(
     temperature: np.ndarray,
     volume: np.ndarray
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Compute temperature field statistics.
     
@@ -106,8 +106,8 @@ def compute_thermal_resistance(
     temperature: np.ndarray,
     volume: np.ndarray,
     voxel_size_mm: float,
-    boundary_conditions: Dict[str, Any]
-) -> Dict[str, Any]:
+    boundary_conditions: dict[str, Any]
+) -> dict[str, Any]:
     """
     Compute effective thermal resistance.
     
@@ -156,12 +156,12 @@ def compute_thermal_resistance(
 def compute_coupling_diagnostics(
     temperature: np.ndarray,
     volume: np.ndarray,
-    velocity: Optional[Dict[str, np.ndarray]],
-    h_field: Optional[np.ndarray],
+    velocity: dict[str, np.ndarray] | None,
+    h_field: np.ndarray | None,
     voxel_size_mm: float,
-    boundary_conditions: Dict[str, Any],
-    face_velocities: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]:
+    boundary_conditions: dict[str, Any],
+    face_velocities: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """
     Audit flow-thermal coupling health: bulk outlet temperature, global energy
     conservation residual, and h_max convective clamping fraction.
@@ -268,7 +268,7 @@ def compute_coupling_diagnostics(
 def compute_temperature_uniformity(
     temperature: np.ndarray,
     volume: np.ndarray
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Compute temperature uniformity metrics.
     
@@ -311,10 +311,10 @@ def compute_temperature_uniformity(
 
 
 def compute_all_thermal_metrics(
-    thermal_result: Dict[str, Any],
-    candidate: Dict[str, Any],
-    boundary_conditions: Dict[str, Any]
-) -> Dict[str, Any]:
+    thermal_result: dict[str, Any],
+    candidate: dict[str, Any],
+    boundary_conditions: dict[str, Any]
+) -> dict[str, Any]:
     """
     Compute all thermal metrics for a candidate.
     

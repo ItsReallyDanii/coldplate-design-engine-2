@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from types import MappingProxyType
-from typing import Dict, Any, Tuple
+from typing import Any
 import numpy as np
 
 
@@ -31,11 +31,11 @@ class HotspotSpec:
     split: str
     background_fraction: float
     # Tuple of (u_center, v_center, sigma, weight) in normalized [0, 1]^2 coords
-    peaks: Tuple[Tuple[float, float, float, float], ...]
+    peaks: tuple[tuple[float, float, float, float], ...]
     description: str
 
 
-_DEV_SPECS: Tuple[HotspotSpec, ...] = (
+_DEV_SPECS: tuple[HotspotSpec, ...] = (
     HotspotSpec(
         map_id="dev_uniform_baseline",
         split="dev",
@@ -66,7 +66,7 @@ _DEV_SPECS: Tuple[HotspotSpec, ...] = (
     ),
 )
 
-_HELD_OUT_SPECS: Tuple[HotspotSpec, ...] = (
+_HELD_OUT_SPECS: tuple[HotspotSpec, ...] = (
     HotspotSpec(
         map_id="heldout_corner_nw_hotspot",
         split="held_out",
@@ -129,7 +129,7 @@ SUITE_HASH = _compute_suite_hash()
 
 def _render_hotspot_map(
     spec: HotspotSpec,
-    shape_2d: Tuple[int, int],
+    shape_2d: tuple[int, int],
     base_heat_flux_w_m2: float = DEFAULT_BASE_HEAT_FLUX_W_M2,
 ) -> np.ndarray:
     """Render a deterministic, read-only 2D bottom heat flux map (W/m^2).
@@ -172,7 +172,7 @@ def _render_hotspot_map(
 
 def get_suite_metadata(
     base_heat_flux_w_m2: float = DEFAULT_BASE_HEAT_FLUX_W_M2,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Return immutable metadata describing the locked hotspot benchmark suite."""
     return {
         "suite_id": SUITE_ID,
@@ -184,7 +184,7 @@ def get_suite_metadata(
     }
 
 
-def verify_suite_integrity(suite_meta: Dict[str, Any]) -> bool:
+def verify_suite_integrity(suite_meta: dict[str, Any]) -> bool:
     """Verify that suite metadata matches the locked benchmark suite checksum."""
     if not isinstance(suite_meta, dict):
         return False
@@ -197,7 +197,7 @@ def verify_suite_integrity(suite_meta: Dict[str, Any]) -> bool:
 
 def get_split_heat_maps(
     split: str,
-    shape_2d: Tuple[int, int],
+    shape_2d: tuple[int, int],
     base_heat_flux_w_m2: float = DEFAULT_BASE_HEAT_FLUX_W_M2,
 ) -> MappingProxyType:
     """Return read-only mapping of ``map_id -> read-only 2D heat flux ndarray`` for a split."""
@@ -213,17 +213,17 @@ def get_split_heat_maps(
 
 
 def get_locked_hotspot_suite(
-    shape_2d: Tuple[int, int],
+    shape_2d: tuple[int, int],
     base_heat_flux_w_m2: float = DEFAULT_BASE_HEAT_FLUX_W_M2,
     include_held_out: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Return the locked shifting-hotspot benchmark suite for ``shape_2d``.
 
     By default ``include_held_out=False`` so candidate selection loops only
     access the ``dev`` split. Set ``include_held_out=True`` only for final
     unseen evaluation.
     """
-    splits: Dict[str, MappingProxyType] = {
+    splits: dict[str, MappingProxyType] = {
         "dev": get_split_heat_maps("dev", shape_2d, base_heat_flux_w_m2),
     }
     if include_held_out:

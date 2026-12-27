@@ -1,10 +1,9 @@
 """Provenance tracking utilities."""
 
 import subprocess
-from typing import Optional
 
 
-def get_git_sha() -> Optional[str]:
+def get_git_sha() -> str | None:
     """Get current git SHA if available.
     
     Returns:
@@ -25,7 +24,7 @@ def get_git_sha() -> Optional[str]:
     return None
 
 
-def get_git_status() -> Optional[str]:
+def get_git_status() -> str | None:
     """Get git status (clean or dirty).
     
     Returns:

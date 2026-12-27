@@ -4,10 +4,9 @@ Tracks git status and metadata for reproducibility.
 """
 
 import subprocess
-from typing import Optional
 
 
-def get_git_sha() -> Optional[str]:
+def get_git_sha() -> str | None:
     """Get current git commit SHA.
     
     Returns:

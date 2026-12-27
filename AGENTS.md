@@ -16,7 +16,7 @@ Install runtime and test dependencies:
 pip install -r requirements-dev.txt
 ```
 
-Install the package in editable mode without re-resolving dependencies (verifies `setup.py` metadata):
+Install the package in editable mode without re-resolving dependencies (verifies `pyproject.toml` metadata):
 
 ```bash
 pip install -e . --no-deps

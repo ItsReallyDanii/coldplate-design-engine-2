@@ -4,8 +4,8 @@ Provides random search baseline for fair comparison.
 """
 
 import numpy as np
-from typing import List, Dict, Any, Tuple
-from datetime import datetime, timezone
+from typing import Any
+from datetime import datetime, UTC
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -40,7 +40,7 @@ class RandomSearchSampler:
         self.evaluation_count = 0
         self.history = []
     
-    def sample_candidate(self) -> Tuple[BaselineFamily, Dict[str, Any], int]:
+    def sample_candidate(self) -> tuple[BaselineFamily, dict[str, Any], int]:
         """Sample a random candidate from search space.
         
         Returns:
@@ -67,9 +67,9 @@ class RandomSearchSampler:
     def evaluate_candidate(
         self,
         family: BaselineFamily,
-        params: Dict[str, Any],
+        params: dict[str, Any],
         sample_seed: int
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Evaluate a candidate design.
         
         Args:
@@ -104,7 +104,7 @@ class RandomSearchSampler:
                 "evaluation_num": evaluation_num,
                 "is_valid": False,
                 "error": str(e),
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             }
             self.history.append(result)
             return result
@@ -138,7 +138,7 @@ class RandomSearchSampler:
         
         return result
     
-    def run(self, budget: int) -> List[Dict[str, Any]]:
+    def run(self, budget: int) -> list[dict[str, Any]]:
         """Run random search with given budget.
         
         Args:
@@ -162,7 +162,7 @@ class RandomSearchSampler:
         
         return results
     
-    def get_best(self, k: int = 1, valid_only: bool = True) -> List[Dict[str, Any]]:
+    def get_best(self, k: int = 1, valid_only: bool = True) -> list[dict[str, Any]]:
         """Get best k candidates.
         
         Args:

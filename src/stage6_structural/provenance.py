@@ -2,8 +2,8 @@
 Provenance tracking for Stage 6 structural screening.
 """
 
-from datetime import datetime, timezone
-from typing import Dict, Any
+from datetime import datetime, UTC
+from typing import Any
 import subprocess
 
 
@@ -28,11 +28,11 @@ def get_git_sha() -> str:
 
 def create_provenance_record(
     candidate_id: str,
-    stage5_provenance: Dict[str, Any],
-    material: Dict[str, Any],
-    load_cases: Dict[str, Any],
-    requirements: Dict[str, Any]
-) -> Dict[str, Any]:
+    stage5_provenance: dict[str, Any],
+    material: dict[str, Any],
+    load_cases: dict[str, Any],
+    requirements: dict[str, Any]
+) -> dict[str, Any]:
     """
     Create provenance record for Stage 6 screening.
     
@@ -47,7 +47,7 @@ def create_provenance_record(
         Provenance dictionary
     """
     return {
-        'timestamp': datetime.now(timezone.utc).isoformat(),
+        'timestamp': datetime.now(UTC).isoformat(),
         'stage': 'stage6_structural',
         'schema_version': '1.0',
         'candidate_id': candidate_id,
@@ -94,7 +94,7 @@ def create_run_manifest(
     n_candidates: int,
     n_pass: int,
     mode: str = 'full'
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Create run manifest for Stage 6 execution.
     
@@ -109,7 +109,7 @@ def create_run_manifest(
         Run manifest dictionary
     """
     return {
-        'timestamp': datetime.now(timezone.utc).isoformat(),
+        'timestamp': datetime.now(UTC).isoformat(),
         'stage': 'stage6_structural',
         'git_sha': get_git_sha(),
         'mode': mode,

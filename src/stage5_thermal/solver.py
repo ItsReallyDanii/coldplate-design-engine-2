@@ -16,16 +16,16 @@ Implements finite-volume steady-state heat transfer on a 3D voxel grid:
 import numpy as np
 from scipy import sparse, ndimage
 from scipy.sparse import linalg as splinalg
-from typing import Dict, Any, Tuple, Optional
+from typing import Any
 import time
 
 
 def compute_conservative_face_velocities(
     volume: np.ndarray,
-    velocity: Dict[str, np.ndarray],
+    velocity: dict[str, np.ndarray],
     voxel_size_mm: float = 0.1,
     tol: float = 1e-10
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Construct discretely mass-conserving face velocities on fluid voxels.
 
@@ -186,9 +186,9 @@ def compute_conservative_face_velocities(
 
 
 def _get_heated_face_slice(
-    shape: Tuple[int, int, int],
+    shape: tuple[int, int, int],
     heated_face: str
-) -> Tuple[Tuple[Any, Any, Any], Tuple[int, int]]:
+) -> tuple[tuple[Any, Any, Any], tuple[int, int]]:
     """Return 3D numpy slice and 2D face shape for the heated wall."""
     nx, ny, nz = shape
     if heated_face == 'x_min':
@@ -206,11 +206,11 @@ def build_thermal_operator(
     volume: np.ndarray,
     voxel_size_mm: float,
     thermal_conductivity: np.ndarray,
-    convective_coefficient: Optional[np.ndarray] = None,
-    boundary_conditions: Optional[Dict[str, Any]] = None,
-    velocity: Optional[Dict[str, np.ndarray]] = None,
-    face_velocities: Optional[Dict[str, Any]] = None
-) -> Tuple[sparse.csr_matrix, np.ndarray]:
+    convective_coefficient: np.ndarray | None = None,
+    boundary_conditions: dict[str, Any] | None = None,
+    velocity: dict[str, np.ndarray] | None = None,
+    face_velocities: dict[str, Any] | None = None
+) -> tuple[sparse.csr_matrix, np.ndarray]:
     """
     Build sparse linear operator for coupled 3D steady-state advection-conduction.
 
@@ -284,7 +284,7 @@ def build_thermal_operator(
 
     c_adv = (rho * cp) / dx
 
-    def _add_axis_couplings(axis: int, v_face: Optional[np.ndarray]) -> None:
+    def _add_axis_couplings(axis: int, v_face: np.ndarray | None) -> None:
         if fluid.shape[axis] < 2:
             return
         sl_lo = [slice(None)] * 3
@@ -428,7 +428,7 @@ def _solve_linear_system(
     solver_method: str = 'auto',
     tol: float = 1e-6,
     max_iter: int = 2000
-) -> Tuple[np.ndarray, bool, str, int]:
+) -> tuple[np.ndarray, bool, str, int]:
     """
     Solve A @ x = rhs using direct spsolve or iterative BiCGSTAB/GMRES with
     incomplete LU (spilu) preconditioning.
@@ -482,11 +482,11 @@ def solve_thermal_field(
     volume: np.ndarray,
     thermal_conductivity: np.ndarray,
     voxel_size_mm: float,
-    boundary_conditions: Dict[str, Any],
-    convective_coefficient: Optional[np.ndarray] = None,
-    solver_params: Optional[Dict[str, Any]] = None,
-    velocity: Optional[Dict[str, np.ndarray]] = None
-) -> Dict[str, Any]:
+    boundary_conditions: dict[str, Any],
+    convective_coefficient: np.ndarray | None = None,
+    solver_params: dict[str, Any] | None = None,
+    velocity: dict[str, np.ndarray] | None = None
+) -> dict[str, Any]:
     """
     Solve steady-state coupled 3D advection-conduction thermal field.
     
@@ -569,12 +569,12 @@ def solve_thermal_fields_batch(
     volume: np.ndarray,
     thermal_conductivity: np.ndarray,
     voxel_size_mm: float,
-    boundary_conditions: Dict[str, Any],
-    heat_flux_maps: Dict[str, np.ndarray],
-    convective_coefficient: Optional[np.ndarray] = None,
-    solver_params: Optional[Dict[str, Any]] = None,
-    velocity: Optional[Dict[str, np.ndarray]] = None
-) -> Dict[str, Dict[str, Any]]:
+    boundary_conditions: dict[str, Any],
+    heat_flux_maps: dict[str, np.ndarray],
+    convective_coefficient: np.ndarray | None = None,
+    solver_params: dict[str, Any] | None = None,
+    velocity: dict[str, np.ndarray] | None = None
+) -> dict[str, dict[str, Any]]:
     """Solve steady-state thermal fields for multiple 2D heated-face heat flux maps.
 
     Builds and factorizes the linear advection-conduction operator ``A`` once
@@ -641,7 +641,7 @@ def solve_thermal_fields_batch(
         dirichlet_idx = inlet_idx[inlet_fluid] if np.any(inlet_fluid) else inlet_idx
 
     x0 = np.full(fluid.size, T_inlet, dtype=np.float64)
-    results: Dict[str, Dict[str, Any]] = {}
+    results: dict[str, dict[str, Any]] = {}
     for map_id, flux_map in heat_flux_maps.items():
         start_time = time.time()
         q_2d = resolve_bottom_heat_flux({'heat_flux_map_w_m2': flux_map}, face_shape)

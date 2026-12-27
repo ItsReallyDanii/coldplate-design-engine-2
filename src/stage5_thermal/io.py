@@ -5,7 +5,7 @@ I/O utilities for Stage 5 thermal validation.
 import os
 import json
 import numpy as np
-from typing import Dict, Any, List, Optional
+from typing import Any
 
 from common.path_safety import safe_child_dir
 
@@ -46,11 +46,11 @@ def create_output_directory(base_dir: str, candidate_id: str) -> str:
 def save_candidate_results(
     output_dir: str,
     candidate_id: str,
-    thermal_result: Dict[str, Any],
-    metrics: Dict[str, Any],
-    provenance: Dict[str, Any],
-    boundary_conditions: Dict[str, Any],
-    hotspot_evaluation: Optional[Dict[str, Any]] = None
+    thermal_result: dict[str, Any],
+    metrics: dict[str, Any],
+    provenance: dict[str, Any],
+    boundary_conditions: dict[str, Any],
+    hotspot_evaluation: dict[str, Any] | None = None
 ) -> None:
     """
     Save candidate results to disk.
@@ -108,7 +108,7 @@ def save_candidate_results(
 
 def save_comparison_results(
     output_dir: str,
-    comparison: Dict[str, Any],
+    comparison: dict[str, Any],
     summary_text: str
 ) -> None:
     """
@@ -132,7 +132,7 @@ def save_comparison_results(
 
 def save_stage5_summary(
     output_dir: str,
-    results: List[Dict[str, Any]]
+    results: list[dict[str, Any]]
 ) -> None:
     """
     Save Stage 5 summary file.

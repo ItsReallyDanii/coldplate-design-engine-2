@@ -6,7 +6,7 @@ Ensures matched conditions and honest relative ranking.
 
 import subprocess
 import numpy as np
-from typing import List, Dict, Any, Optional
+from typing import Any
 
 
 # Locked matched-power and two-regime screening defaults
@@ -21,7 +21,7 @@ EVIDENCE_TIER_HEURISTIC = "EXPLORATORY_HEURISTIC"
 EVIDENCE_TIER_CHT = "CALIBRATED_NAVIER_STOKES_CHT"
 EVIDENCE_TIER_SYNTHETIC_FIXTURE = "SYNTHETIC_TEST_FIXTURE"
 
-LOCKED_PHYSICAL_ENVELOPE: Dict[str, Any] = {
+LOCKED_PHYSICAL_ENVELOPE: dict[str, Any] = {
     "size_mm": (20.0, 20.0, 4.0),
     "k_solid_w_m_k": 385.0,
     "fluid": "water",
@@ -52,8 +52,8 @@ def _get_git_commit() -> str:
 
 def compute_pumping_power_w(
     pressure_drop_pa: float,
-    flow_rate_m3_s: Optional[float] = None,
-    flow_rate_lpm: Optional[float] = None,
+    flow_rate_m3_s: float | None = None,
+    flow_rate_lpm: float | None = None,
 ) -> float:
     """
     Compute hydraulic pumping power P_pump = dP * Q in Watts.
@@ -73,7 +73,7 @@ def compute_pumping_power_w(
     return float(pressure_drop_pa) * float(flow_rate_m3_s)
 
 
-def _extract_hydraulic_record(result: Dict[str, Any]) -> Dict[str, Any]:
+def _extract_hydraulic_record(result: dict[str, Any]) -> dict[str, Any]:
     """
     Normalize hydraulic and geometric fields from either a nested Stage 4 result
     dictionary or a flat benchmark candidate record.
@@ -136,11 +136,11 @@ def _extract_hydraulic_record(result: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def verify_matched_pumping_power(
-    results: List[Dict[str, Any]],
+    results: list[dict[str, Any]],
     target_pumping_power_w: float = DEFAULT_TARGET_PUMPING_POWER_W,
     tolerance: float = DEFAULT_PUMPING_POWER_TOLERANCE,
     max_pressure_drop_pa: float = DEFAULT_MAX_PRESSURE_DROP_PA,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Verify that all candidates operate at matched pumping power
     (P_pump = dP * Q within `tolerance`) under a common `dP_max` ceiling.
@@ -154,8 +154,8 @@ def verify_matched_pumping_power(
     Returns:
         Dictionary with per-candidate checks, max error, and PASS/FAIL status
     """
-    per_candidate: List[Dict[str, Any]] = []
-    violations: List[str] = []
+    per_candidate: list[dict[str, Any]] = []
+    violations: list[str] = []
     max_rel_error = 0.0
 
     for raw in results:
@@ -165,8 +165,8 @@ def verify_matched_pumping_power(
         q_lpm = rec["flow_rate_lpm"]
         p_pump_w = rec["pumping_power_w"]
 
-        cand_violations: List[str] = []
-        rel_error: Optional[float] = None
+        cand_violations: list[str] = []
+        rel_error: float | None = None
 
         if p_pump_w is None or dp_pa is None or q_lpm is None:
             cand_violations.append("missing_hydraulic_quantities")
@@ -211,15 +211,15 @@ def verify_matched_pumping_power(
 
 
 def evaluate_two_regime_hydraulic_screen(
-    results: List[Dict[str, Any]],
+    results: list[dict[str, Any]],
     target_pumping_power_w: float = DEFAULT_TARGET_PUMPING_POWER_W,
     pumping_power_tolerance: float = DEFAULT_PUMPING_POWER_TOLERANCE,
     max_pressure_drop_pa: float = DEFAULT_MAX_PRESSURE_DROP_PA,
     min_flow_rate_lpm: float = DEFAULT_MIN_FLOW_RATE_LPM,
     min_wetted_area_cm2: float = DEFAULT_MIN_WETTED_AREA_CM2,
-    command: Optional[str] = None,
-    commit: Optional[str] = None,
-) -> Dict[str, Any]:
+    command: str | None = None,
+    commit: str | None = None,
+) -> dict[str, Any]:
     """
     Apply the two-regime hydraulic-capacity and wetted-area screening rule at
     matched pumping power under a common dP_max ceiling.
@@ -261,12 +261,12 @@ def evaluate_two_regime_hydraulic_screen(
         max_pressure_drop_pa=max_pressure_drop_pa,
     )
 
-    surviving: List[Dict[str, Any]] = []
-    rejected: List[Dict[str, Any]] = []
+    surviving: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
 
     for raw in results:
         rec = _extract_hydraulic_record(raw)
-        reasons: List[str] = []
+        reasons: list[str] = []
 
         dp_pa = rec["pressure_drop_pa"]
         q_lpm = rec["flow_rate_lpm"]
@@ -323,7 +323,7 @@ def evaluate_two_regime_hydraulic_screen(
     }
 
 
-def _extract_pumping_power_w(result: Dict[str, Any]) -> float:
+def _extract_pumping_power_w(result: dict[str, Any]) -> float:
     """Extract hydraulic pumping power (W) from a Stage 4 result dictionary."""
     sim_q = result.get('metrics', {}).get('simulated_quantities', {})
     pp_dict = sim_q.get('pumping_power')
@@ -337,9 +337,9 @@ def _extract_pumping_power_w(result: Dict[str, Any]) -> float:
 
 
 def verify_matched_conditions(
-    results: List[Dict[str, Any]],
+    results: list[dict[str, Any]],
     pumping_power_rel_tol: float = 0.005
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Verify that all candidates were simulated under matched conditions.
 
@@ -431,8 +431,8 @@ def verify_matched_conditions(
 
 
 def compute_comparison_metrics(
-    results: List[Dict[str, Any]]
-) -> Dict[str, Any]:
+    results: list[dict[str, Any]]
+) -> dict[str, Any]:
     """
     Compute comparison metrics across all candidates.
     
@@ -506,9 +506,9 @@ def compute_comparison_metrics(
 
 
 def generate_comparison_summary(
-    results: List[Dict[str, Any]],
-    comparison_metrics: Dict[str, Any],
-    matched_conditions: Dict[str, Any]
+    results: list[dict[str, Any]],
+    comparison_metrics: dict[str, Any],
+    matched_conditions: dict[str, Any]
 ) -> str:
     """
     Generate human-readable comparison summary.

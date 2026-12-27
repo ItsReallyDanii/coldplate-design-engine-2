@@ -3,8 +3,8 @@ Provenance tracking for Stage 5 thermal validation.
 """
 
 import subprocess
-from datetime import datetime, timezone
-from typing import Dict, Any, Optional
+from datetime import datetime, UTC
+from typing import Any
 
 
 def get_git_sha() -> str:
@@ -30,12 +30,12 @@ def get_git_sha() -> str:
 
 
 def create_stage5_provenance(
-    candidate: Dict[str, Any],
-    boundary_conditions: Dict[str, Any],
-    solver_params: Dict[str, Any],
-    thermal_result: Dict[str, Any],
-    hotspot_evaluation: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]:
+    candidate: dict[str, Any],
+    boundary_conditions: dict[str, Any],
+    solver_params: dict[str, Any],
+    thermal_result: dict[str, Any],
+    hotspot_evaluation: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """
     Create provenance record for Stage 5 thermal validation.
     
@@ -50,7 +50,7 @@ def create_stage5_provenance(
         Provenance dictionary
     """
     record = {
-        'timestamp': datetime.now(timezone.utc).isoformat(),
+        'timestamp': datetime.now(UTC).isoformat(),
         'stage': 'stage5_thermal',
         'schema_version': '1.0',
         'candidate_id': candidate['candidate_id'],
@@ -92,8 +92,8 @@ def create_run_manifest(
     mode: str,
     n_candidates: int,
     candidate_ids: list,
-    config: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]:
+    config: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """
     Create run manifest for Stage 5 execution.
     
@@ -107,7 +107,7 @@ def create_run_manifest(
         Run manifest dictionary
     """
     return {
-        'timestamp': datetime.now(timezone.utc).isoformat(),
+        'timestamp': datetime.now(UTC).isoformat(),
         'stage': 'stage5_thermal',
         'git_sha': get_git_sha(),
         'config': config or {'mode': mode},

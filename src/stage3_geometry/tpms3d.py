@@ -5,15 +5,15 @@ using implicit field equations.
 """
 
 import numpy as np
-from typing import Tuple, Dict, Any
+from typing import Any
 
 
 def generate_gyroid_3d(
-    params: Dict[str, Any],
-    grid_config: Dict[str, Any],
+    params: dict[str, Any],
+    grid_config: dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
-) -> Tuple[np.ndarray, Dict[str, Any]]:
+) -> tuple[np.ndarray, dict[str, Any]]:
     """Generate 3D gyroid TPMS geometry.
     
     Uses gyroid implicit surface equation:
@@ -65,11 +65,11 @@ def generate_gyroid_3d(
 
 
 def generate_diamond_3d(
-    params: Dict[str, Any],
-    grid_config: Dict[str, Any],
+    params: dict[str, Any],
+    grid_config: dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
-) -> Tuple[np.ndarray, Dict[str, Any]]:
+) -> tuple[np.ndarray, dict[str, Any]]:
     """Generate 3D diamond (Schwarz-D) TPMS geometry.
     
     Uses diamond implicit surface equation:
@@ -125,11 +125,11 @@ def generate_diamond_3d(
 
 
 def generate_primitive_3d(
-    params: Dict[str, Any],
-    grid_config: Dict[str, Any],
+    params: dict[str, Any],
+    grid_config: dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
-) -> Tuple[np.ndarray, Dict[str, Any]]:
+) -> tuple[np.ndarray, dict[str, Any]]:
     """Generate 3D primitive (Schwarz-P) TPMS geometry.
     
     Uses primitive implicit surface equation:

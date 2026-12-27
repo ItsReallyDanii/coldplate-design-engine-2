@@ -5,17 +5,17 @@ I/O utilities for Stage 4 simulation results.
 import json
 import numpy as np
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Any
 from datetime import datetime
 
 from common.path_safety import safe_child_dir
 
 
 def save_candidate_results(
-    result: Dict[str, Any],
+    result: dict[str, Any],
     output_dir: Path,
     candidate_id: str
-) -> Dict[str, str]:
+) -> dict[str, str]:
     """
     Save simulation results for a single candidate.
     
@@ -71,8 +71,8 @@ def save_candidate_results(
 
 def save_run_manifest(
     output_dir: Path,
-    config: Dict[str, Any],
-    candidate_ids: List[str],
+    config: dict[str, Any],
+    candidate_ids: list[str],
     git_sha: str = "unknown"
 ) -> Path:
     """
@@ -105,10 +105,10 @@ def save_run_manifest(
 
 def save_comparison_results(
     output_dir: Path,
-    comparison_metrics: Dict[str, Any],
-    matched_conditions: Dict[str, Any],
+    comparison_metrics: dict[str, Any],
+    matched_conditions: dict[str, Any],
     summary_text: str
-) -> Dict[str, str]:
+) -> dict[str, str]:
     """
     Save comparison results.
     
@@ -143,7 +143,7 @@ def save_comparison_results(
 
 def save_stage4_summary(
     output_dir: Path,
-    results: List[Dict[str, Any]]
+    results: list[dict[str, Any]]
 ) -> Path:
     """
     Save overall Stage 4 summary.

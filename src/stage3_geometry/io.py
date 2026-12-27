@@ -7,7 +7,7 @@ import csv
 import json
 import os
 import numpy as np
-from typing import List, Dict, Any, Optional
+from typing import Any
 from pathlib import Path
 
 
@@ -23,7 +23,7 @@ class NumpyEncoder(json.JSONEncoder):
         return super().default(obj)
 
 
-def load_stage2_candidates(filepath: str) -> List[Dict[str, Any]]:
+def load_stage2_candidates(filepath: str) -> list[dict[str, Any]]:
     """Load Stage 2 candidates from CSV file.
     
     Args:
@@ -78,11 +78,11 @@ def load_stage2_candidates(filepath: str) -> List[Dict[str, Any]]:
 
 
 def select_top_k_candidates(
-    candidates: List[Dict[str, Any]],
+    candidates: list[dict[str, Any]],
     k: int = 5,
-    family_filter: Optional[str] = None,
+    family_filter: str | None = None,
     valid_only: bool = True
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Select top-k candidates from loaded candidates.
     
     Args:
@@ -106,7 +106,7 @@ def select_top_k_candidates(
     return filtered[:k]
 
 
-def save_json(data: Dict[str, Any], filepath: str):
+def save_json(data: dict[str, Any], filepath: str):
     """Save dictionary as JSON.
     
     Args:

@@ -1,8 +1,7 @@
 """Single-mask evaluation module."""
 
 import numpy as np
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import datetime, UTC
 from .schemas import BaselineParams, EvaluationResult
 from .masks import load_and_validate_mask
 from .metrics import compute_all_metrics
@@ -11,7 +10,7 @@ from .metrics import compute_all_metrics
 def evaluate_mask(
     mask: np.ndarray,
     mask_id: str,
-    baseline_params: Optional[BaselineParams] = None,
+    baseline_params: BaselineParams | None = None,
     inlet_side: str = "left",
     outlet_side: str = "right",
     enforce_binary_threshold: float = 0.5,
@@ -53,7 +52,7 @@ def evaluate_mask(
         mask_id=mask_id,
         baseline_params=baseline_params,
         metrics=metrics,
-        timestamp=datetime.now(timezone.utc).isoformat(),
+        timestamp=datetime.now(UTC).isoformat(),
         warnings=warnings
     )
     

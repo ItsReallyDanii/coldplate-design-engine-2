@@ -5,8 +5,8 @@ Chosen for simplicity and effectiveness with structured parameter spaces.
 """
 
 import numpy as np
-from typing import List, Dict, Any
-from datetime import datetime, timezone
+from typing import Any
+from datetime import datetime, UTC
 import copy
 import sys
 import os
@@ -64,7 +64,7 @@ class GeneticOptimizer:
         self.population = []
         self.history = []
     
-    def create_individual(self) -> Dict[str, Any]:
+    def create_individual(self) -> dict[str, Any]:
         """Create a random individual (candidate design).
         
         Returns:
@@ -86,7 +86,7 @@ class GeneticOptimizer:
             "evaluated": False,
         }
     
-    def evaluate_individual(self, individual: Dict[str, Any]) -> Dict[str, Any]:
+    def evaluate_individual(self, individual: dict[str, Any]) -> dict[str, Any]:
         """Evaluate an individual.
         
         Args:
@@ -153,14 +153,14 @@ class GeneticOptimizer:
                 "generation": self.generation,
                 "is_valid": False,
                 "error": str(e),
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             }
         
         self.history.append(result)
         
         return result
     
-    def crossover(self, parent1: Dict[str, Any], parent2: Dict[str, Any]) -> Dict[str, Any]:
+    def crossover(self, parent1: dict[str, Any], parent2: dict[str, Any]) -> dict[str, Any]:
         """Create offspring via crossover.
         
         If parents are same family: mix parameters
@@ -193,7 +193,7 @@ class GeneticOptimizer:
             parent = parent1 if self.rng.random() < 0.5 else parent2
             return copy.deepcopy(parent)
     
-    def mutate(self, individual: Dict[str, Any]) -> Dict[str, Any]:
+    def mutate(self, individual: dict[str, Any]) -> dict[str, Any]:
         """Mutate an individual.
         
         Args:
@@ -234,7 +234,7 @@ class GeneticOptimizer:
         
         return individual
     
-    def select_parents(self, population: List[Dict[str, Any]], k: int) -> List[Dict[str, Any]]:
+    def select_parents(self, population: list[dict[str, Any]], k: int) -> list[dict[str, Any]]:
         """Select k parents via tournament selection.
         
         Args:
@@ -276,7 +276,7 @@ class GeneticOptimizer:
         self.population = next_population
         self.generation += 1
     
-    def run(self, budget: int) -> List[Dict[str, Any]]:
+    def run(self, budget: int) -> list[dict[str, Any]]:
         """Run genetic algorithm with evaluation budget.
         
         Args:
@@ -317,7 +317,7 @@ class GeneticOptimizer:
         
         return self.history
     
-    def get_best(self, k: int = 1, valid_only: bool = True) -> List[Dict[str, Any]]:
+    def get_best(self, k: int = 1, valid_only: bool = True) -> list[dict[str, Any]]:
         """Get best k candidates.
         
         Args:

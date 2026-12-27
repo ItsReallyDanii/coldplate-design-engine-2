@@ -7,12 +7,12 @@ mechanical load cases for structural screening.
 
 import os
 import json
-from typing import Dict, Any, List, Optional
+from typing import Any
 
 from common.path_safety import safe_child_dir
 
 
-def load_stage5_summary(stage5_dir: str) -> Dict[str, Any]:
+def load_stage5_summary(stage5_dir: str) -> dict[str, Any]:
     """
     Load Stage 5 summary file.
     
@@ -31,7 +31,7 @@ def load_stage5_summary(stage5_dir: str) -> Dict[str, Any]:
         return json.load(f)
 
 
-def load_stage5_candidate(stage5_dir: str, candidate_id: str) -> Dict[str, Any]:
+def load_stage5_candidate(stage5_dir: str, candidate_id: str) -> dict[str, Any]:
     """
     Load a single Stage 5 candidate with all data.
     
@@ -72,9 +72,9 @@ def load_stage5_candidate(stage5_dir: str, candidate_id: str) -> Dict[str, Any]:
 
 def load_candidates_for_structural(
     stage5_dir: str,
-    top_k: Optional[int] = None,
-    family_filter: Optional[str] = None
-) -> List[Dict[str, Any]]:
+    top_k: int | None = None,
+    family_filter: str | None = None
+) -> list[dict[str, Any]]:
     """
     Load Stage 5 candidates for structural screening.
     
@@ -125,8 +125,8 @@ def load_candidates_for_structural(
 
 def define_pressure_load_case(
     pressure_drop_pa: float,
-    boundary_conditions: Dict[str, Any]
-) -> Dict[str, Any]:
+    boundary_conditions: dict[str, Any]
+) -> dict[str, Any]:
     """
     Define pressure load case for structural screening.
     
@@ -156,8 +156,8 @@ def define_pressure_load_case(
 def define_thermal_load_case(
     T_max_c: float,
     T_min_c: float,
-    boundary_conditions: Dict[str, Any]
-) -> Dict[str, Any]:
+    boundary_conditions: dict[str, Any]
+) -> dict[str, Any]:
     """
     Define thermal load case for structural screening.
     
