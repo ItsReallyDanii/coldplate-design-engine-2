@@ -148,7 +148,12 @@ def _build_control_candidate_data(
         "metadata": {
             "candidate_id": candidate_id,
             "control": True,
+            "type": geometry_type,
             "geometry_type": geometry_type,
+            "dimensions": {"nx": nx, "ny": ny, "nz": nz},
+            "resolution": max(nx, ny, nz),
+            "height_mm": nz * VOXEL_SIZE_MM,
+            "porosity": round(porosity, 6),
             "description": geometry_description,
         },
     }
@@ -260,7 +265,6 @@ def run_control(
     prov_path = result["saved_paths"]["provenance"]
     print(f"  Saved: {vel_path}  shape={sim_result['velocity']['vx'].shape}")
     print(f"  Saved: {prov_path}")
-
     return {
         "name": name,
         "vel_path": vel_path,

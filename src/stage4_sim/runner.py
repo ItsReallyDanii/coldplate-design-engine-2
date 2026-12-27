@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from common.path_safety import safe_child_dir
 from . import compare, io, mesh_or_grid, metrics, provenance, solver
 
 
@@ -155,7 +156,7 @@ def simulate_and_save_candidate(
     if extra_provenance_fields:
         prov.update(extra_provenance_fields)
 
-    prov_path = output_dir / candidate_id / "provenance.json"
+    prov_path = safe_child_dir(output_dir, candidate_id) / "provenance.json"
     provenance.save_provenance(prov, prov_path)
     assert prov_path.exists(), f"MISSING: {prov_path}"
 

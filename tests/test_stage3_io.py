@@ -1,7 +1,5 @@
 """Tests for Stage 3 I/O and candidate loading."""
 
-import pytest
-import tempfile
 import os
 import sys
 import csv

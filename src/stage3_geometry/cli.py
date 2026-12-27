@@ -321,7 +321,7 @@ def main():
     subparsers = parser.add_subparsers(dest='command', help='Command to run')
     
     # Smoke test
-    smoke_parser = subparsers.add_parser('smoke', help='Run smoke test')
+    subparsers.add_parser('smoke', help='Run smoke test')
     
     # Full promotion
     promote_parser = subparsers.add_parser('promote', help='Run full promotion')
