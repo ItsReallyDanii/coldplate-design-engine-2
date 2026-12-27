@@ -1043,6 +1043,21 @@ def build_thermal_operator(
 
     c_adv = (rho * cp) / dx
 
+    # Identify planar solid-fluid boundary faces on full solid baseplate and top-cap
+    # layers along the heated-face normal axis so they remain at exact 1.0x conductance.
+    normal_axis = _get_heated_face_normal_axis(heated_face)
+    planar_unscaled_indices = set()
+    if area_scale < 1.0:
+        other_axes = tuple(ax for ax in range(3) if ax != normal_axis)
+        active_slices = np.any(fluid, axis=other_axes)
+        if np.any(active_slices):
+            lo_active = int(np.argmax(active_slices))
+            hi_active = int(fluid.shape[normal_axis] - np.argmax(active_slices[::-1]))
+            if lo_active > 0:
+                planar_unscaled_indices.add(lo_active - 1)
+            if hi_active < fluid.shape[normal_axis]:
+                planar_unscaled_indices.add(hi_active - 1)
+
     def _add_axis_couplings(axis: int, v_face: Optional[np.ndarray]) -> None:
         if fluid.shape[axis] < 2:
             return
@@ -1075,7 +1090,15 @@ def build_thermal_operator(
                 valid_h = sf_mask & (h_fluid_face > 1e-12)
                 if np.any(valid_h):
                     u_sf = 1.0 / (dx / (2.0 * np.maximum(k_solid_face, 1e-12)) + 1.0 / np.maximum(h_fluid_face, 1e-12))
-                    G = np.where(valid_h, (u_sf / dx) * area_scale, G)
+                    if axis == normal_axis and planar_unscaled_indices:
+                        face_scale = np.full(valid_h.shape, area_scale, dtype=np.float64)
+                        for face_idx in planar_unscaled_indices:
+                            planar_sl = [slice(None)] * 3
+                            planar_sl[axis] = face_idx
+                            face_scale[tuple(planar_sl)] = 1.0
+                        G = np.where(valid_h, (u_sf / dx) * face_scale, G)
+                    else:
+                        G = np.where(valid_h, (u_sf / dx) * area_scale, G)
 
         idx_lo = indices[sl_lo_t].ravel()
         idx_hi = indices[sl_hi_t].ravel()

@@ -95,14 +95,22 @@ def compute_convective_field(
             )
         length_scale_m = float(hydraulic_diameter_m)
     else:
+        cal = mesh_or_grid.infer_geometry_calibration(
+            volume,
+            geometry_metadata,
+            return_details=True,
+            voxel_size_mm=voxel_size_mm,
+        )
         if area_method is not None and str(area_method).strip():
             resolved_area_method = str(area_method).strip().lower()
         else:
-            resolved_area_method, _ = mesh_or_grid.infer_geometry_calibration(
-                volume, geometry_metadata
-            )
+            resolved_area_method = cal['area_method']
+        is_extruded_2d = bool(cal['is_extruded_2d']) if cal.get('geom_type') else None
         length_scale_m = mesh_or_grid.compute_hydraulic_diameter(
-            volume, voxel_size_mm=voxel_size_mm, area_method=resolved_area_method
+            volume,
+            voxel_size_mm=voxel_size_mm,
+            area_method=resolved_area_method,
+            is_extruded_2d=is_extruded_2d,
         )
     channel_length_m = float(max(volume.shape[2] - 1, 1)) * dx
     
@@ -167,15 +175,21 @@ def resolve_interfacial_area_scale(candidate: Dict[str, Any]) -> float:
         else None
     )
 
+    cal = mesh_or_grid.infer_geometry_calibration(
+        fluid_mask,
+        stage3_metadata,
+        return_details=True,
+        voxel_size_mm=voxel_size_mm,
+    )
+    is_extruded_2d = bool(cal['is_extruded_2d']) if cal.get('geom_type') else None
+
     raw_area_method = grid_info.get('area_method')
     if not (isinstance(raw_area_method, str) and raw_area_method.strip()):
         raw_area_method = sim_grid.get('area_method')
     if isinstance(raw_area_method, str) and raw_area_method.strip():
         area_method = raw_area_method.strip().lower()
     else:
-        area_method, _ = mesh_or_grid.infer_geometry_calibration(
-            fluid_mask, stage3_metadata
-        )
+        area_method = cal['area_method']
 
     if area_method == 'voxel' or mesh_or_grid._count_interior_solid_fluid_faces(fluid_mask) == 0:
         return 1.0
@@ -191,6 +205,7 @@ def resolve_interfacial_area_scale(candidate: Dict[str, Any]) -> float:
         fluid_mask,
         voxel_size_mm=voxel_size_mm,
         area_method=area_method,
+        is_extruded_2d=is_extruded_2d,
     )
     logger.info(
         "Stage 5 coupling resolved fallback interfacial_area_scale=%.6f for candidate '%s' "

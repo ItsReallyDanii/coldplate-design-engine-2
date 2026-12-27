@@ -1,10 +1,11 @@
 {
-  "timestamp": "2026-12-27T10:04:47.199340+00:00",
+  "timestamp": "2026-12-27T18:23:29.875198+00:00",
   "stage": "stage5_thermal",
-  "git_sha": "be5a8168c332982660ddec5724e9e75c84a7722c",
+  "git_sha": "e4d8e1293fff10d4ed374ecab8f9db8bff7395f2",
   "config": {
     "top_k": 2,
-    "family_filter": null
+    "family_filter": null,
+    "n_infeasible_excluded": 0
   },
   "n_candidates": 2,
   "candidate_ids": [

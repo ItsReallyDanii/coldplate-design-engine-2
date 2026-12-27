@@ -610,6 +610,36 @@ def compute_effective_turbulent_permeability(
     return k_eff
 
 
+def _extract_active_axis0_band(
+    fluid_mask: np.ndarray,
+) -> Tuple[np.ndarray, int, int, int]:
+    """
+    Extract the active fluid slice band along axis 0 and count planar solid-fluid
+    faces on full solid baseplate (x_min) and top-cap (x_max) boundaries.
+
+    Returns:
+        (core_mask, x_start, x_end, n_planar_cap_faces)
+    """
+    mask = np.asarray(fluid_mask, dtype=bool)
+    if mask.ndim != 3:
+        nx = mask.shape[0] if mask.ndim >= 1 else 0
+        return mask, 0, nx, 0
+
+    nx = mask.shape[0]
+    active_x = np.any(mask, axis=(1, 2))
+    if not np.any(active_x):
+        return mask[0:0, :, :], 0, 0, 0
+
+    x_start = int(np.argmax(active_x))
+    x_end = int(nx - np.argmax(active_x[::-1]))
+    n_planar_cap_faces = 0
+    if x_start > 0:
+        n_planar_cap_faces += int(np.sum(mask[x_start, :, :]))
+    if x_end < nx:
+        n_planar_cap_faces += int(np.sum(mask[x_end - 1, :, :]))
+    return mask[x_start:x_end, :, :], x_start, x_end, n_planar_cap_faces
+
+
 def _compute_smooth_interior_wetted_area(
     fluid_mask: np.ndarray,
     dx: float,
@@ -617,15 +647,16 @@ def _compute_smooth_interior_wetted_area(
     is_extruded_2d: Optional[bool] = None,
 ) -> float:
     """
-    Compute smooth interior wetted area.
+    Compute smooth interior wetted area on the active fluid slice band along axis 0.
 
     - For 2D-extruded curved geometries (such as ``3d_pin_fin`` cylinders extruded
       along axis 0), applies the exact 2D Cauchy-Crofton ``pi/4`` perimeter factor
       (ratio of true circular perimeter ``pi*D`` to Manhattan voxel perimeter ``4*D``)
       instead of Gaussian erosion or the 3D ``2/3`` fallback.
     - For 3D curved surfaces (such as TPMS gyroid/diamond/primitive), runs marching
-      cubes on a lightly smoothed indicator field, falling back to the isotropic
-      ``2/3`` 3D Cauchy-Crofton estimate when marching cubes cannot extract a mesh.
+      cubes on a lightly smoothed indicator field restricted to the active fluid
+      slice band along axis 0, falling back to the isotropic ``2/3`` 3D
+      Cauchy-Crofton estimate when marching cubes cannot extract a mesh.
     """
     if n_interior_faces <= 0:
         return 0.0
@@ -634,19 +665,24 @@ def _compute_smooth_interior_wetted_area(
         return float((np.pi / 4.0) * float(n_interior_faces) * (dx ** 2))
 
     fallback_area = (2.0 / 3.0) * float(n_interior_faces) * (dx ** 2)
-    if fluid_mask.ndim != 3 or min(fluid_mask.shape) < 2:
+    mask = np.asarray(fluid_mask, dtype=bool)
+    if mask.ndim != 3:
+        return fallback_area
+
+    active_mask, _, _, _ = _extract_active_axis0_band(mask)
+    if active_mask.size == 0 or min(active_mask.shape) < 2:
         return fallback_area
 
     if is_extruded_2d is None:
-        # Detect 2D-extruded geometry along axis 0 (identical cross-sections across z)
-        if not np.any(fluid_mask[:-1, :, :] != fluid_mask[1:, :, :]):
+        # Detect 2D-extruded geometry along axis 0 within the active fluid slice band
+        if not np.any(active_mask[:-1, :, :] != active_mask[1:, :, :]):
             return float((np.pi / 4.0) * float(n_interior_faces) * (dx ** 2))
 
     try:
         from scipy.ndimage import gaussian_filter
         from skimage.measure import marching_cubes, mesh_surface_area
 
-        smooth_field = gaussian_filter(fluid_mask.astype(np.float32), sigma=0.75)
+        smooth_field = gaussian_filter(active_mask.astype(np.float32), sigma=0.75)
         if float(np.min(smooth_field)) >= 0.5 or float(np.max(smooth_field)) <= 0.5:
             return fallback_area
 
@@ -680,13 +716,17 @@ def _compute_interior_wetted_areas(
     dx: float,
     area_method: str,
     is_extruded_2d: Optional[bool] = None,
-) -> Tuple[float, float, int]:
+) -> Tuple[float, float, float, int]:
     """
-    Compute interior wetted area for the requested method alongside raw voxel
-    interior face area and interior face count.
+    Compute interior wetted area for the requested method alongside internal core
+    smooth/voxel areas and internal core face count.
+
+    Planar solid-fluid faces on full solid baseplate (x_min) and top-cap (x_max)
+    boundaries along axis 0 are always counted at exact ``1.0x`` voxel area in
+    ``a_interior`` and excluded from the curved-core ratio ``a_core / a_voxel_core``.
 
     Returns:
-        (a_interior, a_voxel_interior, n_interior_faces)
+        (a_interior, a_core, a_voxel_core, n_core_faces)
     """
     method = str(area_method).strip().lower()
     if method not in VALID_AREA_METHODS:
@@ -695,35 +735,38 @@ def _compute_interior_wetted_areas(
         )
 
     mask = np.asarray(fluid_mask, dtype=bool)
-    n_interior_faces = _count_interior_solid_fluid_faces(mask)
-    a_voxel_interior = float(n_interior_faces) * (dx ** 2)
+    core_mask, _, _, n_planar_cap_faces = _extract_active_axis0_band(mask)
+    n_core_faces = _count_interior_solid_fluid_faces(core_mask) if core_mask.size > 0 else 0
+    a_voxel_core = float(n_core_faces) * (dx ** 2)
+    a_planar_caps = float(n_planar_cap_faces) * (dx ** 2)
 
-    if n_interior_faces <= 0:
-        return 0.0, 0.0, 0
+    if n_core_faces <= 0:
+        return float(a_planar_caps), 0.0, 0.0, 0
 
     if method == "voxel":
-        a_interior = a_voxel_interior
+        a_core = a_voxel_core
     elif method == "cauchy_crofton":
-        a_interior = (2.0 / 3.0) * a_voxel_interior
+        a_core = (2.0 / 3.0) * a_voxel_core
     else:
-        a_interior = _compute_smooth_interior_wetted_area(
-            mask, dx, n_interior_faces, is_extruded_2d=is_extruded_2d
+        a_core = _compute_smooth_interior_wetted_area(
+            core_mask, dx, n_core_faces, is_extruded_2d=is_extruded_2d
         )
 
-    return float(a_interior), float(a_voxel_interior), n_interior_faces
+    a_interior = a_core + a_planar_caps
+    return float(a_interior), float(a_core), float(a_voxel_core), n_core_faces
 
 
 def _interfacial_area_scale_from_areas(
-    a_interior: float,
-    a_voxel_interior: float,
-    n_interior_faces: int,
+    a_core: float,
+    a_voxel_core: float,
+    n_core_faces: int,
     area_method: str,
 ) -> float:
-    """Compute finite interfacial_area_scale clamped to (0.0, 1.0]."""
+    """Compute finite interfacial_area_scale clamped to (0.0, 1.0] from internal core faces."""
     method = str(area_method).strip().lower()
-    if method == "voxel" or n_interior_faces <= 0 or a_voxel_interior <= 0.0:
+    if method == "voxel" or n_core_faces <= 0 or a_voxel_core <= 0.0:
         return 1.0
-    scale = float(a_interior) / float(a_voxel_interior)
+    scale = float(a_core) / float(a_voxel_core)
     if not np.isfinite(scale) or scale <= 0.0:
         return 1.0
     return float(min(scale, 1.0))
@@ -736,13 +779,14 @@ def compute_interfacial_area_scale(
     is_extruded_2d: Optional[bool] = None,
 ) -> float:
     """
-    Compute global smooth-to-voxel interior wetted-area scaling factor ``A_smooth / A_voxel``.
+    Compute smooth-to-voxel internal core wetted-area scaling factor ``A_core_smooth / A_core_voxel``.
 
-    Returns ``1.0`` whenever ``area_method == 'voxel'`` or when the geometry has
-    zero interior solid-fluid faces. Otherwise computes the ratio of interior
-    smooth wetted area to raw 6-connected interior voxel face area and clamps
-    the result to ``(0.0, 1.0]`` so staircase correction never inflates
-    convective conductance above the raw voxel face area.
+    Returns ``1.0`` whenever ``area_method == 'voxel'`` or when the active fluid
+    core has zero internal solid-fluid faces. Planar solid-fluid faces on full
+    solid baseplate and top-cap boundaries along axis 0 are excluded from the
+    ratio so they remain at exact ``1.0x`` voxel area. Clamps the result to
+    ``(0.0, 1.0]`` so staircase correction never inflates convective conductance
+    above the raw voxel face area.
 
     Args:
         fluid_mask: Boolean array (True=fluid, False=solid)
@@ -763,11 +807,11 @@ def compute_interfacial_area_scale(
         return 1.0
 
     dx = float(voxel_size_mm) / 1000.0
-    a_interior, a_voxel_interior, n_interior_faces = _compute_interior_wetted_areas(
+    _, a_core, a_voxel_core, n_core_faces = _compute_interior_wetted_areas(
         fluid_mask, dx, method, is_extruded_2d=is_extruded_2d
     )
     return _interfacial_area_scale_from_areas(
-        a_interior, a_voxel_interior, n_interior_faces, method
+        a_core, a_voxel_core, n_core_faces, method
     )
 
 
@@ -851,7 +895,7 @@ def compute_hydraulic_diameter(
     if int(np.sum(fluid_mask)) == 0:
         return dx
 
-    a_interior, _, _ = _compute_interior_wetted_areas(
+    a_interior, _, _, _ = _compute_interior_wetted_areas(
         fluid_mask, dx, method, is_extruded_2d=is_extruded_2d
     )
     return _compute_hydraulic_diameter_from_interior_area(
@@ -956,14 +1000,14 @@ def setup_simulation_grid(
 
     # Hydraulic diameter, smooth-to-voxel area scale, and calibrated Darcy permeability
     dx = voxel_size_mm / 1000.0
-    a_interior, a_voxel_interior, n_interior_faces = _compute_interior_wetted_areas(
+    a_interior, a_core, a_voxel_core, n_core_faces = _compute_interior_wetted_areas(
         fluid_mask, dx, resolved_area_method, is_extruded_2d=is_extruded_2d
     )
     d_h = _compute_hydraulic_diameter_from_interior_area(
         fluid_mask, dx, a_interior, include_outer_walls=True
     )
     interfacial_area_scale = _interfacial_area_scale_from_areas(
-        a_interior, a_voxel_interior, n_interior_faces, resolved_area_method
+        a_core, a_voxel_core, n_core_faces, resolved_area_method
     )
     k_fluid = float(2.0 * (d_h ** 2) / resolved_po)
 

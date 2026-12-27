@@ -5,24 +5,24 @@
 
 ## Thermal Resistance (lower is better)
 
-- **Best:** 1.570229 K/W (candidate_01_diamond_2d_s1127)
-- **Worst:** 1.575400 K/W
-- **Mean:** 1.572814 K/W
-- **Range:** 0.005172 K/W
+- **Best:** 2.048560 K/W (candidate_02_diamond_2d_s1045)
+- **Worst:** 2.052026 K/W
+- **Mean:** 2.050293 K/W
+- **Range:** 0.003465 K/W
 
 ## Peak Temperature (lower is better)
 
-- **Lowest:** 50.12 °C (candidate_01_diamond_2d_s1127)
-- **Highest:** 50.21 °C
-- **Mean:** 50.17 °C
-- **Range:** 0.08 °C
+- **Lowest:** 57.78 °C (candidate_02_diamond_2d_s1045)
+- **Highest:** 57.83 °C
+- **Mean:** 57.80 °C
+- **Range:** 0.06 °C
 
 ## Thermal Performance Ranking
 
 | Rank | Candidate | R_th (K/W) | T_max (°C) | T_mean (°C) |
 |------|-----------|------------|------------|-------------|
-| 1 | candidate_01_diamond_2d_s1127 | 1.570229 | 50.12 | 33.33 |
-| 2 | candidate_02_diamond_2d_s1045 | 1.575400 | 50.21 | 33.29 |
+| 1 | candidate_02_diamond_2d_s1045 | 2.048560 | 57.78 | 37.46 |
+| 2 | candidate_01_diamond_2d_s1127 | 2.052026 | 57.83 | 37.63 |
 
 ## Quantity Labeling
 

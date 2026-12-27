@@ -809,15 +809,20 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
     )
 
     fluid_mask = (volume == 1)
+    cal = stage4_grid.infer_geometry_calibration(
+        fluid_mask,
+        metadata,
+        return_details=True,
+        voxel_size_mm=voxel_size_mm,
+    )
+    is_extruded_2d = bool(cal['is_extruded_2d']) if cal.get('geom_type') else None
     fallback_grid = None
     if is_finite_number(raw_dh) and float(raw_dh) > 0.0:
         hydraulic_diameter_m = float(raw_dh)
         if normalized_area_method is not None:
             area_method = normalized_area_method
         else:
-            area_method, _ = stage4_grid.infer_geometry_calibration(
-                fluid_mask, metadata
-            )
+            area_method = cal['area_method']
     else:
         fallback_grid = stage4_grid.setup_simulation_grid(
             volume,
@@ -839,6 +844,7 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
                 fluid_mask,
                 voxel_size_mm=voxel_size_mm,
                 area_method=area_method,
+                is_extruded_2d=is_extruded_2d,
             )
         logger.info(
             "Stage 4 provenance for candidate '%s' omitted interfacial_area_scale; "

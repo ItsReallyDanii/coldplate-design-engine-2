@@ -309,8 +309,10 @@ class TestThermalOperatorScalingAndValidation:
         A1_coo = A1.tocoo()
         As_csr = As.tocsr()
         fluid_flat = vol.ravel()
+        nx, ny, nz = vol.shape
 
-        n_sf = 0
+        n_sf_planar = 0
+        n_sf_core = 0
         n_ss = 0
         n_ff = 0
         for r, c, v1 in zip(A1_coo.row, A1_coo.col, A1_coo.data):
@@ -318,8 +320,16 @@ class TestThermalOperatorScalingAndValidation:
                 continue
             vs = As_csr[r, c]
             if fluid_flat[r] != fluid_flat[c]:
-                n_sf += 1
-                assert vs == pytest.approx(v1 * scale, rel=1e-12)
+                rx, ry, rz = np.unravel_index(r, (nx, ny, nz))
+                cx, cy, cz = np.unravel_index(c, (nx, ny, nz))
+                x_pair = tuple(sorted((int(rx), int(cx))))
+                # Baseplate (x=1<->2) and top-cap (x=4<->5) are flat planar faces along x
+                if ry == cy and rz == cz and x_pair in ((1, 2), (4, 5)):
+                    n_sf_planar += 1
+                    assert vs == pytest.approx(v1, rel=1e-12)
+                else:
+                    n_sf_core += 1
+                    assert vs == pytest.approx(v1 * scale, rel=1e-12)
             elif not fluid_flat[r] and not fluid_flat[c]:
                 n_ss += 1
                 assert vs == pytest.approx(v1, rel=1e-15, abs=0.0)
@@ -327,7 +337,7 @@ class TestThermalOperatorScalingAndValidation:
                 n_ff += 1
                 assert vs == pytest.approx(v1, rel=1e-15, abs=0.0)
 
-        assert n_sf > 0 and n_ss > 0 and n_ff > 0
+        assert n_sf_planar > 0 and n_sf_core > 0 and n_ss > 0 and n_ff > 0
 
 
 class TestCoupledThermalBehaviorAndAuditability:
@@ -518,3 +528,276 @@ class TestCoupledThermalBehaviorAndAuditability:
 
             rel_err = abs(total_conductance_w_k - expected_smooth_conductance_w_k) / expected_smooth_conductance_w_k
             assert rel_err < 0.01
+
+
+def _make_carved_family_volume(family: str, resolution: int = 24, bp_voxels: int = 6, top_cap_voxels: int = 0):
+    """Generate a carved-baseplate volume and Stage 3 metadata for pin_fin, tpms_gyroid, or tpms_diamond."""
+    voxel_mm = 4.0 / float(resolution)
+    if family == "pin_fin":
+        vol, meta = channels3d.generate_pin_fin_3d(
+            {
+                "pin_diameter_px": max(4, resolution // 8),
+                "nx_pins": 3,
+                "ny_pins": 3,
+                "voxel_size_mm": voxel_mm,
+                "baseplate_voxels": bp_voxels,
+                "top_cap_voxels": top_cap_voxels,
+            },
+            height_mm=4.0,
+            resolution=resolution,
+        )
+    elif family == "tpms_gyroid":
+        vol, meta = tpms3d.generate_gyroid_3d(
+            {
+                "threshold": 0.0,
+                "wavelength_px": resolution / 2.0,
+                "voxel_size_mm": voxel_mm,
+                "baseplate_voxels": bp_voxels,
+                "top_cap_voxels": top_cap_voxels,
+            },
+            height_mm=4.0,
+            resolution=resolution,
+        )
+    elif family == "tpms_diamond":
+        vol, meta = tpms3d.generate_diamond_3d(
+            {
+                "threshold": 0.0,
+                "wavelength_px": resolution / 2.0,
+                "voxel_size_mm": voxel_mm,
+                "baseplate_voxels": bp_voxels,
+                "top_cap_voxels": top_cap_voxels,
+            },
+            height_mm=4.0,
+            resolution=resolution,
+        )
+    else:
+        raise ValueError(f"Unsupported family: {family}")
+    return vol, meta, voxel_mm
+
+
+class TestCarvedBaseplateAreaScalingAndExclusion:
+    """Regression tests for carved-baseplate active-slice detection and planar face exclusion."""
+
+    def test_carved_pin_fin_40x40x40_auto_detection_returns_exact_pi_over_4(self):
+        vol, meta, voxel_mm = _make_carved_family_volume(
+            "pin_fin", resolution=40, bp_voxels=10, top_cap_voxels=0
+        )
+        fluid_mask = vol == 1
+        assert s5_solver.count_existing_solid_baseplate_voxels(fluid_mask, "x_min") == 10
+
+        # Auto-detection (is_extruded_2d=None) must recognize active-slice 2D extrusion
+        scale_auto = s4_grid.compute_interfacial_area_scale(
+            fluid_mask,
+            voxel_size_mm=voxel_mm,
+            area_method="marching_cubes",
+            is_extruded_2d=None,
+        )
+        assert scale_auto == pytest.approx(np.pi / 4.0, rel=1e-12)
+
+        grid = s4_grid.setup_simulation_grid(
+            vol, voxel_size_mm=voxel_mm, geometry_metadata=meta
+        )
+        assert grid["interfacial_area_scale"] == pytest.approx(np.pi / 4.0, rel=1e-12)
+
+        # Verify hydraulic diameter counts planar baseplate faces at exact 1.0x voxel area
+        dx = voxel_mm / 1000.0
+        core_mask = fluid_mask[10:, :, :]
+        n_core_faces = s4_grid._count_interior_solid_fluid_faces(core_mask)
+        n_bp_faces = int(np.sum(fluid_mask[10, :, :]))
+        assert n_bp_faces > 0
+        expected_a_int = (np.pi / 4.0) * n_core_faces * (dx ** 2) + n_bp_faces * (dx ** 2)
+        expected_dh = s4_grid._compute_hydraulic_diameter_from_interior_area(
+            fluid_mask, dx, expected_a_int, include_outer_walls=True
+        )
+        assert grid["hydraulic_diameter_m"] == pytest.approx(expected_dh, rel=1e-12)
+
+    @pytest.mark.parametrize("family", ["pin_fin", "tpms_gyroid", "tpms_diamond"])
+    @pytest.mark.parametrize("top_cap_voxels", [0, 3])
+    def test_carved_baseplate_and_top_cap_excluded_from_core_scale_and_counted_1x_in_dh(
+        self, family, top_cap_voxels
+    ):
+        bp_voxels = 6
+        vol, meta, voxel_mm = _make_carved_family_volume(
+            family, resolution=24, bp_voxels=bp_voxels, top_cap_voxels=top_cap_voxels
+        )
+        fluid_mask = vol == 1
+        dx = voxel_mm / 1000.0
+
+        grid = s4_grid.setup_simulation_grid(
+            vol, voxel_size_mm=voxel_mm, geometry_metadata=meta
+        )
+
+        x_end = fluid_mask.shape[0] - top_cap_voxels
+        core_mask = fluid_mask[bp_voxels:x_end, :, :]
+        core_scale = s4_grid.compute_interfacial_area_scale(
+            core_mask,
+            voxel_size_mm=voxel_mm,
+            area_method="marching_cubes",
+            is_extruded_2d=(family == "pin_fin"),
+        )
+        assert grid["interfacial_area_scale"] == pytest.approx(core_scale, rel=1e-12)
+        assert 0.0 < grid["interfacial_area_scale"] < 0.95
+
+        # Planar baseplate & top-cap faces are counted at 1.0x in D_h
+        n_core_faces = s4_grid._count_interior_solid_fluid_faces(core_mask)
+        a_core = s4_grid._compute_smooth_interior_wetted_area(
+            core_mask, dx, n_core_faces, is_extruded_2d=(family == "pin_fin")
+        )
+        n_cap_faces = int(np.sum(fluid_mask[bp_voxels, :, :]))
+        if top_cap_voxels > 0:
+            n_cap_faces += int(np.sum(fluid_mask[x_end - 1, :, :]))
+        expected_dh = s4_grid._compute_hydraulic_diameter_from_interior_area(
+            fluid_mask, dx, a_core + n_cap_faces * (dx ** 2), include_outer_walls=True
+        )
+        assert grid["hydraulic_diameter_m"] == pytest.approx(expected_dh, rel=1e-12)
+
+    @pytest.mark.parametrize("family", ["pin_fin", "tpms_gyroid", "tpms_diamond"])
+    def test_stage5_operator_keeps_carved_baseplate_and_top_cap_at_1x_conductance(self, family):
+        bp_voxels = 4
+        top_cap_voxels = 2
+        vol, meta, voxel_mm = _make_carved_family_volume(
+            family, resolution=16, bp_voxels=bp_voxels, top_cap_voxels=top_cap_voxels
+        )
+        fluid = vol.astype(bool)
+        nx, ny, nz = fluid.shape
+        dx = voxel_mm / 1000.0
+        k_solid = 200.0
+        k_fluid = 0.6
+        h_uniform = 5000.0
+        k_field = np.where(fluid, k_fluid, k_solid)
+        h_field = np.where(fluid, h_uniform, 0.0)
+        bc = s5_bc.get_matched_thermal_boundary_conditions(heat_flux_w_m2=1e5)
+
+        grid = s4_grid.setup_simulation_grid(
+            vol, voxel_size_mm=voxel_mm, geometry_metadata=meta
+        )
+        scale = grid["interfacial_area_scale"]
+        assert 0.0 < scale < 0.95
+
+        A, _ = s5_solver.build_thermal_operator(
+            fluid, voxel_mm, k_field, h_field, bc, interfacial_area_scale=scale
+        )
+        u_sf = 1.0 / (dx / (2.0 * k_solid) + 1.0 / h_uniform)
+        expected_unscaled = -(u_sf / dx)
+        expected_scaled = -(u_sf / dx) * scale
+
+        coo = A.tocoo()
+        fluid_flat = fluid.ravel()
+        n_bp_faces = 0
+        n_top_faces = 0
+        n_core_faces = 0
+        for r, c, val in zip(coo.row, coo.col, coo.data):
+            if r == c or fluid_flat[r] == fluid_flat[c]:
+                continue
+            rx, ry, rz = np.unravel_index(r, (nx, ny, nz))
+            cx, cy, cz = np.unravel_index(c, (nx, ny, nz))
+            x_pair = tuple(sorted((int(rx), int(cx))))
+            if ry == cy and rz == cz and x_pair == (bp_voxels - 1, bp_voxels):
+                n_bp_faces += 1
+                assert val == pytest.approx(expected_unscaled, rel=1e-12)
+            elif ry == cy and rz == cz and x_pair == (nx - top_cap_voxels - 1, nx - top_cap_voxels):
+                n_top_faces += 1
+                assert val == pytest.approx(expected_unscaled, rel=1e-12)
+            else:
+                n_core_faces += 1
+                assert val == pytest.approx(expected_scaled, rel=1e-12)
+
+        assert n_bp_faces > 0 and n_top_faces > 0 and n_core_faces > 0
+
+    @pytest.mark.parametrize("heated_face", ["x_min", "x_max", "y_min", "y_max"])
+    def test_stage5_operator_excludes_prepended_baseplate_across_all_heated_faces(self, heated_face):
+        vol, meta = tpms3d.generate_gyroid_3d(
+            {"threshold": 0.0, "wavelength_px": 8.0}, resolution=12
+        )
+        voxel_mm = 0.5
+        dx = voxel_mm / 1000.0
+        bp_voxels = 2
+        k_solid = 200.0
+        k_fluid = 0.6
+        h_uniform = 5000.0
+        scale = 0.65
+
+        k_core = np.where(vol == 1, k_fluid, k_solid)
+        h_core = np.where(vol == 1, h_uniform, 0.0)
+        bc_pad = s5_bc.get_matched_thermal_boundary_conditions(
+            heat_flux_w_m2=1e5, heated_face=heated_face, baseplate_voxels=bp_voxels
+        )
+        vol_pad, k_pad, h_pad, _, n_bp, _ = s5_solver.prepend_solid_baseplate(
+            vol, voxel_mm, k_core, h_core, boundary_conditions=bc_pad
+        )
+        assert n_bp == bp_voxels
+
+        bc_solve = s5_coupling._strip_baseplate_bc_keys(bc_pad)
+        A, _ = s5_solver.build_thermal_operator(
+            vol_pad, voxel_mm, k_pad, h_pad, bc_solve, interfacial_area_scale=scale
+        )
+
+        fluid = np.asarray(vol_pad, dtype=bool)
+        shape = fluid.shape
+        u_sf = 1.0 / (dx / (2.0 * k_solid) + 1.0 / h_uniform)
+        expected_unscaled = -(u_sf / dx)
+        expected_scaled = -(u_sf / dx) * scale
+
+        normal_axis = s5_solver._get_heated_face_normal_axis(heated_face)
+        if heated_face.endswith("_min"):
+            bp_pair = (bp_voxels - 1, bp_voxels)
+        else:
+            bp_pair = (shape[normal_axis] - bp_voxels - 1, shape[normal_axis] - bp_voxels)
+
+        coo = A.tocoo()
+        fluid_flat = fluid.ravel()
+        n_bp_faces = 0
+        n_core_faces = 0
+        for r, c, val in zip(coo.row, coo.col, coo.data):
+            if r == c or fluid_flat[r] == fluid_flat[c]:
+                continue
+            rc = np.unravel_index(r, shape)
+            cc = np.unravel_index(c, shape)
+            same_other = all(rc[ax] == cc[ax] for ax in range(3) if ax != normal_axis)
+            pair = tuple(sorted((int(rc[normal_axis]), int(cc[normal_axis]))))
+            if same_other and pair == bp_pair:
+                n_bp_faces += 1
+                assert val == pytest.approx(expected_unscaled, rel=1e-12)
+            else:
+                n_core_faces += 1
+                assert val == pytest.approx(expected_scaled, rel=1e-12)
+
+        assert n_bp_faces > 0 and n_core_faces > 0
+
+    @pytest.mark.parametrize("family", ["pin_fin", "tpms_gyroid", "tpms_diamond"])
+    def test_stage5_loaders_forward_is_extruded_2d_and_match_stage4_on_carved_volumes(
+        self, family, tmp_path
+    ):
+        vol, meta, voxel_mm = _make_carved_family_volume(
+            family, resolution=16, bp_voxels=4, top_cap_voxels=0
+        )
+        grid, bc_s4, sim_res, m4 = _run_stage4_case(vol, meta, voxel_size_mm=voxel_mm)
+        cid = f"carved_{family}_legacy"
+        prov4 = s4_prov.create_provenance_record(
+            cid, {"provenance": {}, "metadata": meta}, sim_res, m4, bc_s4, grid, {}
+        )
+        # Strip interfacial_area_scale to exercise legacy fallback in both loaders
+        prov4["simulation"]["grid"].pop("interfacial_area_scale", None)
+        _write_stage4_candidate_dir(tmp_path, cid, sim_res, m4, prov4)
+
+        cand = s5_load.load_stage4_candidate(str(tmp_path), cid)
+        assert cand["grid_info"]["interfacial_area_scale"] == pytest.approx(
+            grid["interfacial_area_scale"], rel=1e-12
+        )
+        if family == "pin_fin":
+            assert cand["grid_info"]["interfacial_area_scale"] == pytest.approx(
+                np.pi / 4.0, rel=1e-12
+            )
+
+        manual_cand = {
+            "candidate_id": f"manual_{cid}",
+            "geometry": vol,
+            "velocity": sim_res["velocity"],
+            "metrics": m4,
+            "provenance": prov4,
+            "solver_info": {"converged": True},
+            "grid_info": {"shape": vol.shape, "voxel_size_mm": voxel_mm},
+        }
+        resolved = s5_coupling.resolve_interfacial_area_scale(manual_cand)
+        assert resolved == pytest.approx(grid["interfacial_area_scale"], rel=1e-12)
+

@@ -114,10 +114,12 @@ class TestStage4FullArtifacts:
 
             assert cand["geometry"].shape == (50, 50, 50), f"{cid} geometry shape mismatch"
             assert cand["pressure"].shape == (50, 50, 50), f"{cid} pressure shape mismatch"
-            for comp in ("vx", "vy", "vz"):
+            for comp in ("vx", "vy", "vz", "vx_f", "vy_f", "vz_f"):
+                assert comp in cand["velocity"], f"{cid} missing velocity key: {comp}"
                 arr = cand["velocity"][comp]
-                assert arr.shape == (50, 50, 50), f"{cid} velocity {comp} shape mismatch"
                 assert np.all(np.isfinite(arr)), f"{cid} velocity {comp} has non-finite values"
+            for comp in ("vx", "vy", "vz"):
+                assert cand["velocity"][comp].shape == (50, 50, 50), f"{cid} velocity {comp} shape mismatch"
 
             prov = cand["provenance"]
             assert _is_valid_git_sha(prov.get("git_sha")), (
@@ -129,6 +131,8 @@ class TestStage4FullArtifacts:
             assert grid_meta["hydraulic_diameter_m"] > 0.0
             assert isinstance(grid_meta.get("k_fluid_m2"), (int, float))
             assert grid_meta["k_fluid_m2"] > 0.0
+            assert isinstance(grid_meta.get("interfacial_area_scale"), (int, float))
+            assert 0.0 < grid_meta["interfacial_area_scale"] <= 1.0
 
             assert cand["solver_info"].get("converged") is True, f"{cid} did not converge"
 
@@ -159,9 +163,13 @@ class TestStage4FullArtifacts:
             assert prov_path.exists(), f"{cid} missing provenance.json"
 
             vf = np.load(vel_path, allow_pickle=False)
-            assert set(vf.keys()) == {"vx", "vy", "vz"}, f"{cid} unexpected velocity keys"
+            assert {"vx", "vy", "vz", "vx_f", "vy_f", "vz_f"}.issubset(set(vf.keys())), (
+                f"{cid} missing required cell/face velocity keys: {sorted(vf.keys())}"
+            )
             for comp in ("vx", "vy", "vz"):
                 assert vf[comp].shape == (50, 50, 50), f"{cid} {comp} shape mismatch"
+                assert np.all(np.isfinite(vf[comp])), f"{cid} {comp} has non-finite values"
+            for comp in ("vx_f", "vy_f", "vz_f"):
                 assert np.all(np.isfinite(vf[comp])), f"{cid} {comp} has non-finite values"
 
             with open(prov_path, "r") as f:
@@ -191,6 +199,8 @@ class TestStage4FullArtifacts:
             assert sim_meta["grid"]["hydraulic_diameter_m"] > 0.0
             assert isinstance(sim_meta["grid"].get("k_fluid_m2"), (int, float))
             assert sim_meta["grid"]["k_fluid_m2"] > 0.0
+            assert isinstance(sim_meta["grid"].get("interfacial_area_scale"), (int, float))
+            assert 0.0 < sim_meta["grid"]["interfacial_area_scale"] <= 1.0
 
     def test_control_candidates_loadable_in_stage5_with_physical_velocity_ordering(self):
         uniform = s5_load.load_stage4_candidate(
@@ -276,9 +286,33 @@ class TestStage4SmokeAndManifests:
             assert grid_meta["hydraulic_diameter_m"] > 0.0
             assert isinstance(grid_meta.get("k_fluid_m2"), (int, float))
             assert grid_meta["k_fluid_m2"] > 0.0
+            assert isinstance(grid_meta.get("interfacial_area_scale"), (int, float))
+            assert 0.0 < grid_meta["interfacial_area_scale"] <= 1.0
+            for comp in ("vx_f", "vy_f", "vz_f"):
+                assert comp in cand["velocity"], f"smoke/{cid} missing staggered velocity key: {comp}"
 
             unclamped_frac = _compute_unclamped_fluid_fraction(cand)
             assert unclamped_frac >= 0.95, (
                 f"smoke/{cid} has only {unclamped_frac * 100:.2f}% unclamped fluid voxels "
                 f"(expected >= 95%)"
             )
+
+    def test_stage5_thermal_smoke_artifacts_record_interfacial_area_scale(self):
+        stage5_smoke_dir = REPO_ROOT / "results" / "stage5_thermal_smoke"
+        assert stage5_smoke_dir.exists(), f"Missing directory: {stage5_smoke_dir}"
+        cand_dirs = _discover_candidate_dirs(stage5_smoke_dir)
+        assert len(cand_dirs) == 2
+        for cand_dir in cand_dirs:
+            with open(cand_dir / "provenance.json", "r") as f:
+                prov = json.load(f)
+            ts_scale = prov.get("thermal_simulation", {}).get("interfacial_area_scale")
+            s4_scale = (
+                prov.get("stage4_source", {})
+                .get("provenance", {})
+                .get("simulation", {})
+                .get("grid", {})
+                .get("interfacial_area_scale")
+            )
+            assert isinstance(ts_scale, (int, float)) and 0.0 < ts_scale <= 1.0
+            assert isinstance(s4_scale, (int, float)) and 0.0 < s4_scale <= 1.0
+            assert ts_scale == pytest.approx(s4_scale, rel=1e-12)
