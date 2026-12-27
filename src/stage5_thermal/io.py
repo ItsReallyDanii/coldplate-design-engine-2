@@ -3,10 +3,10 @@ I/O utilities for Stage 5 thermal validation.
 """
 
 import os
-import json
 import numpy as np
 from typing import Dict, Any, List, Optional
 
+from common.io import save_json, save_text
 from common.path_safety import safe_child_dir
 from common.serialization import to_json_safe
 
@@ -56,24 +56,20 @@ def save_candidate_results(
     
     # Save metrics
     metrics_path = os.path.join(cand_dir, 'thermal_metrics.json')
-    with open(metrics_path, 'w') as f:
-        json.dump(to_json_safe(metrics), f, indent=2)
+    save_json(to_json_safe(metrics), metrics_path, log_label=None, create_parent=False)
     
     # Save provenance
     prov_path = os.path.join(cand_dir, 'provenance.json')
-    with open(prov_path, 'w') as f:
-        json.dump(to_json_safe(provenance), f, indent=2)
+    save_json(to_json_safe(provenance), prov_path, log_label=None, create_parent=False)
     
     # Save boundary conditions
     bc_path = os.path.join(cand_dir, 'boundary_conditions.json')
-    with open(bc_path, 'w') as f:
-        json.dump(to_json_safe(boundary_conditions), f, indent=2)
+    save_json(to_json_safe(boundary_conditions), bc_path, log_label=None, create_parent=False)
 
     # Save hotspot suite evaluation if present
     if hotspot_evaluation is not None:
         hs_path = os.path.join(cand_dir, 'hotspot_evaluation.json')
-        with open(hs_path, 'w') as f:
-            json.dump(to_json_safe(hotspot_evaluation), f, indent=2)
+        save_json(to_json_safe(hotspot_evaluation), hs_path, log_label=None, create_parent=False)
     
     # Save solver info
     solver_info = {
@@ -84,15 +80,19 @@ def save_candidate_results(
         'matrix_shape': thermal_result.get('matrix_shape', None),
         'matrix_nnz': thermal_result.get('matrix_nnz', None),
         'heated_face_fluid_frac': thermal_result.get('heated_face_fluid_frac'),
+        'existing_baseplate_voxels': thermal_result.get('existing_baseplate_voxels', 0),
         'baseplate_voxels_prepended': thermal_result.get('baseplate_voxels_prepended', 0),
         'baseplate_thickness_mm': thermal_result.get('baseplate_thickness_mm', 0.0),
+        'total_baseplate_thickness_mm': thermal_result.get('total_baseplate_thickness_mm', 0.0),
+        'total_package_height_mm': thermal_result.get('total_package_height_mm'),
+        'envelope_mode': thermal_result.get('envelope_mode'),
         'allow_fluid_on_heated_face': thermal_result.get('allow_fluid_on_heated_face', False),
         'boundary_warning': thermal_result.get('boundary_warning'),
+        'interfacial_area_scale': thermal_result.get('interfacial_area_scale', 1.0),
     }
     
     solver_path = os.path.join(cand_dir, 'solver_info.json')
-    with open(solver_path, 'w') as f:
-        json.dump(solver_info, f, indent=2)
+    save_json(solver_info, solver_path, log_label=None, create_parent=False)
 
 
 def save_comparison_results(
@@ -110,13 +110,11 @@ def save_comparison_results(
     """
     # Save comparison JSON
     comp_path = os.path.join(output_dir, 'thermal_comparison.json')
-    with open(comp_path, 'w') as f:
-        json.dump(comparison, f, indent=2)
+    save_json(comparison, comp_path, log_label=None, create_parent=False)
     
     # Save summary markdown
     summary_path = os.path.join(output_dir, 'thermal_comparison_summary.md')
-    with open(summary_path, 'w') as f:
-        f.write(summary_text)
+    save_text(summary_text, summary_path, log_label=None, create_parent=False)
 
 
 def save_stage5_summary(
@@ -151,6 +149,7 @@ def save_stage5_summary(
             'T_out_c': coupling_diag.get('T_out_c'),
             'energy_balance_error_pct': coupling_diag.get('energy_balance_error_pct'),
             'h_clamped_fraction': coupling_diag.get('h_clamped_fraction'),
+            'interfacial_area_scale': result.get('thermal_result', {}).get('interfacial_area_scale', 1.0),
         }
         if isinstance(result.get('hotspot_evaluation'), dict):
             hs = result['hotspot_evaluation']
@@ -162,5 +161,4 @@ def save_stage5_summary(
         summary['candidates'].append(entry)
     
     summary_path = os.path.join(output_dir, 'stage5_summary.json')
-    with open(summary_path, 'w') as f:
-        json.dump(summary, f, indent=2)
+    save_json(summary, summary_path, log_label=None, create_parent=False)

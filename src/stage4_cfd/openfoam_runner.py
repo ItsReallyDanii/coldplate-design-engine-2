@@ -647,5 +647,6 @@ def run_openfoam_candidate_two_grid(
         fine_cell_count=fine_res["mesh_info"]["total_cells"],
         solver_version=solver_version,
         reference_metrics=reference_metrics,
+        turbulence_model=turbulence_model,
         validate=validate,
     )

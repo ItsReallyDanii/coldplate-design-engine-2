@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 
 from common.provenance import get_git_sha
+from ._pressure_cap import extract_candidate_pressure_cap_status
 
 
 def create_stage5_provenance(
@@ -28,6 +29,9 @@ def create_stage5_provenance(
     Returns:
         Provenance dictionary
     """
+    solver_info = candidate.get('solver_info', {})
+    cap_status = extract_candidate_pressure_cap_status(candidate)
+
     record = {
         'timestamp': datetime.now(timezone.utc).isoformat(),
         'stage': 'stage5_thermal',
@@ -37,7 +41,10 @@ def create_stage5_provenance(
         'stage4_source': {
             'candidate_id': candidate['candidate_id'],
             'provenance': candidate.get('provenance', {}),
-            'flow_converged': candidate.get('solver_info', {}).get('converged', False),
+            'flow_converged': solver_info.get('converged', False) if isinstance(solver_info, dict) else False,
+            'max_pressure_drop_pa': cap_status['max_pressure_drop_pa'],
+            'exceeds_max_pressure_drop': cap_status['exceeds_max_pressure_drop'],
+            'pressure_cap_feasible': cap_status['pressure_cap_feasible'],
             'stage4_metrics': candidate.get('metrics', {})
         },
         'thermal_simulation': {
@@ -46,10 +53,15 @@ def create_stage5_provenance(
             'residual': float(thermal_result.get('residual', float('inf'))),
             'solver': thermal_result.get('solver', 'unknown'),
             'heated_face_fluid_frac': thermal_result.get('heated_face_fluid_frac'),
+            'existing_baseplate_voxels': thermal_result.get('existing_baseplate_voxels', 0),
             'baseplate_voxels_prepended': thermal_result.get('baseplate_voxels_prepended', 0),
             'baseplate_thickness_mm': thermal_result.get('baseplate_thickness_mm', 0.0),
+            'total_baseplate_thickness_mm': thermal_result.get('total_baseplate_thickness_mm', 0.0),
+            'total_package_height_mm': thermal_result.get('total_package_height_mm'),
+            'envelope_mode': thermal_result.get('envelope_mode'),
             'allow_fluid_on_heated_face': thermal_result.get('allow_fluid_on_heated_face', False),
             'boundary_warning': thermal_result.get('boundary_warning'),
+            'interfacial_area_scale': thermal_result.get('interfacial_area_scale', 1.0),
         },
         'boundary_conditions': boundary_conditions,
         'solver_params': solver_params,
@@ -61,10 +73,15 @@ def create_stage5_provenance(
             'suite_hash': hotspot_evaluation.get('suite_hash'),
             'locked': hotspot_evaluation.get('locked', True),
             'heated_face_fluid_frac': hotspot_evaluation.get('heated_face_fluid_frac'),
+            'existing_baseplate_voxels': hotspot_evaluation.get('existing_baseplate_voxels', 0),
             'baseplate_voxels_prepended': hotspot_evaluation.get('baseplate_voxels_prepended', 0),
             'baseplate_thickness_mm': hotspot_evaluation.get('baseplate_thickness_mm', 0.0),
+            'total_baseplate_thickness_mm': hotspot_evaluation.get('total_baseplate_thickness_mm', 0.0),
+            'total_package_height_mm': hotspot_evaluation.get('total_package_height_mm'),
+            'envelope_mode': hotspot_evaluation.get('envelope_mode'),
             'allow_fluid_on_heated_face': hotspot_evaluation.get('allow_fluid_on_heated_face', False),
             'boundary_warning': hotspot_evaluation.get('boundary_warning'),
+            'interfacial_area_scale': hotspot_evaluation.get('interfacial_area_scale', 1.0),
             'splits': {
                 split_name: {
                     'W_c': split_data.get('W_c'),

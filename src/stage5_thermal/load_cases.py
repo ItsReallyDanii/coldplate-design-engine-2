@@ -10,6 +10,7 @@ Loads:
 import os
 import csv
 import json
+import logging
 import numpy as np
 from pathlib import Path
 from typing import Dict, List, Any, Tuple, Optional
@@ -20,6 +21,12 @@ from stage3_geometry import tpms3d, channels3d
 from stage4_sim import compare as stage4_compare
 from stage4_sim import mesh_or_grid as stage4_grid
 from stage4_sim.compare import is_finite_number
+from ._pressure_cap import (
+    build_infeasible_record,
+    extract_stage4_pressure_cap_status,
+)
+
+logger = logging.getLogger(__name__)
 
 W_UNSEEN_CONSISTENCY_TOL_K = 1e-3
 
@@ -86,6 +93,45 @@ UNSEEN_SHIFTING_HEAT_MAP_NAMES: Tuple[str, ...] = (
     "unseen_corner_outlet_top",
     "unseen_dual_diagonal",
 )
+
+# Two sequestered fresh confirmation heat maps for independent CHT confirmation
+FRESH_CONFIRMATION_HEAT_MAP_NAMES: Tuple[str, ...] = (
+    "fresh_outlet_edge_bot",
+    "fresh_center_sharp",
+)
+
+ALL_LOCKED_HEAT_MAP_NAMES: Tuple[str, ...] = (
+    UNSEEN_SHIFTING_HEAT_MAP_NAMES + FRESH_CONFIRMATION_HEAT_MAP_NAMES
+)
+
+
+def get_fresh_confirmation_heat_maps() -> Dict[str, Dict[str, Any]]:
+    """
+    Return the two sequestered fresh confirmation heat-map specifications
+    (``fresh_outlet_edge_bot`` and ``fresh_center_sharp``).
+
+    Both maps hold the locked domain footprint (20 mm x 20 mm) and total heat
+    load (100 W) constant.
+    """
+    total_heat_load_w = LOCKED_BENCHMARK_CONDITIONS["total_heat_load_w"]
+    return {
+        "fresh_outlet_edge_bot": {
+            "name": "fresh_outlet_edge_bot",
+            "regime": "fresh_confirmation_outlet_edge",
+            "description": "Sequestered confirmation hotspot near outlet bottom edge (x=16.5 mm, y=2.5 mm).",
+            "hotspots": [{"cx_mm": 16.5, "cy_mm": 2.5, "sx_mm": 2.4, "sy_mm": 2.0, "weight": 0.75}],
+            "background_fraction": 0.25,
+            "total_heat_load_w": total_heat_load_w,
+        },
+        "fresh_center_sharp": {
+            "name": "fresh_center_sharp",
+            "regime": "fresh_confirmation_center_sharp",
+            "description": "Sequestered confirmation sharp central hotspot (x=10.0 mm, y=10.0 mm).",
+            "hotspots": [{"cx_mm": 10.0, "cy_mm": 10.0, "sx_mm": 1.8, "sy_mm": 1.8, "weight": 0.75}],
+            "background_fraction": 0.25,
+            "total_heat_load_w": total_heat_load_w,
+        },
+    }
 
 
 def get_unseen_shifting_heat_maps() -> Dict[str, Dict[str, Any]]:
@@ -178,7 +224,7 @@ def generate_unseen_heat_map_flux(
     Returns:
         2D numpy array of shape (nx, ny) with heat flux in W/m^2
     """
-    specs = get_unseen_shifting_heat_maps()
+    specs = {**get_unseen_shifting_heat_maps(), **get_fresh_confirmation_heat_maps()}
     if map_name not in specs:
         raise ValueError(
             f"Unknown unseen heat map '{map_name}'. Expected one of {list(specs.keys())}"
@@ -562,9 +608,20 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
     raw_type = metadata.get('type') or metadata.get('geometry_type') or ''
     geom_type = str(raw_type).lower()
     # Merge top-level metadata with stage2_params so both raw channels3d/tpms3d
-    # metadata and promoted metadata work seamlessly.
+    # metadata and promoted metadata work seamlessly, while keeping Stage 3
+    # carved-envelope keys from metadata authoritative.
     stage2_params = metadata.get('stage2_params', {})
     params = {**metadata, **(stage2_params if isinstance(stage2_params, dict) else {})}
+    for env_key in (
+        'baseplate_voxels',
+        'baseplate_thickness_mm',
+        'top_cap_voxels',
+        'top_cap_thickness_mm',
+        'voxel_size_mm',
+        'orientation',
+    ):
+        if metadata.get(env_key) is not None:
+            params[env_key] = metadata[env_key]
     height_mm = metadata.get('height_mm', 2.0)
     resolution = int(metadata.get('resolution', 50))
     
@@ -640,6 +697,41 @@ def load_stage4_summary(stage4_dir: str) -> Dict[str, Any]:
     return summary
 
 
+def _read_candidate_pressure_cap_status(
+    stage4_dir: str,
+    summary_entry: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Read pressure-cap status for a Stage 4 candidate from summary and disk artifacts."""
+    cand_id = summary_entry['candidate_id']
+    solver_info: Dict[str, Any] = {}
+    metrics_data: Dict[str, Any] = {}
+    provenance_data: Dict[str, Any] = {}
+
+    try:
+        cand_dir = str(safe_child_dir(stage4_dir, cand_id))
+        si_path = os.path.join(cand_dir, 'solver_info.json')
+        if os.path.exists(si_path):
+            with open(si_path, 'r') as f:
+                solver_info = json.load(f)
+        met_path = os.path.join(cand_dir, 'metrics.json')
+        if os.path.exists(met_path):
+            with open(met_path, 'r') as f:
+                metrics_data = json.load(f)
+        prov_path = os.path.join(cand_dir, 'provenance.json')
+        if os.path.exists(prov_path):
+            with open(prov_path, 'r') as f:
+                provenance_data = json.load(f)
+    except Exception:
+        pass
+
+    return extract_stage4_pressure_cap_status(
+        solver_info=solver_info,
+        metrics=metrics_data,
+        provenance=provenance_data,
+        summary_entry=summary_entry,
+    )
+
+
 def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
     """
     Load a single Stage 4 candidate with flow results.
@@ -656,6 +748,9 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
         - metrics: Stage 4 metrics
         - provenance: Traceability chain
         - grid_info: Grid metadata
+        - max_pressure_drop_pa: Pressure-drop ceiling (Pa) or None
+        - exceeds_max_pressure_drop: Whether uncapped dP exceeds ceiling
+        - pressure_cap_feasible: Whether candidate satisfies pressure cap
     """
     cand_dir = str(safe_child_dir(stage4_dir, candidate_id))
     
@@ -673,7 +768,15 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
     
     # Load Stage 4 flow results
     pressure = np.load(os.path.join(cand_dir, 'pressure_field.npy'))
-    velocity = np.load(os.path.join(cand_dir, 'velocity_field.npz'))
+    with np.load(os.path.join(cand_dir, 'velocity_field.npz')) as velocity_npz:
+        velocity_dict = {
+            'vx': velocity_npz['vx'],
+            'vy': velocity_npz['vy'],
+            'vz': velocity_npz['vz'],
+        }
+        for face_key in ('vx_f', 'vy_f', 'vz_f', 'vz_in', 'vz_out'):
+            if face_key in velocity_npz.files:
+                velocity_dict[face_key] = velocity_npz[face_key]
     
     # Load metrics
     with open(os.path.join(cand_dir, 'metrics.json'), 'r') as f:
@@ -682,6 +785,12 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
     # Load solver info
     with open(os.path.join(cand_dir, 'solver_info.json'), 'r') as f:
         solver_info = json.load(f)
+
+    cap_status = extract_stage4_pressure_cap_status(
+        solver_info=solver_info,
+        metrics=metrics,
+        provenance=provenance,
+    )
 
     sim_grid = (provenance.get('simulation') or {}).get('grid') or {}
     voxel_size_mm = float(
@@ -692,19 +801,22 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
     )
     raw_dh = sim_grid.get('hydraulic_diameter_m')
     raw_area_method = sim_grid.get('area_method')
+    raw_area_scale = sim_grid.get('interfacial_area_scale')
     normalized_area_method = (
         raw_area_method.strip().lower()
         if isinstance(raw_area_method, str) and raw_area_method.strip()
         else None
     )
 
+    fluid_mask = (volume == 1)
+    fallback_grid = None
     if is_finite_number(raw_dh) and float(raw_dh) > 0.0:
         hydraulic_diameter_m = float(raw_dh)
         if normalized_area_method is not None:
             area_method = normalized_area_method
         else:
             area_method, _ = stage4_grid.infer_geometry_calibration(
-                volume == 1, metadata
+                fluid_mask, metadata
             )
     else:
         fallback_grid = stage4_grid.setup_simulation_grid(
@@ -715,58 +827,99 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
         )
         hydraulic_diameter_m = float(fallback_grid['hydraulic_diameter_m'])
         area_method = fallback_grid['area_method']
+    if area_method == 'voxel' or stage4_grid._count_interior_solid_fluid_faces(fluid_mask) == 0:
+        interfacial_area_scale = 1.0
+    elif is_finite_number(raw_area_scale) and float(raw_area_scale) > 0.0:
+        interfacial_area_scale = float(min(float(raw_area_scale), 1.0))
+    else:
+        if fallback_grid is not None:
+            interfacial_area_scale = float(fallback_grid['interfacial_area_scale'])
+        else:
+            interfacial_area_scale = stage4_grid.compute_interfacial_area_scale(
+                fluid_mask,
+                voxel_size_mm=voxel_size_mm,
+                area_method=area_method,
+            )
+        logger.info(
+            "Stage 4 provenance for candidate '%s' omitted interfacial_area_scale; "
+            "computed fallback interfacial_area_scale=%.6f (area_method='%s')",
+            candidate_id,
+            interfacial_area_scale,
+            area_method,
+        )
 
     return {
         'candidate_id': candidate_id,
         'geometry': volume,
         'pressure': pressure,
-        'velocity': {
-            'vx': velocity['vx'],
-            'vy': velocity['vy'],
-            'vz': velocity['vz']
-        },
+        'velocity': velocity_dict,
         'metrics': metrics,
         'provenance': provenance,
         'solver_info': solver_info,
+        'max_pressure_drop_pa': cap_status['max_pressure_drop_pa'],
+        'exceeds_max_pressure_drop': cap_status['exceeds_max_pressure_drop'],
+        'pressure_cap_feasible': cap_status['pressure_cap_feasible'],
         'grid_info': {
             'shape': volume.shape,
             'voxel_size_mm': voxel_size_mm,
             'porosity': metrics['geometric_quantities']['porosity'],
             'hydraulic_diameter_m': hydraulic_diameter_m,
             'area_method': area_method,
+            'interfacial_area_scale': interfacial_area_scale,
         }
     }
+
+
+def _load_converged_stage4_candidates(
+    stage4_dir: str,
+    family_filter: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Load converged Stage 4 summary candidate entries with optional family filter."""
+    summary = load_stage4_summary(stage4_dir)
+    candidates = summary.get('candidates', [])
+
+    if family_filter:
+        family_needle = family_filter.lower()
+        candidates = [
+            c for c in candidates
+            if family_needle in c['candidate_id'].lower()
+        ]
+
+    return [c for c in candidates if c.get('converged', False)]
 
 
 def select_candidates_for_thermal(
     stage4_dir: str,
     top_k: Optional[int] = None,
-    family_filter: Optional[str] = None
+    family_filter: Optional[str] = None,
+    include_infeasible: bool = False,
 ) -> List[str]:
     """
     Select candidates for thermal validation.
+
+    By default (``include_infeasible=False``), candidates flagged with
+    ``exceeds_max_pressure_drop=True`` or ``pressure_cap_feasible=False`` are
+    excluded from selection so infeasible designs cannot enter Stage 5 rankings.
     
     Args:
         stage4_dir: Path to Stage 4 results directory
         top_k: Number of top candidates to select (None = all)
         family_filter: Filter by family name (e.g., 'diamond_2d')
+        include_infeasible: If True, retain pressure-cap infeasible candidates
         
     Returns:
         List of candidate IDs
     """
-    summary = load_stage4_summary(stage4_dir)
-    
-    candidates = summary.get('candidates', [])
-    
-    # Filter by family if requested
-    if family_filter:
-        candidates = [
-            c for c in candidates 
-            if family_filter.lower() in c['candidate_id'].lower()
-        ]
-    
-    # Filter by convergence status
-    candidates = [c for c in candidates if c.get('converged', False)]
+    candidates = _load_converged_stage4_candidates(stage4_dir, family_filter=family_filter)
+
+    # Filter out pressure-cap infeasible candidates unless explicitly requested
+    if not include_infeasible:
+        feasible_candidates = []
+        for c in candidates:
+            status = _read_candidate_pressure_cap_status(stage4_dir, c)
+            if status['pressure_cap_feasible'] and not status['exceeds_max_pressure_drop']:
+                feasible_candidates.append(c)
+        candidates = feasible_candidates
     
     # Sort by hydraulic resistance (lower is better)
     candidates.sort(key=lambda c: c.get('hydraulic_resistance', float('inf')))
@@ -778,10 +931,27 @@ def select_candidates_for_thermal(
     return [c['candidate_id'] for c in candidates]
 
 
+def load_infeasible_candidates_summary(
+    stage4_dir: str,
+    family_filter: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Return summary records for converged Stage 4 candidates excluded by pressure cap."""
+    candidates = _load_converged_stage4_candidates(stage4_dir, family_filter=family_filter)
+
+    infeasible: List[Dict[str, Any]] = []
+    for c in candidates:
+        status = _read_candidate_pressure_cap_status(stage4_dir, c)
+        if status['exceeds_max_pressure_drop'] or not status['pressure_cap_feasible']:
+            infeasible.append(build_infeasible_record(c['candidate_id'], status))
+
+    return infeasible
+
+
 def load_candidates_for_thermal(
     stage4_dir: str,
     top_k: Optional[int] = None,
-    family_filter: Optional[str] = None
+    family_filter: Optional[str] = None,
+    include_infeasible: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Load multiple candidates for thermal validation.
@@ -790,11 +960,14 @@ def load_candidates_for_thermal(
         stage4_dir: Path to Stage 4 results directory
         top_k: Number of top candidates to select
         family_filter: Filter by family name
+        include_infeasible: If True, retain pressure-cap infeasible candidates
         
     Returns:
         List of candidate dictionaries
     """
-    candidate_ids = select_candidates_for_thermal(stage4_dir, top_k, family_filter)
+    candidate_ids = select_candidates_for_thermal(
+        stage4_dir, top_k, family_filter, include_infeasible=include_infeasible
+    )
     
     candidates = []
     for cand_id in candidate_ids:

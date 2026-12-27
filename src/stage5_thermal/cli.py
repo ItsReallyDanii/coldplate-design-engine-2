@@ -8,6 +8,7 @@ import json
 import argparse
 from typing import Optional, Dict, Any
 
+from common.io import save_json, save_text
 from stage5_thermal import (
     load_cases,
     boundary_conditions as bc_module,
@@ -57,15 +58,30 @@ def run_thermal_validation(
     # Create output directory
     os.makedirs(output_dir, exist_ok=True)
     
-    # Load candidates
+    # Load feasible candidates and record pressure-cap infeasible exclusions
     print("Loading Stage 4 candidates...")
-    candidates = load_cases.load_candidates_for_thermal(
-        stage4_dir, top_k, family_filter
+    infeasible_candidates = load_cases.load_infeasible_candidates_summary(
+        stage4_dir, family_filter=family_filter
     )
-    print(f"Loaded {len(candidates)} candidates")
+    candidates = load_cases.load_candidates_for_thermal(
+        stage4_dir, top_k, family_filter, include_infeasible=False
+    )
+    print(f"Loaded {len(candidates)} feasible candidates")
+    if infeasible_candidates:
+        print(
+            f"Excluded {len(infeasible_candidates)} pressure-cap infeasible candidate(s): "
+            + ", ".join(ic['candidate_id'] for ic in infeasible_candidates)
+        )
     print()
     
     if not candidates:
+        if infeasible_candidates:
+            print("ERROR: Zero feasible candidates remain (all exceeded max_pressure_drop_pa cap)!")
+            return {
+                'status': 'failed',
+                'reason': 'no_feasible_candidates',
+                'infeasible_candidates': infeasible_candidates,
+            }
         print("ERROR: No candidates loaded!")
         return {'status': 'failed', 'reason': 'no_candidates'}
     
@@ -95,10 +111,22 @@ def run_thermal_validation(
         print(f"[{i}/{len(candidates)}] Processing {cand_id}...")
         
         try:
-            # Run coupled thermal simulation
-            thermal_result = coupling.run_coupled_thermal_simulation(
-                candidate, bc, solver_params
-            )
+            # Run coupled thermal simulation (unified batch in hotspot_suite mode)
+            if heat_flux_mode == 'hotspot_suite':
+                thermal_result, hotspot_eval = (
+                    coupling.run_coupled_thermal_with_hotspot_suite(
+                        candidate,
+                        bc,
+                        solver_params,
+                        splits=('dev', 'held_out'),
+                        base_heat_flux_w_m2=heat_flux_w_m2,
+                    )
+                )
+            else:
+                thermal_result = coupling.run_coupled_thermal_simulation(
+                    candidate, bc, solver_params
+                )
+                hotspot_eval = None
             
             print(f"  Thermal solver: {'CONVERGED' if thermal_result['converged'] else 'FAILED'}")
             print(f"  Solve time: {thermal_result['solve_time_s']:.2f}s")
@@ -119,12 +147,7 @@ def run_thermal_validation(
             print(f"  Peak temperature: {T_max:.2f} °C")
             print(f"  Thermal resistance: {R_th:.6f} K/W")
 
-            hotspot_eval = None
-            if heat_flux_mode == 'hotspot_suite':
-                hotspot_eval = coupling.run_hotspot_suite_evaluation(
-                    candidate, bc, solver_params, splits=('dev', 'held_out'),
-                    base_heat_flux_w_m2=heat_flux_w_m2,
-                )
+            if hotspot_eval is not None:
                 for split_name, split_data in hotspot_eval['splits'].items():
                     print(
                         f"  Hotspot split [{split_name}]: W = {split_data['W_c']:.2f} °C "
@@ -149,7 +172,10 @@ def run_thermal_validation(
                 'thermal_result': thermal_result,
                 'metrics': cand_metrics,
                 'provenance': prov,
-                'boundary_conditions': bc
+                'boundary_conditions': bc,
+                'max_pressure_drop_pa': candidate.get('max_pressure_drop_pa'),
+                'exceeds_max_pressure_drop': candidate.get('exceeds_max_pressure_drop', False),
+                'pressure_cap_feasible': candidate.get('pressure_cap_feasible', True),
             }
             if hotspot_eval is not None:
                 entry['hotspot_evaluation'] = hotspot_eval
@@ -171,7 +197,9 @@ def run_thermal_validation(
     
     # Compare candidates
     print("Comparing candidates...")
-    comparison = compare_module.compute_comparison_metrics(results)
+    comparison = compare_module.compute_comparison_metrics(
+        results, infeasible_candidates=infeasible_candidates
+    )
     summary_text = compare_module.generate_comparison_summary(results, comparison)
     
     # Save comparison
@@ -184,17 +212,22 @@ def run_thermal_validation(
     manifest = prov_module.create_run_manifest(
         mode, len(results),
         [r['candidate_id'] for r in results],
-        {'top_k': top_k, 'family_filter': family_filter}
+        {
+            'top_k': top_k,
+            'family_filter': family_filter,
+            'n_infeasible_excluded': len(comparison.get('infeasible_candidates', [])),
+        }
     )
     
     manifest_path = os.path.join(output_dir, 'run_manifest.json')
-    with open(manifest_path, 'w') as f:
-        json.dump(manifest, f, indent=2)
+    save_json(manifest, manifest_path, log_label=None, create_parent=False)
     
     print(f"Results saved to: {output_dir}")
     print()
     print("=== Summary ===")
     print(f"Candidates processed: {len(results)}")
+    if comparison.get('infeasible_candidates'):
+        print(f"Infeasible candidates excluded: {len(comparison['infeasible_candidates'])}")
     print(f"Best thermal resistance: {comparison['thermal_resistance']['best_k_w']:.6f} K/W")
     print(f"Best candidate: {comparison['thermal_resistance']['best_candidate']}")
     print()
@@ -202,6 +235,8 @@ def run_thermal_validation(
     return {
         'status': 'success',
         'n_candidates': len(results),
+        'n_infeasible_candidates': len(comparison.get('infeasible_candidates', [])),
+        'infeasible_candidates': comparison.get('infeasible_candidates', []),
         'comparison': comparison
     }
 
@@ -222,7 +257,7 @@ def smoke_test():
         sys.exit(1)
     
     result = run_thermal_validation(
-        stage4_dir, output_dir, top_k=2, mode='smoke', baseplate_voxels=2
+        stage4_dir, output_dir, top_k=2, mode='smoke'
     )
     
     if result['status'] == 'success':
@@ -307,22 +342,18 @@ def run_two_regime_cli(
     )
 
     report_path = os.path.join(output_dir, "two_regime_decision_report.md")
-    with open(report_path, "w") as f:
-        f.write(report_md)
+    save_text(report_md, report_path, log_label=None, create_parent=False)
 
     darcy_json_path = os.path.join(output_dir, "darcy_two_regime_decision.json")
-    with open(darcy_json_path, "w") as f:
-        json.dump(darcy_decision, f, indent=2)
+    save_json(darcy_decision, darcy_json_path, log_label=None, create_parent=False)
 
     if heuristic_bundle is not None:
         heuristic_json_path = os.path.join(output_dir, "exploratory_heuristic_check.json")
-        with open(heuristic_json_path, "w") as f:
-            json.dump(heuristic_bundle, f, indent=2)
+        save_json(heuristic_bundle, heuristic_json_path, log_label=None, create_parent=False)
 
     if cht_decision is not None:
         cht_json_path = os.path.join(output_dir, "cht_gate_verification.json")
-        with open(cht_json_path, "w") as f:
-            json.dump(cht_decision, f, indent=2)
+        save_json(cht_decision, cht_json_path, log_label=None, create_parent=False)
 
     print(f"=== Two-Regime Selection Complete ===")
     print(f"Darcy Verdict: {darcy_decision['two_regime_verdict']}")

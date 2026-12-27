@@ -305,6 +305,7 @@ class TestOpenFOAMImporterAndGateMapping:
             fine_temps: dict[str, float],
             shift_frac: float = 0.015,
             ref_metrics: dict[str, float] | None = None,
+            max_wall_y_plus: float | None = None,
         ) -> dict:
             coarse_map = {}
             fine_map = {}
@@ -332,6 +333,7 @@ class TestOpenFOAMImporterAndGateMapping:
                 coarse_cell_count=72000,
                 fine_cell_count=138600,
                 reference_metrics=ref_metrics,
+                max_wall_y_plus=max_wall_y_plus,
                 validate=True,
             )
 
@@ -344,7 +346,11 @@ class TestOpenFOAMImporterAndGateMapping:
             "unseen_dual_diagonal": 12.6,
         }
         straight_rec = _build_two_grid(
-            "straight_ch_20_d50", dp_pa=3700.0, q_m3_s=4.05e-5, fine_temps=base_temps
+            "straight_ch_20_d50",
+            dp_pa=3700.0,
+            q_m3_s=4.05e-5,
+            fine_temps=base_temps,
+            max_wall_y_plus=0.65,
         )
         assert straight_rec["provenance"]["continuity_metric"] == "global_mass_imbalance"
         assert straight_rec["provenance"]["energy_metric"] == "chtMultiRegionSimpleFoam_per_region"

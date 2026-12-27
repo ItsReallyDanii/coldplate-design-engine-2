@@ -7,6 +7,8 @@ Computes and labels thermal performance metrics HONESTLY.
 import numpy as np
 from typing import Dict, Any, Optional
 
+from ._pressure_cap import extract_candidate_pressure_cap_status
+
 
 def _compute_total_heat_input_w(
     volume_shape: tuple,
@@ -362,6 +364,10 @@ def compute_all_thermal_metrics(
     # Carry forward geometric quantities (GEOMETRIC)
     geometric = stage4_metrics.get('geometric_quantities', {})
     
+    # Carry forward pressure-cap feasibility status from Stage 4
+    s4_solver_info = candidate.get('solver_info', {})
+    cap_status = extract_candidate_pressure_cap_status(candidate)
+
     return {
         'thermal_simulated_quantities': {
             'temperature_statistics': temp_stats,
@@ -376,11 +382,19 @@ def compute_all_thermal_metrics(
             'thermal_solve_time_s': thermal_result.get('solve_time_s', 0.0),
             'thermal_residual': thermal_result.get('residual', float('inf')),
             'thermal_solver': thermal_result.get('solver', 'unknown'),
-            'flow_converged': candidate.get('solver_info', {}).get('converged', False),
+            'flow_converged': s4_solver_info.get('converged', False) if isinstance(s4_solver_info, dict) else False,
+            'max_pressure_drop_pa': cap_status['max_pressure_drop_pa'],
+            'exceeds_max_pressure_drop': cap_status['exceeds_max_pressure_drop'],
+            'pressure_cap_feasible': cap_status['pressure_cap_feasible'],
             'heated_face_fluid_frac': thermal_result.get('heated_face_fluid_frac'),
+            'existing_baseplate_voxels': thermal_result.get('existing_baseplate_voxels', 0),
             'baseplate_voxels_prepended': thermal_result.get('baseplate_voxels_prepended', 0),
             'baseplate_thickness_mm': thermal_result.get('baseplate_thickness_mm', 0.0),
+            'total_baseplate_thickness_mm': thermal_result.get('total_baseplate_thickness_mm', 0.0),
+            'total_package_height_mm': thermal_result.get('total_package_height_mm'),
+            'envelope_mode': thermal_result.get('envelope_mode'),
             'allow_fluid_on_heated_face': thermal_result.get('allow_fluid_on_heated_face', False),
             'boundary_warning': thermal_result.get('boundary_warning'),
+            'interfacial_area_scale': thermal_result.get('interfacial_area_scale', 1.0),
         }
     }

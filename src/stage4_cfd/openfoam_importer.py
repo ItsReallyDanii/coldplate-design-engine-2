@@ -555,6 +555,10 @@ def import_two_grid_openfoam_candidate(
     e_nu_override: float | None = None,
     e_f_override: float | None = None,
     wetted_area_cm2: float | None = None,
+    turbulence_model: str | None = None,
+    reynolds_number: float | None = None,
+    max_wall_y_plus: float | None = None,
+    transitional_sensitivity_delta: Mapping[str, Any] | None = None,
     validate: bool = True,
 ) -> dict[str, Any]:
     """
@@ -665,10 +669,61 @@ def import_two_grid_openfoam_candidate(
     if resolved_wetted_area is None:
         resolved_wetted_area = _estimate_wetted_area_cm2(candidate_id)
 
+    resolved_re = reynolds_number
+    if resolved_re is None:
+        for x in fine_list:
+            if x.get("reynolds_number") is not None:
+                resolved_re = float(x["reynolds_number"])
+                break
+    if resolved_re is None:
+        resolved_re = openfoam_protocol.estimate_candidate_reynolds_number(
+            candidate_id, float(target_pumping_power_w)
+        )
+
+    resolved_turb_model = turbulence_model
+    if resolved_turb_model is None:
+        for x in fine_list:
+            if x.get("turbulence_model"):
+                resolved_turb_model = str(x["turbulence_model"])
+                break
+    if resolved_turb_model is None:
+        resolved_turb_model = str(
+            openfoam_protocol.select_turbulence_model(float(resolved_re))["turbulence_model"]
+        )
+
+    resolved_y_plus = max_wall_y_plus
+    if resolved_y_plus is None:
+        y_plus_vals = [float(x["max_wall_y_plus"]) for x in fine_list if x.get("max_wall_y_plus") is not None]
+        if y_plus_vals:
+            resolved_y_plus = max(y_plus_vals)
+
     cond = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
     cond["pumping_power_w"] = float(target_pumping_power_w)
 
     solid_h_max = region_residuals["solid"].get("h", 0.0)
+    provenance: dict[str, Any] = {
+        "solver_name": f"OpenFOAM {openfoam_protocol.OPENFOAM_STEADY_SOLVER}",
+        "solver_version": solver_version,
+        "coarse_cell_count": int(resolved_coarse_cells),
+        "fine_cell_count": int(resolved_fine_cells),
+        "continuity_residual": max_mass_imb,
+        "global_mass_imbalance": max_mass_imb,
+        "global_mass_imbalance_pct": max_mass_imb * 100.0,
+        "energy_residual": solid_h_max,
+        "region_residuals": region_residuals,
+        "energy_balance_error_pct": max_eb_err_pct,
+        "pumping_power_error_pct": pumping_power_error_pct,
+        "grid_independence_error_pct": grid_independence_error_pct,
+        "E_Nu": e_nu,
+        "E_f": e_f,
+        "turbulence_model": resolved_turb_model,
+        "reynolds_number": float(resolved_re),
+    }
+    if resolved_y_plus is not None:
+        provenance["max_wall_y_plus"] = float(resolved_y_plus)
+    if transitional_sensitivity_delta is not None:
+        provenance["transitional_sensitivity_delta"] = dict(transitional_sensitivity_delta)
+
     record: dict[str, Any] = {
         "candidate_id": candidate_id,
         "family": _candidate_family(candidate_id),
@@ -685,22 +740,7 @@ def import_two_grid_openfoam_candidate(
         "E_Nu": e_nu,
         "E_f": e_f,
         "conditions": cond,
-        "provenance": {
-            "solver_name": f"OpenFOAM {openfoam_protocol.OPENFOAM_STEADY_SOLVER}",
-            "solver_version": solver_version,
-            "coarse_cell_count": int(resolved_coarse_cells),
-            "fine_cell_count": int(resolved_fine_cells),
-            "continuity_residual": max_mass_imb,
-            "global_mass_imbalance": max_mass_imb,
-            "global_mass_imbalance_pct": max_mass_imb * 100.0,
-            "energy_residual": solid_h_max,
-            "region_residuals": region_residuals,
-            "energy_balance_error_pct": max_eb_err_pct,
-            "pumping_power_error_pct": pumping_power_error_pct,
-            "grid_independence_error_pct": grid_independence_error_pct,
-            "E_Nu": e_nu,
-            "E_f": e_f,
-        },
+        "provenance": provenance,
     }
 
     if validate:
