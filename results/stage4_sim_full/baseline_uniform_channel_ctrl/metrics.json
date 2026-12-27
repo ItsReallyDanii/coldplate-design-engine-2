@@ -8,37 +8,49 @@
       "method": "pressure_poisson_solver"
     },
     "flow_rate": {
-      "flow_rate_m3_s": 0.003985969387755973,
-      "flow_rate_lpm": 239.15816326535838,
+      "flow_rate_m3_s": 0.0002463783742826557,
+      "flow_rate_lpm": 14.782702456959344,
       "label": "SIMULATED",
       "method": "velocity_integration"
     },
     "velocity_statistics": {
-      "v_mean_m_s": 159.4387755102048,
-      "v_max_m_s": 159.43877551023894,
-      "v_min_m_s": 159.4387755101821,
-      "v_std_m_s": 2.78474887927445e-11,
-      "vz_mean_m_s": 159.4387755102048,
+      "v_mean_m_s": 9.855134971304398,
+      "v_max_m_s": 9.855134971306224,
+      "v_min_m_s": 9.855134971303263,
+      "v_std_m_s": 1.3753941341347922e-12,
+      "vz_mean_m_s": 9.855134971304398,
       "label": "SIMULATED",
       "method": "velocity_field_statistics"
     },
     "flow_uniformity": {
-      "coefficient_of_variation": 1.746594497080927e-13,
-      "maldistribution_factor": 1.000000000000214,
+      "coefficient_of_variation": 1.3956116665470173e-13,
+      "maldistribution_factor": 1.0000000000001852,
       "label": "SIMULATED",
       "method": "velocity_distribution_analysis"
     },
     "hydraulic_resistance": {
-      "hydraulic_resistance_pa_s_m3": 250879.9999999452,
+      "hydraulic_resistance_pa_s_m3": 4058797.7857697755,
       "label": "SIMULATED",
       "method": "resistance_from_dp_and_q"
     },
     "pumping_power": {
-      "pumping_power_w": 3.985969387755973,
+      "pumping_power_w": 0.24637837428265572,
       "pressure_drop_pa": 1000.0,
-      "flow_rate_m3_s": 0.003985969387755973,
+      "flow_rate_m3_s": 0.0002463783742826557,
       "label": "SIMULATED",
       "method": "dp_times_q"
+    },
+    "friction_diagnostics": {
+      "re_mean": 49275.674856522,
+      "re_max": 49275.67485653113,
+      "f_eff_over_f_lam": 16.17824372516963,
+      "flow_regime": "turbulent",
+      "friction_model": "turbulent_dw",
+      "k_minor": 0.0,
+      "outer_iterations": 5,
+      "outer_residual": 0.0007239804952624188,
+      "label": "SIMULATED",
+      "method": "darcy_weisbach_reynolds_diagnostics"
     }
   },
   "geometric_quantities": {
@@ -54,7 +66,10 @@
   },
   "solver_info": {
     "converged": true,
-    "iterations": 1,
-    "solve_time_s": 0.016677379608154297
+    "iterations": 5,
+    "solve_time_s": 0.03227877616882324,
+    "friction_model": "turbulent_dw",
+    "outer_iterations": 5,
+    "outer_residual": 0.0007239804952624188
   }
 }

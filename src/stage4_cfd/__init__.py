@@ -8,6 +8,14 @@ two-grid (coarse vs fine) grid-independence error reporting.
 """
 
 from .cht_gate import (
+    CHT_CROSSOVER_MIN_POWER_W,
+    CHT_CROSSOVER_MAX_POWER_W,
+    CHT_HIGH_POWER_BLOCK_THRESHOLD_W,
+    CHT_REGIME_CONFIGS,
+    SUPPORTED_CHT_CANDIDATES,
+    get_cht_regime_config,
+    screen_cht_regime,
+    evaluate_crossover_threshold,
     build_matched_power_geometry,
     solve_matched_power_cht_case,
     run_matched_power_cht_gate_benchmark,
@@ -16,6 +24,14 @@ from .cht_gate import (
 )
 
 __all__ = [
+    "CHT_CROSSOVER_MIN_POWER_W",
+    "CHT_CROSSOVER_MAX_POWER_W",
+    "CHT_HIGH_POWER_BLOCK_THRESHOLD_W",
+    "CHT_REGIME_CONFIGS",
+    "SUPPORTED_CHT_CANDIDATES",
+    "get_cht_regime_config",
+    "screen_cht_regime",
+    "evaluate_crossover_threshold",
     "build_matched_power_geometry",
     "solve_matched_power_cht_case",
     "run_matched_power_cht_gate_benchmark",

@@ -86,7 +86,12 @@ def create_provenance_record(
                 'converged': simulation_result['converged'],
                 'iterations': simulation_result['iterations'],
                 'solve_time_s': simulation_result['solve_time_s'],
-                'tolerance': simulation_result['tolerance']
+                'tolerance': simulation_result['tolerance'],
+                'friction_model': simulation_result.get('friction_model'),
+                'k_minor': simulation_result.get('k_minor'),
+                'outer_iterations': simulation_result.get('outer_iterations'),
+                'outer_residual': simulation_result.get('outer_residual'),
+                'convergence_status': simulation_result.get('convergence_status'),
             },
             'config': config
         },
