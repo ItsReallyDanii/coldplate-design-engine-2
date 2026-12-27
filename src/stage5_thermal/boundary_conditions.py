@@ -4,6 +4,7 @@ Thermal boundary conditions for Stage 5.
 Defines matched thermal boundary conditions for fair candidate comparison.
 """
 
+import math
 from typing import Dict, Any, Optional, Tuple, Union
 import numpy as np
 
