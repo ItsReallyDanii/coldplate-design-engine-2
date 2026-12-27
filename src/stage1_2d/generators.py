@@ -33,8 +33,6 @@ def generate_straight_channel(
     Returns:
         Binary mask (ny, nx) and generation metadata
     """
-    np.random.seed(seed)
-    
     mask = np.zeros((grid.ny, grid.nx), dtype=np.uint8)
     
     # Calculate channel pitch
@@ -78,8 +76,6 @@ def generate_serpentine_channel(
     Returns:
         Binary mask (ny, nx) and generation metadata
     """
-    np.random.seed(seed)
-    
     mask = np.zeros((grid.ny, grid.nx), dtype=np.uint8)
     
     # Calculate pass spacing
@@ -137,8 +133,6 @@ def generate_pin_fin(
     Returns:
         Binary mask (ny, nx) and generation metadata
     """
-    np.random.seed(seed)
-    
     # Start with all fluid
     mask = np.ones((grid.ny, grid.nx), dtype=np.uint8)
     
@@ -177,7 +171,6 @@ def _generate_tpms_2d_proxy(
     not_true_3d_key: str,
 ) -> tuple[np.ndarray, dict]:
     """Generate a 2D TPMS-like binary proxy mask and metadata."""
-    np.random.seed(seed)
     y, x = np.ogrid[:grid.ny, :grid.nx]
     k = 2 * np.pi / wavelength_px
 

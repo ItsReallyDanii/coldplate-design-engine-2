@@ -95,6 +95,31 @@ def compute_convective_field(
     return h_field
 
 
+def _prepare_coupled_thermal_fields(
+    candidate: dict[str, Any],
+    boundary_conditions: dict[str, Any],
+) -> tuple[np.ndarray, dict[str, np.ndarray], float, np.ndarray, np.ndarray | None]:
+    """
+    Extract candidate geometry/velocity fields and construct conductivity and
+    optional flow-informed convective coefficient fields.
+    """
+    volume = candidate['geometry']
+    velocity = candidate['velocity']
+    voxel_size_mm = candidate['grid_info']['voxel_size_mm']
+
+    k_solid = boundary_conditions.get('k_solid_w_m_k', 200.0)
+    k_fluid = boundary_conditions.get('k_fluid_w_m_k', 0.6)
+    k_field = prepare_thermal_conductivity_field(volume, k_solid, k_fluid)
+
+    h_field = None
+    if boundary_conditions.get('use_flow_informed_h', True):
+        h_field = compute_convective_field(
+            velocity, volume, voxel_size_mm, boundary_conditions
+        )
+
+    return volume, velocity, voxel_size_mm, k_field, h_field
+
+
 def run_coupled_thermal_simulation(
     candidate: dict[str, Any],
     boundary_conditions: dict[str, Any],
@@ -119,23 +144,9 @@ def run_coupled_thermal_simulation(
     if solver_params is None:
         solver_params = {}
     
-    # Extract data
-    volume = candidate['geometry']
-    velocity = candidate['velocity']
-    voxel_size_mm = candidate['grid_info']['voxel_size_mm']
-    
-    # Prepare thermal conductivity field
-    k_solid = boundary_conditions.get('k_solid_w_m_k', 200.0)
-    k_fluid = boundary_conditions.get('k_fluid_w_m_k', 0.6)
-    
-    k_field = prepare_thermal_conductivity_field(volume, k_solid, k_fluid)
-    
-    # Compute convective coefficient field from velocity
-    h_field = None
-    if boundary_conditions.get('use_flow_informed_h', True):
-        h_field = compute_convective_field(
-            velocity, volume, voxel_size_mm, boundary_conditions
-        )
+    volume, velocity, voxel_size_mm, k_field, h_field = _prepare_coupled_thermal_fields(
+        candidate, boundary_conditions
+    )
     
     # Solve coupled 3D advection-conduction thermal field
     thermal_result = thermal_solver.solve_thermal_field(
@@ -183,9 +194,10 @@ def run_hotspot_suite_evaluation(
     if solver_params is None:
         solver_params = {}
 
-    volume = candidate['geometry']
-    velocity = candidate['velocity']
-    voxel_size_mm = candidate['grid_info']['voxel_size_mm']
+    # Prepare geometry, velocity, k_field, and h_field once for all maps
+    volume, velocity, voxel_size_mm, k_field, h_field = _prepare_coupled_thermal_fields(
+        candidate, boundary_conditions
+    )
     heated_face = (boundary_conditions or {}).get('heated_face', 'x_min')
     _, face_shape = thermal_solver._get_heated_face_slice(volume.shape, heated_face)
 
@@ -200,17 +212,6 @@ def run_hotspot_suite_evaluation(
         base_heat_flux_w_m2=base_heat_flux_w_m2,
         include_held_out=include_held_out,
     )
-
-    # Prepare k and h fields once for all maps
-    k_solid = boundary_conditions.get('k_solid_w_m_k', 200.0)
-    k_fluid = boundary_conditions.get('k_fluid_w_m_k', 0.6)
-    k_field = prepare_thermal_conductivity_field(volume, k_solid, k_fluid)
-
-    h_field = None
-    if boundary_conditions.get('use_flow_informed_h', True):
-        h_field = compute_convective_field(
-            velocity, volume, voxel_size_mm, boundary_conditions
-        )
 
     # Collect all requested maps to solve in a single factorized batch
     all_maps: dict[str, np.ndarray] = {}

@@ -5,13 +5,11 @@ Provides random search baseline for fair comparison.
 
 import numpy as np
 from typing import Any
-from datetime import datetime, UTC
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from stage1_2d.schemas import BaselineFamily, BaselineParams
-from stage1_2d.generators import generate_baseline_mask
-from stage1_2d.evaluate import evaluate_mask
+from stage1_2d.schemas import BaselineFamily
+from ._evaluation import evaluate_design, rank_candidates, sample_random_candidate
 from .search_space import Stage2SearchSpace
 from .objectives import ObjectiveFunction
 
@@ -46,22 +44,8 @@ class RandomSearchSampler:
         Returns:
             (family, params, seed)
         """
-        # Random family selection from allowed families
-        family = self.rng.choice(self.search_space.allowed_families)
-        
-        # Get family-specific search space
-        family_space = self.search_space.get_family_space(family)
-        
-        # Sample random parameters
-        params = family_space.sample_random_params(self.rng)
-        
-        # Handle discrete boolean parameters
-        if "offset_rows" in params:
-            params["offset_rows"] = bool(int(params["offset_rows"]))
-        
-        # Generate unique seed for this sample
+        family, params = sample_random_candidate(self.search_space, self.rng)
         sample_seed = self.seed + self.evaluation_count
-        
         return family, params, sample_seed
     
     def evaluate_candidate(
@@ -80,62 +64,19 @@ class RandomSearchSampler:
         Returns:
             Evaluation result dictionary
         """
-        # Create BaselineParams
-        baseline_params = BaselineParams(
-            family=family,
-            grid=self.search_space.grid,
-            seed=sample_seed,
-            params=params
-        )
-        
-        # Generate mask
         evaluation_num = self.evaluation_count
         self.evaluation_count += 1
         
-        try:
-            mask, metadata = generate_baseline_mask(
-                family, self.search_space.grid, params, sample_seed
-            )
-        except Exception as e:
-            result = {
-                "family": family.value,
-                "params": params,
-                "seed": sample_seed,
-                "evaluation_num": evaluation_num,
-                "is_valid": False,
-                "error": str(e),
-                "timestamp": datetime.now(UTC).isoformat(),
-            }
-            self.history.append(result)
-            return result
-        
-        # Evaluate mask
-        mask_id = f"{family.value}_s{sample_seed}_eval{evaluation_num}"
-        eval_result = evaluate_mask(mask, mask_id, baseline_params)
-        
-        # Score with objective function
-        obj_result = self.objective_func.evaluate(eval_result.metrics)
-        
-        # Combine results
-        result = {
-            "family": family.value,
-            "params": params,
-            "seed": sample_seed,
-            "evaluation_num": evaluation_num,
-            "mask_id": mask_id,
-            "total_score": obj_result["total_score"],
-            "total_objective": obj_result["total_objective"],
-            "total_penalty": obj_result["total_penalty"],
-            "is_valid": obj_result["is_valid"],
-            "objective_breakdown": obj_result["objective_breakdown"],
-            "constraint_violations": obj_result["constraint_violations"],
-            "metrics": {k: v.value for k, v in eval_result.metrics.items()},
-            "warnings": eval_result.warnings,
-            "timestamp": eval_result.timestamp,
-        }
+        result = evaluate_design(
+            family=family,
+            params=params,
+            grid=self.search_space.grid,
+            objective_func=self.objective_func,
+            sample_seed=sample_seed,
+            evaluation_num=evaluation_num,
+        )
         
         self.history.append(result)
-        
         return result
     
     def run(self, budget: int) -> list[dict[str, Any]]:
@@ -172,18 +113,4 @@ class RandomSearchSampler:
         Returns:
             List of top k candidates sorted by score (descending)
         """
-        candidates = self.history
-        if valid_only:
-            candidates = [c for c in candidates if c["is_valid"]]
-        
-        if not candidates:
-            return []
-        
-        # Sort by total score (descending)
-        sorted_candidates = sorted(
-            candidates,
-            key=lambda x: x["total_score"],
-            reverse=True
-        )
-        
-        return sorted_candidates[:k]
+        return rank_candidates(self.history, k=k, valid_only=valid_only)

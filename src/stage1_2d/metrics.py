@@ -271,8 +271,23 @@ def compute_all_metrics(mask: np.ndarray, inlet_side: str = "left", outlet_side:
         definition=definitions["wetted_perimeter_proxy"]
     )
     
+    # Compute shared fluid area and single fluid distance transform
+    area = mask.sum()
+    if area > 0:
+        fluid_dist = ndimage.distance_transform_edt(mask)
+        fluid_distances = fluid_dist[mask > 0]
+        min_fluid = int(np.ceil(2 * fluid_distances.min()))
+        mean_fluid_dist = fluid_distances.mean()
+        fluid_dist_cv = (
+            float(fluid_distances.std() / mean_fluid_dist)
+            if mean_fluid_dist > 0
+            else None
+        )
+    else:
+        min_fluid = 0
+        fluid_dist_cv = None
+
     # Minimum feature sizes
-    min_fluid = find_minimum_feature_size(mask, is_fluid=True)
     results["min_fluid_feature_px"] = MetricResult(
         value=float(min_fluid),
         definition=definitions["min_fluid_feature_px"]
@@ -294,22 +309,27 @@ def compute_all_metrics(mask: np.ndarray, inlet_side: str = "left", outlet_side:
     # --- FLOW PROXY METRICS ---
     
     # Flow connectivity score
-    is_connected, num_components, _ = check_connectivity(mask)
+    is_connected, num_components, labeled = check_connectivity(mask)
     connectivity_score = 1.0 if is_connected else (1.0 / num_components if num_components > 0 else 0.0)
     results["flow_connectivity_score"] = MetricResult(
         value=connectivity_score,
         definition=definitions["flow_connectivity_score"]
     )
     
-    # Dead zone fraction
-    dead_zone_frac = compute_dead_zone_fraction(mask, inlet_side, outlet_side)
+    # Dead zone fraction (reuses 8-connected labels from check_connectivity)
+    dead_zone_frac = compute_dead_zone_fraction(
+        mask,
+        inlet_side,
+        outlet_side,
+        labeled=labeled,
+        num_components=num_components,
+    )
     results["dead_zone_fraction"] = MetricResult(
         value=dead_zone_frac,
         definition=definitions["dead_zone_fraction"]
     )
     
     # Hydraulic diameter proxy
-    area = mask.sum()
     perimeter = wetted_perimeter
     hydraulic_diam = (4.0 * area / perimeter) if perimeter > 0 else 0.0
     results["hydraulic_diameter_proxy"] = MetricResult(
@@ -333,7 +353,7 @@ def compute_all_metrics(mask: np.ndarray, inlet_side: str = "left", outlet_side:
     )
     
     # Maldistribution proxy
-    maldist = _compute_maldistribution_proxy(mask)
+    maldist = 0.0 if fluid_dist_cv is None else fluid_dist_cv
     results["maldistribution_proxy"] = MetricResult(
         value=maldist,
         definition=definitions["maldistribution_proxy"]
@@ -355,7 +375,9 @@ def compute_all_metrics(mask: np.ndarray, inlet_side: str = "left", outlet_side:
     )
     
     # Thermal path uniformity proxy
-    thermal_uniformity = _compute_thermal_path_uniformity_proxy(mask)
+    thermal_uniformity = (
+        0.0 if fluid_dist_cv is None else float(1.0 / (1.0 + fluid_dist_cv))
+    )
     results["thermal_path_uniformity_proxy"] = MetricResult(
         value=thermal_uniformity,
         definition=definitions["thermal_path_uniformity_proxy"]
@@ -389,56 +411,56 @@ def _compute_tortuosity_proxy(mask: np.ndarray, inlet_side: str, outlet_side: st
     return float(tortuosity_proxy)
 
 
-def _compute_maldistribution_proxy(mask: np.ndarray) -> float:
+def _compute_fluid_distance_cv(
+    mask: np.ndarray,
+    dist: np.ndarray | None = None,
+) -> float | None:
+    """Compute coefficient of variation of the fluid distance transform.
+
+    Returns None when there are no fluid pixels or the mean distance is non-positive.
+    """
+    if mask.sum() == 0:
+        return None
+
+    fluid_pixels = mask > 0
+    if fluid_pixels.sum() == 0:
+        return None
+
+    if dist is None:
+        dist = ndimage.distance_transform_edt(mask)
+
+    distances = dist[fluid_pixels]
+    mean_dist = distances.mean()
+    if mean_dist > 0:
+        return float(distances.std() / mean_dist)
+    return None
+
+
+def _compute_maldistribution_proxy(
+    mask: np.ndarray,
+    dist: np.ndarray | None = None,
+) -> float:
     """Compute maldistribution proxy.
     
     Based on variance in local flow channel width across the geometry.
     """
-    # Compute local channel width using distance transform
-    if mask.sum() == 0:
-        return 0.0
-    
-    dist = ndimage.distance_transform_edt(mask)
-    fluid_pixels = mask > 0
-    
-    if fluid_pixels.sum() == 0:
-        return 0.0
-    
-    # Coefficient of variation of distance field
-    distances = dist[fluid_pixels]
-    if distances.mean() > 0:
-        maldist_proxy = distances.std() / distances.mean()
-    else:
-        maldist_proxy = 0.0
-    
-    return float(maldist_proxy)
+    cv = _compute_fluid_distance_cv(mask, dist=dist)
+    return 0.0 if cv is None else cv
 
 
-def _compute_thermal_path_uniformity_proxy(mask: np.ndarray) -> float:
+def _compute_thermal_path_uniformity_proxy(
+    mask: np.ndarray,
+    dist: np.ndarray | None = None,
+) -> float:
     """Compute thermal path uniformity proxy.
     
     Based on variance in distance to nearest solid boundary.
     Lower variance = more uniform.
     """
-    if mask.sum() == 0:
+    cv = _compute_fluid_distance_cv(mask, dist=dist)
+    if cv is None:
         return 0.0
-    
-    # Distance to solid boundary for each fluid pixel
-    dist = ndimage.distance_transform_edt(mask)
-    fluid_pixels = mask > 0
-    
-    if fluid_pixels.sum() == 0:
-        return 0.0
-    
-    distances = dist[fluid_pixels]
-    if distances.mean() > 0:
-        # Uniformity score: 1 / (1 + coefficient of variation)
-        cv = distances.std() / distances.mean()
-        uniformity = 1.0 / (1.0 + cv)
-    else:
-        uniformity = 0.0
-    
-    return float(uniformity)
+    return float(1.0 / (1.0 + cv))
 
 
 def _compute_spreading_proxy(mask: np.ndarray) -> float:

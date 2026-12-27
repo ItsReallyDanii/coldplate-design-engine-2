@@ -20,56 +20,91 @@ def generate_straight_channel_3d(
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Generate 3D straight channel geometry aligned with the flow axis.
 
-    Channels are parallel slabs defined by their position along axis 0 (z),
-    spanning the full extent of axis 1 (y) and axis 2 (x / flow direction).
-    This ensures fluid connectivity from inlet (x=0) to outlet (x=-1).
-    
-    FIX (2026-04-29): Previously channels were created as slabs at specific
-    axis-2 (x) positions, which placed them PERPENDICULAR to the flow axis
-    defined in mesh_or_grid.get_inlet_outlet_faces. Channels had zero flow.
-    
+    By default (``orientation='vertical'``), channels are sliced along axis 1 (y),
+    spanning the full extent of axis 0 (z / heated-wall normal) and axis 2 (x / flow
+    direction). Every solid wall therefore forms a vertical microchannel fin spanning
+    axis 0 from ``x_min`` (index 0) to ``x_max`` (index ``resolution - 1``) in direct
+    contact with Stage 5's default heated wall at axis 0 index 0.
+
+    Setting ``orientation='horizontal'`` reproduces the legacy axis-0 slab layout for
+    controlled orientation ablations. Setting ``baseplate_voxels > 0`` adds a solid
+    conduction baseplate at axis 0 indices ``0..baseplate_voxels-1``.
+
     Args:
-        params: Parameters dict (must have 'num_channels', 'channel_width_fraction')
+        params: Parameters dict (must have 'num_channels', 'channel_width_fraction';
+            optional 'orientation' in {'vertical', 'horizontal'} defaulting to
+            'vertical', and optional 'baseplate_voxels' defaulting to 0)
         grid_config: Grid configuration
         height_mm: Height of extrusion in mm
         resolution: Grid resolution (nx=ny=nz=resolution)
-        
+
     Returns:
         3D binary volume (nz, ny, nx) where 1=fluid, 0=solid
         Metadata dictionary
     """
     nx = ny = nz = resolution
-    
+
     # Get parameters
     num_channels = int(params.get('num_channels', 3))
     channel_width_fraction = params.get('channel_width_fraction', 0.3)
-    
+
+    orientation_raw = params.get('orientation', 'vertical')
+    orientation = 'vertical' if orientation_raw is None else str(orientation_raw).strip().lower()
+    if orientation not in ('vertical', 'horizontal'):
+        raise ValueError(
+            f"Unsupported orientation: {orientation_raw!r}. Expected 'vertical' or 'horizontal'."
+        )
+
+    baseplate_raw = params.get('baseplate_voxels', 0)
+    baseplate_voxels = 0 if baseplate_raw is None else int(baseplate_raw)
+    if baseplate_voxels < 0 or baseplate_voxels >= nz:
+        raise ValueError(
+            f"Invalid baseplate_voxels={baseplate_voxels}; must satisfy 0 <= baseplate_voxels < {nz}."
+        )
+
     # Create 3D volume
     volume = np.zeros((nz, ny, nx), dtype=np.uint8)
-    
-    # Calculate channel pitch
-    pitch = nz / num_channels
-    channel_width_px = int(pitch * channel_width_fraction)
-    
-    # Generate channels as slabs in axis 0 (z), spanning all y and all x (flow axis)
-    for i in range(num_channels):
-        center = int((i + 0.5) * pitch)
-        half_width = channel_width_px // 2
-        z_start = max(0, center - half_width)
-        z_end = min(nz, center + half_width + 1)
-        
-        # Slab spans all y (axis 1) and all x (axis 2 = flow direction)
-        volume[z_start:z_end, :, :] = 1
-    
+
+    if orientation == 'vertical':
+        # Calculate channel pitch along axis 1 (y) so solid walls form vertical fins spanning axis 0
+        pitch = ny / num_channels
+        channel_width_px = int(pitch * channel_width_fraction)
+        for i in range(num_channels):
+            center = int((i + 0.5) * pitch)
+            half_width = channel_width_px // 2
+            y_start = max(0, center - half_width)
+            y_end = min(ny, center + half_width + 1)
+
+            # Channel spans all axis 0 (fin height) and all axis 2 (flow direction)
+            volume[:, y_start:y_end, :] = 1
+    else:
+        # Legacy ablation layout: slabs along axis 0, spanning all axis 1 and axis 2
+        pitch = nz / num_channels
+        channel_width_px = int(pitch * channel_width_fraction)
+        for i in range(num_channels):
+            center = int((i + 0.5) * pitch)
+            half_width = channel_width_px // 2
+            z_start = max(0, center - half_width)
+            z_end = min(nz, center + half_width + 1)
+
+            volume[z_start:z_end, :, :] = 1
+
+    # Optional solid conduction baseplate at x=0 (axis 0 indices 0..baseplate_voxels-1)
+    if baseplate_voxels > 0:
+        volume[:baseplate_voxels, :, :] = 0
+
     metadata = {
         'type': '3d_straight_channel',
         'num_channels': num_channels,
         'channel_width_fraction': channel_width_fraction,
+        'orientation': orientation,
+        'baseplate_voxels': baseplate_voxels,
+        'heated_face_normal_axis': 0,
         'height_mm': height_mm,
         'resolution': resolution,
         'dimensions': {'nx': nx, 'ny': ny, 'nz': nz}
     }
-    
+
     return volume, metadata
 
 
