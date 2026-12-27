@@ -257,7 +257,7 @@ def smoke_test():
         sys.exit(1)
     
     result = run_thermal_validation(
-        stage4_dir, output_dir, top_k=2, mode='smoke', baseplate_voxels=2
+        stage4_dir, output_dir, top_k=2, mode='smoke'
     )
     
     if result['status'] == 'success':

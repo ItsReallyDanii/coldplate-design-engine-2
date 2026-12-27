@@ -158,10 +158,11 @@ def solve_single_benchmark_candidate(
             "voxel_size_mm": VOXEL_SIZE_MM,
             "hydraulic_diameter_m": float(grid["hydraulic_diameter_m"]),
             "area_method": str(grid["area_method"]),
+            "interfacial_area_scale": float(grid["interfacial_area_scale"]),
         },
     }
-    v_eff, vel_eff, vx_mm, k_eff, h_eff = stage5_coupling._prepare_coupled_thermal_fields(
-        cand_input, bc5
+    v_eff, vel_eff, vx_mm, k_eff, h_eff, interfacial_area_scale = (
+        stage5_coupling._prepare_coupled_thermal_inputs(cand_input, bc5)
     )
     solver_bc = stage5_coupling._strip_baseplate_bc_keys(bc5)
     res_batch = stage5_solver.solve_thermal_fields_batch(
@@ -172,6 +173,7 @@ def solve_single_benchmark_candidate(
         unseen_heat_maps,
         convective_coefficient=h_eff,
         velocity=vel_eff,
+        interfacial_area_scale=interfacial_area_scale,
     )
 
     per_map_k = {

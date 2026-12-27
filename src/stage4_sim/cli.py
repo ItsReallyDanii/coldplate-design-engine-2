@@ -18,6 +18,20 @@ from stage4_sim import (
 )
 
 
+def _resolve_candidate_voxel_size_mm(candidate: dict, default: float = 0.1) -> float:
+    """Resolve physical voxel size (mm) from Stage 3 candidate metadata."""
+    meta = candidate.get('metadata') or {}
+    if meta.get('voxel_size_mm') is not None:
+        return float(meta['voxel_size_mm'])
+    height_mm = meta.get('total_package_height_mm') or meta.get('height_mm')
+    vol = candidate.get('volume')
+    if height_mm is not None and vol is not None and vol.shape[0] > 0:
+        # Only infer from height_mm when envelope metadata is explicitly present
+        if meta.get('envelope_mode') is not None or meta.get('total_package_height_mm') is not None:
+            return float(height_mm) / float(vol.shape[0])
+    return float(default)
+
+
 def run_smoke_test():
     """
     Run smoke test using Stage 3 smoke outputs.
@@ -57,6 +71,7 @@ def run_smoke_test():
             boundary_conditions=bc,
             output_dir=output_dir,
             config={'mode': 'smoke'},
+            voxel_size_mm=_resolve_candidate_voxel_size_mm(candidate),
             skip_non_converged=False,
         )
 
@@ -184,6 +199,7 @@ def run_full_simulation(
             boundary_conditions=bc,
             output_dir=output_dir,
             config=candidate_config,
+            voxel_size_mm=_resolve_candidate_voxel_size_mm(candidate),
             skip_non_converged=True,
         )
 

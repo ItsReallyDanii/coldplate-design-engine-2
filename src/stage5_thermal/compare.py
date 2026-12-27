@@ -11,6 +11,10 @@ from common.provenance import get_git_sha
 from stage4_sim import compare as stage4_compare
 from stage4_sim.compare import is_finite_number, _coerce_float
 from . import load_cases
+from ._pressure_cap import (
+    build_infeasible_record,
+    extract_stage5_result_pressure_cap_status,
+)
 
 # Strictly separated evidence tiers (re-exported from canonical stage4_sim.compare)
 EVIDENCE_TIER_DARCY = stage4_compare.EVIDENCE_TIER_DARCY
@@ -183,112 +187,6 @@ def _extract_heatmap_suite_signature(result: Dict[str, Any]) -> Optional[Tuple[A
     return None
 
 
-def _extract_pressure_cap_status(result: Dict[str, Any]) -> Dict[str, Any]:
-    """Extract normalized pressure-cap feasibility status from a Stage 5 result dict."""
-    prov = result.get('provenance', {}) if isinstance(result.get('provenance'), dict) else {}
-    s4_src = prov.get('stage4_source', {}) if isinstance(prov.get('stage4_source'), dict) else {}
-    s4_prov = s4_src.get('provenance', {}) if isinstance(s4_src.get('provenance'), dict) else {}
-    s4_sim = s4_prov.get('simulation', {}) if isinstance(s4_prov.get('simulation'), dict) else {}
-    s4_scaling = s4_sim.get('pumping_power_scaling', {}) if isinstance(s4_sim.get('pumping_power_scaling'), dict) else {}
-    s4_bc = s4_sim.get('boundary_conditions', {}) if isinstance(s4_sim.get('boundary_conditions'), dict) else {}
-
-    metrics = result.get('metrics', {}) if isinstance(result.get('metrics'), dict) else {}
-    met_si = metrics.get('solver_info', {}) if isinstance(metrics.get('solver_info'), dict) else {}
-    flow_q = metrics.get('flow_simulated_quantities', {}) if isinstance(metrics.get('flow_simulated_quantities'), dict) else {}
-    dp_dict = flow_q.get('pressure_drop', {}) if isinstance(flow_q.get('pressure_drop'), dict) else {}
-    bc = result.get('boundary_conditions', {}) if isinstance(result.get('boundary_conditions'), dict) else {}
-
-    # Measured uncapped pressure drop (Pa)
-    dp_pa = None
-    for val in (
-        result.get('pressure_drop_pa'),
-        dp_dict.get('pressure_drop_pa'),
-        s4_scaling.get('scaled_pressure_drop_pa'),
-    ):
-        if val is not None:
-            dp_pa = _coerce_float(val)
-            break
-
-    # Max pressure drop cap (Pa)
-    max_dp = None
-    for val in (
-        result.get('max_pressure_drop_pa'),
-        s4_src.get('max_pressure_drop_pa'),
-        met_si.get('max_pressure_drop_pa'),
-        dp_dict.get('max_pressure_drop_pa'),
-        s4_scaling.get('max_pressure_drop_pa'),
-        s4_bc.get('max_pressure_drop_pa'),
-        bc.get('max_pressure_drop_pa'),
-    ):
-        if val is not None:
-            max_dp = _coerce_float(val)
-            break
-
-    raw_exceeds = None
-    for val in (
-        result.get('exceeds_max_pressure_drop'),
-        s4_src.get('exceeds_max_pressure_drop'),
-        met_si.get('exceeds_max_pressure_drop'),
-        dp_dict.get('exceeds_max_pressure_drop'),
-        s4_scaling.get('exceeds_max_pressure_drop'),
-    ):
-        if val is not None:
-            raw_exceeds = bool(val)
-            break
-
-    raw_feasible = None
-    for val in (
-        result.get('pressure_cap_feasible'),
-        s4_src.get('pressure_cap_feasible'),
-        met_si.get('pressure_cap_feasible'),
-        dp_dict.get('pressure_cap_feasible'),
-        s4_scaling.get('pressure_cap_feasible'),
-    ):
-        if val is not None:
-            raw_feasible = bool(val)
-            break
-
-    computed_exceeds = (
-        is_finite_number(max_dp)
-        and is_finite_number(dp_pa)
-        and float(dp_pa) > float(max_dp)
-    )
-    exceeds = bool(
-        (raw_exceeds is True)
-        or (raw_feasible is False)
-        or computed_exceeds
-    )
-    feasible = not exceeds
-
-    return {
-        'pressure_drop_pa': dp_pa,
-        'max_pressure_drop_pa': max_dp,
-        'exceeds_max_pressure_drop': exceeds,
-        'pressure_cap_feasible': feasible,
-    }
-
-
-def _build_infeasible_record(result: Dict[str, Any], cap_status: Dict[str, Any]) -> Dict[str, Any]:
-    """Create a normalized infeasible candidate report entry."""
-    dp_pa = cap_status.get('pressure_drop_pa')
-    max_dp = cap_status.get('max_pressure_drop_pa')
-    if is_finite_number(dp_pa) and is_finite_number(max_dp):
-        reason = (
-            f"Uncapped pressure drop {float(dp_pa):.2f} Pa exceeds "
-            f"max_pressure_drop_pa ceiling {float(max_dp):.2f} Pa"
-        )
-    else:
-        reason = "Flagged pressure_cap_feasible=False / exceeds_max_pressure_drop=True"
-    return {
-        'candidate_id': result.get('candidate_id', 'unknown'),
-        'pressure_drop_pa': float(dp_pa) if is_finite_number(dp_pa) else dp_pa,
-        'max_pressure_drop_pa': float(max_dp) if is_finite_number(max_dp) else max_dp,
-        'exceeds_max_pressure_drop': True,
-        'pressure_cap_feasible': False,
-        'reason': reason,
-    }
-
-
 def verify_comparison_preconditions(
     results: List[Dict[str, Any]],
     pumping_power_rel_tol: float = 0.005
@@ -313,7 +211,7 @@ def verify_comparison_preconditions(
     errors: List[str] = []
 
     # Pressure-cap feasibility and ceiling validity (applies even for 1 candidate)
-    cap_statuses = [_extract_pressure_cap_status(r) for r in results]
+    cap_statuses = [extract_stage5_result_pressure_cap_status(r) for r in results]
     for r, st in zip(results, cap_statuses):
         cap = st['max_pressure_drop_pa']
         if cap is not None and (not is_finite_number(cap) or float(cap) <= 0.0):
@@ -1280,7 +1178,7 @@ def rank_candidates_by_thermal_performance(
     if exclude_infeasible:
         eligible = [
             r for r in results
-            if _extract_pressure_cap_status(r)['pressure_cap_feasible']
+            if extract_stage5_result_pressure_cap_status(r)['pressure_cap_feasible']
         ]
     else:
         eligible = list(results)
@@ -1374,7 +1272,7 @@ def compute_comparison_metrics(
 
     # Also verify cap ceiling consistency against any pre-excluded infeasible candidates
     if infeasible_candidates:
-        result_caps = [_extract_pressure_cap_status(r)['max_pressure_drop_pa'] for r in results]
+        result_caps = [extract_stage5_result_pressure_cap_status(r)['max_pressure_drop_pa'] for r in results]
         extra_caps = [
             _coerce_float(ic.get('max_pressure_drop_pa'))
             for ic in infeasible_candidates
@@ -1414,14 +1312,14 @@ def compute_comparison_metrics(
 
     max_dp_cap: Optional[float] = None
     for result in results:
-        cap_status = _extract_pressure_cap_status(result)
+        cap_status = extract_stage5_result_pressure_cap_status(result)
         if max_dp_cap is None and is_finite_number(cap_status['max_pressure_drop_pa']):
             max_dp_cap = float(cap_status['max_pressure_drop_pa'])
         if cap_status['pressure_cap_feasible']:
             feasible_results.append(result)
         else:
             cid = result.get('candidate_id', 'unknown')
-            excluded_by_id[cid] = _build_infeasible_record(result, cap_status)
+            excluded_by_id[cid] = build_infeasible_record(cid, cap_status)
 
     excluded_list = list(excluded_by_id.values())
 
