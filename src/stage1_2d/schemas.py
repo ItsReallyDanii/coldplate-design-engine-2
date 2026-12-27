@@ -4,7 +4,7 @@ Defines data structures for configuration, geometry parameters,
 metric results, and sweep outputs.
 """
 
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Any
 from enum import Enum
 

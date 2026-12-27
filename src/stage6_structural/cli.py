@@ -4,7 +4,6 @@ Command-line interface for Stage 6 structural screening.
 
 import os
 import sys
-import json
 import argparse
 import numpy as np
 from pathlib import Path

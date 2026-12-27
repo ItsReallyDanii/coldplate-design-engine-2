@@ -1,10 +1,10 @@
 """Tests for Stage 6 structural screening."""
 
+import json
 import pytest
 import os
 import sys
 import numpy as np
-import json
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
@@ -13,7 +13,6 @@ from stage6_structural import (
     material_models,
     manufacturability,
     screening,
-    metrics as metrics_module,
     compare as compare_module
 )
 

@@ -124,7 +124,6 @@ def compute_thermal_resistance(
     Returns:
         Dictionary with thermal resistance metrics
     """
-    from .boundary_conditions import resolve_bottom_heat_flux
 
     T_inlet = boundary_conditions.get('inlet_temperature_c', 25.0)
     

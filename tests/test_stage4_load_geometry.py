@@ -1,7 +1,6 @@
 """Tests for Stage 4 geometry loading."""
 
 import pytest
-import tempfile
 import os
 import sys
 import json
