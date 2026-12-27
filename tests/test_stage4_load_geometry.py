@@ -114,6 +114,7 @@ class TestGeometryLoading:
             json.dump(summary, f)
         
         # Create candidate directories and volume files
+        rng = np.random.default_rng(42)
         for i, prov in enumerate(summary['provenance_records']):
             candidate_dir = Path(prov['exports']['raw']).parent.parent
             candidate_dir.mkdir(parents=True, exist_ok=True)
@@ -121,7 +122,7 @@ class TestGeometryLoading:
             geometry_dir.mkdir(parents=True, exist_ok=True)
             
             # Create mock volume (20x20x20 with ~60% porosity)
-            volume = np.random.rand(20, 20, 20) < 0.6
+            volume = rng.random((20, 20, 20)) < 0.6
             volume = volume.astype(np.uint8)
             np.save(geometry_dir / 'volume.npy', volume)
             
