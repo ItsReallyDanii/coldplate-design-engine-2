@@ -3,13 +3,10 @@
 import argparse
 import csv
 import json
-import os
-import sys
+import struct
 from pathlib import Path
 
 import numpy as np
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from stage3_geometry import cli, promote
 
@@ -135,6 +132,19 @@ def _disconnected_serpentine_promoter(candidate, height_mm=2.0, resolution=20):
     return vol, metadata, None
 
 
+def _assert_valid_binary_stl(stl_path: Path) -> int:
+    """Assert that stl_path is a valid little-endian binary STL and return triangle count."""
+    raw = stl_path.read_bytes()
+    assert len(raw) >= 84
+    header = raw[:80]
+    assert len(header) == 80
+    assert not header.lstrip().lower().startswith(b"solid")
+    n_triangles = struct.unpack("<I", raw[80:84])[0]
+    assert n_triangles > 0
+    assert len(raw) == 84 + 50 * n_triangles
+    return n_triangles
+
+
 class TestRunSmoke:
     """Unit tests for stage3_geometry.cli.run_smoke."""
 
@@ -169,10 +179,16 @@ class TestRunSmoke:
 
         # Candidate artifacts exported; validation_report.json omitted in smoke mode
         cand1_dir = out_dir / "candidate_01_diamond_2d_s42"
-        assert (cand1_dir / "geometry/geometry.stl").exists()
+        cand1_stl = cand1_dir / "geometry/geometry.stl"
+        assert cand1_stl.exists()
+        _assert_valid_binary_stl(cand1_stl)
         assert (cand1_dir / "geometry/volume.npy").exists()
         assert (cand1_dir / "provenance.json").exists()
         assert not (cand1_dir / "validation/validation_report.json").exists()
+
+        cand2_stl = out_dir / "candidate_02_straight_channel_s43/geometry/geometry.stl"
+        assert cand2_stl.exists()
+        _assert_valid_binary_stl(cand2_stl)
 
         # Summary markdown and JSON created
         assert (out_dir / "summary.md").exists()
@@ -264,13 +280,19 @@ class TestRunPromote:
 
         # Candidate artifacts including validation_report.json written by run_promote
         cand1_dir = out_dir / "candidate_01_diamond_2d_s42"
-        assert (cand1_dir / "geometry/geometry.stl").exists()
+        cand1_stl = cand1_dir / "geometry/geometry.stl"
+        assert cand1_stl.exists()
+        _assert_valid_binary_stl(cand1_stl)
         assert (cand1_dir / "geometry/volume.npy").exists()
         assert (cand1_dir / "provenance.json").exists()
         val_report_path = cand1_dir / "validation/validation_report.json"
         assert val_report_path.exists()
         val_report = json.loads(val_report_path.read_text())
         assert 'results' in val_report and 'errors' in val_report
+
+        cand2_stl = out_dir / "candidate_02_straight_channel_s43/geometry/geometry.stl"
+        assert cand2_stl.exists()
+        _assert_valid_binary_stl(cand2_stl)
 
         # Summary markdown and JSON created
         assert (out_dir / "summary.md").exists()
@@ -319,3 +341,51 @@ class TestRunPromote:
         assert len(summary_json['provenance_records']) == 1
         assert summary_json['provenance_records'][0]['stage2_source']['family'] == 'serpentine_channel'
         assert summary_json['provenance_records'][0]['exports'] == {}
+
+    def test_promote_stl_binary_false_writes_ascii_stl(self, tmp_path):
+        csv_path = tmp_path / "stage2/best_candidates.csv"
+        out_dir = tmp_path / "stage3_ascii"
+        _write_stage2_csv(csv_path, [_diamond_row(1, 42)])
+
+        cfg_path = tmp_path / "promote_ascii.yaml"
+        cfg_path.write_text(
+            f"stage2_results: {csv_path}\n"
+            f"output_dir: {out_dir}\n"
+            "top_k: 1\n"
+            "resolution: 20\n"
+            "height_mm: 2.0\n"
+            "voxel_size_mm: 0.25\n"
+            "stl_binary: false\n"
+        )
+
+        rc = cli.run_promote(argparse.Namespace(config=str(cfg_path)))
+        assert rc == 0
+
+        stl_path = out_dir / "candidate_01_diamond_2d_s42/geometry/geometry.stl"
+        assert stl_path.exists()
+        text = stl_path.read_text()
+        assert text.startswith("solid geometry\n")
+        assert text.strip().endswith("endsolid geometry")
+
+    def test_promote_stl_binary_true_writes_binary_stl(self, tmp_path):
+        csv_path = tmp_path / "stage2/best_candidates.csv"
+        out_dir = tmp_path / "stage3_binary"
+        _write_stage2_csv(csv_path, [_diamond_row(1, 42)])
+
+        cfg_path = tmp_path / "promote_binary.yaml"
+        cfg_path.write_text(
+            f"stage2_results: {csv_path}\n"
+            f"output_dir: {out_dir}\n"
+            "top_k: 1\n"
+            "resolution: 20\n"
+            "height_mm: 2.0\n"
+            "voxel_size_mm: 0.25\n"
+            "stl_binary: true\n"
+        )
+
+        rc = cli.run_promote(argparse.Namespace(config=str(cfg_path)))
+        assert rc == 0
+
+        stl_path = out_dir / "candidate_01_diamond_2d_s42/geometry/geometry.stl"
+        assert stl_path.exists()
+        _assert_valid_binary_stl(stl_path)

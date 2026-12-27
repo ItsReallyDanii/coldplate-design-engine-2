@@ -2,11 +2,11 @@
 Provenance tracking for Stage 4 simulation.
 """
 
-import json
 from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
+from common.io import save_json
 from common.provenance import get_git_sha
 
 
@@ -92,5 +92,4 @@ def save_provenance(
         provenance_record: Provenance dictionary
         output_path: Path to output file
     """
-    with open(output_path, 'w') as f:
-        json.dump(provenance_record, f, indent=2)
+    save_json(provenance_record, output_path, log_label=None, create_parent=False)

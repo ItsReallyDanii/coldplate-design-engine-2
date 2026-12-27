@@ -1,11 +1,7 @@
 """Tests for Stage 4 metrics and comparison."""
 
 import pytest
-import os
-import sys
 import numpy as np
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from stage4_sim import mesh_or_grid, boundary_conditions, metrics, compare
 

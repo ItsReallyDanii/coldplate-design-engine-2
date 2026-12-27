@@ -15,12 +15,8 @@ channels as cross-sections in axis 2, perpendicular to flow. Fixed 2026-04-29.
 """
 
 import sys
-import os
 import numpy as np
 import pytest
-
-# Ensure src is importable
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stage3_geometry.channels3d import (
     generate_straight_channel_3d,

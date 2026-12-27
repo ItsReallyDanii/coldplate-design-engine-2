@@ -4,11 +4,10 @@ Handles loading Stage 2 candidates and saving Stage 3 outputs.
 """
 
 import csv
-import json
 import os
 from typing import Any
-from pathlib import Path
 
+from common.io import ensure_output_dir, save_json as _common_save_json, save_text
 from common.serialization import NumpyEncoder
 
 
@@ -102,36 +101,7 @@ def save_json(data: dict[str, Any], filepath: str):
         data: Dictionary to save
         filepath: Output file path
     """
-    os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    
-    with open(filepath, 'w') as f:
-        json.dump(data, f, indent=2, cls=NumpyEncoder)
-    
-    print(f"Saved JSON to {filepath}")
-
-
-def save_text(text: str, filepath: str):
-    """Save text to file.
-    
-    Args:
-        text: Text content
-        filepath: Output file path
-    """
-    os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    
-    with open(filepath, 'w') as f:
-        f.write(text)
-    
-    print(f"Saved text to {filepath}")
-
-
-def ensure_output_dir(output_dir: str):
-    """Ensure output directory exists.
-    
-    Args:
-        output_dir: Output directory path
-    """
-    Path(output_dir).mkdir(parents=True, exist_ok=True)
+    _common_save_json(data, filepath, cls=NumpyEncoder, log_label="JSON")
 
 
 def create_candidate_output_dir(base_dir: str, rank: int, family: str, seed: int) -> str:

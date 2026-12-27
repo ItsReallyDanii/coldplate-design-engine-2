@@ -3,10 +3,20 @@ I/O functions for Stage 6 structural screening.
 """
 
 import os
-import json
 from typing import Any
 
+from common.io import save_json as _common_save_json, save_text as _common_save_text
 from common.path_safety import safe_child_dir
+
+
+def _save_output_json(
+    output_dir: str,
+    filename: str,
+    payload: dict[str, Any],
+) -> None:
+    """Save a Stage 6 JSON payload into output_dir without logging or creating parents."""
+    filepath = os.path.join(output_dir, filename)
+    _common_save_json(payload, filepath, log_label=None, create_parent=False)
 
 
 def save_candidate_metrics(
@@ -26,9 +36,7 @@ def save_candidate_metrics(
     cand_dir.mkdir(parents=True, exist_ok=True)
     
     filepath = cand_dir / 'structural_metrics.json'
-    
-    with open(filepath, 'w') as f:
-        json.dump(metrics, f, indent=2)
+    _common_save_json(metrics, filepath, log_label=None, create_parent=False)
 
 
 def save_comparison_summary(
@@ -42,10 +50,7 @@ def save_comparison_summary(
         output_dir: Output directory path
         comparison: Comparison summary dictionary
     """
-    filepath = os.path.join(output_dir, 'structural_comparison.json')
-    
-    with open(filepath, 'w') as f:
-        json.dump(comparison, f, indent=2)
+    _save_output_json(output_dir, 'structural_comparison.json', comparison)
 
 
 def save_comparison_markdown(
@@ -60,9 +65,7 @@ def save_comparison_markdown(
         markdown_text: Markdown formatted text
     """
     filepath = os.path.join(output_dir, 'structural_comparison_summary.md')
-    
-    with open(filepath, 'w') as f:
-        f.write(markdown_text)
+    _common_save_text(markdown_text, filepath, log_label=None, create_parent=False)
 
 
 def save_stage6_summary(
@@ -76,10 +79,7 @@ def save_stage6_summary(
         output_dir: Output directory path
         summary: Summary dictionary
     """
-    filepath = os.path.join(output_dir, 'stage6_summary.json')
-    
-    with open(filepath, 'w') as f:
-        json.dump(summary, f, indent=2)
+    _save_output_json(output_dir, 'stage6_summary.json', summary)
 
 
 def save_run_manifest(
@@ -93,7 +93,4 @@ def save_run_manifest(
         output_dir: Output directory path
         manifest: Manifest dictionary
     """
-    filepath = os.path.join(output_dir, 'run_manifest.json')
-    
-    with open(filepath, 'w') as f:
-        json.dump(manifest, f, indent=2)
+    _save_output_json(output_dir, 'run_manifest.json', manifest)

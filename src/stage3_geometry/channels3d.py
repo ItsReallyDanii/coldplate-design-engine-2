@@ -63,33 +63,61 @@ def generate_straight_channel_3d(
     # Create 3D volume
     volume = np.zeros((nz, ny, nx), dtype=np.uint8)
 
-    def _fractional_channel_bounds(n_voxels: int, channel_idx: int, pitch: float) -> tuple[int, int]:
-        if channel_width_fraction <= 0.0:
-            return 0, 0
-        lo = (channel_idx + 0.5 * (1.0 - channel_width_fraction)) * pitch
-        hi = (channel_idx + 0.5 * (1.0 + channel_width_fraction)) * pitch
-        start = max(0, int(np.floor(lo + 0.5)))
-        end = min(n_voxels, int(np.floor(hi + 0.5)))
-        if end <= start:
-            center_idx = min(n_voxels - 1, max(0, int(np.floor((channel_idx + 0.5) * pitch))))
-            start = center_idx
-            end = min(n_voxels, center_idx + 1)
-        return start, end
+    def _allocate_channel_bounds(n_voxels: int) -> list:
+        if num_channels <= 0 or channel_width_fraction <= 0.0:
+            return []
+        if channel_width_fraction >= 1.0:
+            return [(0, n_voxels)]
+
+        target_fluid = int(np.floor(n_voxels * float(channel_width_fraction) + 0.5))
+        if target_fluid < num_channels and num_channels <= n_voxels:
+            target_fluid = num_channels
+        target_fluid = min(n_voxels, max(0, target_fluid))
+        total_solid = n_voxels - target_fluid
+
+        # Cumulative integer fluid widths summing exactly to target_fluid
+        cum_fluid = [
+            int(np.floor(k * target_fluid / num_channels + 0.5))
+            for k in range(num_channels + 1)
+        ]
+        fluid_widths = [cum_fluid[k + 1] - cum_fluid[k] for k in range(num_channels)]
+
+        # Cumulative integer solid widths summing exactly to total_solid
+        if total_solid == num_channels - 1:
+            # Exactly enough solid for 1-voxel interior walls between adjacent channels
+            solid_widths = [0] + [1] * (num_channels - 1)
+        else:
+            # Anti-correlated floor rounding keeps (w_i + s_i) aligned with pitch
+            cum_solid = [
+                int(np.floor(k * total_solid / num_channels))
+                for k in range(num_channels + 1)
+            ]
+            solid_widths = [cum_solid[k + 1] - cum_solid[k] for k in range(num_channels)]
+
+        bounds = []
+        offset = 0
+        for i in range(num_channels):
+            w_i = fluid_widths[i]
+            s_i = solid_widths[i]
+            if total_solid == num_channels - 1:
+                left_pad = s_i
+            else:
+                left_pad = (s_i + 1) // 2
+            start = offset + left_pad
+            end = min(n_voxels, start + w_i)
+            if end > start:
+                bounds.append((start, end))
+            offset += w_i + s_i
+        return bounds
 
     if orientation == 'vertical':
-        # Calculate channel pitch along axis 1 (y) so solid walls form vertical fins spanning axis 0
-        pitch = ny / num_channels
-        for i in range(num_channels):
-            y_start, y_end = _fractional_channel_bounds(ny, i, pitch)
-
+        # Calculate channel bounds along axis 1 (y) so solid walls form vertical fins spanning axis 0
+        for y_start, y_end in _allocate_channel_bounds(ny):
             # Channel spans all axis 0 (fin height) and all axis 2 (flow direction)
             volume[:, y_start:y_end, :] = 1
     else:
         # Legacy ablation layout: slabs along axis 0, spanning all axis 1 and axis 2
-        pitch = nz / num_channels
-        for i in range(num_channels):
-            z_start, z_end = _fractional_channel_bounds(nz, i, pitch)
-
+        for z_start, z_end in _allocate_channel_bounds(nz):
             volume[z_start:z_end, :, :] = 1
 
     # Optional solid conduction baseplate at x=0 (axis 0 indices 0..baseplate_voxels-1)

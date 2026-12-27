@@ -6,11 +6,13 @@ This runbook documents how `coldplate-design-engine-2` handles GitHub Actions bu
 
 `coldplate-design-engine-2` is currently a scientific CLI solver (`requirements.txt` and `setup.py` do not include an HTTP web framework). To keep `main` branch status accurate while preserving artifact verification:
 
-- The **`build`** job in `.github/workflows/main_coldplate-design-engine.yml` runs on every `push` to `main` and on `workflow_dispatch`. It verifies core `src` package imports, packages `dist/coldplate-design-engine.zip`, writes `dist/SHA256SUMS.txt`, attests build provenance via `actions/attest-build-provenance`, and uploads the `python-app` artifact.
-- The **`deploy`** job is gated and runs **only** when:
+- The read-only **`test`** job in `.github/workflows/main_coldplate-design-engine.yml` runs on every `push` to `main` and on `workflow_dispatch`. It installs `requirements-dev.txt`, installs the package in editable mode (`pip install -e . --no-deps`), and executes `python -m pytest tests/ -v --tb=short`. Failing commits stop here and produce zero build provenance attestations or uploaded deployment artifacts.
+- The **`build`** job (`needs: test`) runs only after `test` succeeds. It verifies core `src` package imports, packages `dist/coldplate-design-engine.zip`, writes `dist/SHA256SUMS.txt`, attests build provenance via `actions/attest-build-provenance`, and uploads the commit- and run-scoped `python-app-${{ github.sha }}-${{ github.run_id }}` artifact.
+- The **`deploy`** job (`needs: build`) is gated and runs **only** when:
   - triggered manually via `workflow_dispatch`, **or**
   - repository variable `AZURE_DEPLOY_ENABLED` is explicitly set to `'true'`.
-- On regular pushes to `main` (with `AZURE_DEPLOY_ENABLED` unset or not `'true'`), `build` completes with `success` and `deploy` is skipped cleanly.
+- Every job (`test`, `build`, `deploy`) sets an explicit `timeout-minutes` limit.
+- On regular pushes to `main` (with `AZURE_DEPLOY_ENABLED` unset or not `'true'`), `test` and `build` complete with `success` and `deploy` is skipped cleanly.
 
 ## 1. Audit and Configure the GitHub `production` Environment
 
@@ -22,7 +24,7 @@ Use `scripts/sync_production_environment.sh` to validate the workflow locally, a
 ./scripts/sync_production_environment.sh --check-local
 ```
 
-This validates `.github/workflows/main_coldplate-design-engine.yml` (deploy gating, least-privilege permissions, SHA-256 verification, provenance attestation, concurrency) and prints the required `production` environment policy and Entra ID federated credential parameters.
+This validates `.github/workflows/main_coldplate-design-engine.yml` (`test` pytest gate, `build` `needs: test`, job `timeout-minutes`, commit/run-scoped artifact naming, deploy gating, least-privilege permissions, SHA-256 verification, provenance attestation, concurrency) and prints the required `production` environment policy and Entra ID federated credential parameters.
 
 ### Live audit (read-only)
 
@@ -53,6 +55,20 @@ Applying configures the `production` environment with:
 - **`required_reviewers`**: at least one reviewer must approve before `deploy` runs.
 - **`deployment_branch_policy`**: `protected_branches: false`, `custom_branch_policies: true`, restricted exclusively to branch `main`.
 - **`can_admins_bypass`**: `false`.
+
+### Automated drift audit
+
+`.github/workflows/production-environment-drift-audit.yml` runs automatically on `pull_request` targeting `main` (executing `./scripts/sync_production_environment.sh --check-local`) and on `push` to `main` when `.github/workflows/main_coldplate-design-engine.yml`, `.github/workflows/production-environment-drift-audit.yml`, or `scripts/sync_production_environment.sh` changes, in addition to its daily `schedule` (`cron: "0 13 * * *"`) and manual `workflow_dispatch` triggers, using read-only `permissions: contents: read`. For `push`, `schedule`, and `workflow_dispatch` runs, it executes:
+
+```bash
+./scripts/sync_production_environment.sh --check --repo "${GITHUB_REPOSITORY}"
+```
+
+If live `production` environment protections drift, the workflow fails and prints the exact admin remediation commands (`gh auth login`, `./scripts/sync_production_environment.sh --apply`, `./scripts/sync_production_environment.sh --check`). To trigger an on-demand audit:
+
+```bash
+gh workflow run production-environment-drift-audit.yml --ref main
+```
 
 ## 2. Configure Microsoft Entra ID Federated Identity Credential
 
@@ -107,7 +123,7 @@ Once an HTTP entrypoint is ready and the Entra ID federated credential + `produc
 
    (Or run **Build and deploy Python app to Azure Web App - coldplate-design-engine** from the GitHub Actions UI via **Run workflow** on branch `main`.)
 
-2. Wait for the `build` job to complete and attest `dist/coldplate-design-engine.zip`.
+2. Wait for the `test` (`pytest`) and `build` jobs to complete and attest `dist/coldplate-design-engine.zip`.
 3. Approve the `production` environment deployment gate in GitHub Actions.
 4. Confirm `deploy` verifies `SHA256SUMS.txt`, authenticates with `azure/login`, and deploys to Azure Web App `coldplate-design-engine`.
 

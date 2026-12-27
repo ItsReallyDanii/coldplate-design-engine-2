@@ -24,7 +24,8 @@ import time
 def compute_conservative_face_velocities(
     volume: np.ndarray,
     velocity: dict[str, np.ndarray],
-    tol: float = 1e-10
+    tol: float = 1e-10,
+    direct_threshold: int = 2000,
 ) -> dict[str, Any]:
     """
     Construct discretely mass-conserving face velocities on fluid voxels.
@@ -39,6 +40,7 @@ def compute_conservative_face_velocities(
         volume: 3D boolean array (True=fluid, False=solid), shape (nx, ny, nz)
         velocity: Dictionary with 'vx', 'vy', 'vz' arrays of shape (nx, ny, nz)
         tol: Projection solver tolerance
+        direct_threshold: Maximum active fluid voxel count routed to direct SuperLU solve
 
     Returns:
         Dictionary containing:
@@ -148,7 +150,7 @@ def compute_conservative_face_velocities(
         ).tocsr()
         rhs_phi = -div0[active]
 
-        if n_active <= 25000:
+        if n_active <= direct_threshold:
             phi_active = splinalg.spsolve(L, rhs_phi)
         else:
             inv_diag = np.where(diag > 1e-30, 1.0 / diag, 1.0)
@@ -411,6 +413,21 @@ def prepend_solid_baseplate(
     return volume_padded, k_padded, h_padded, velocity_padded, n_bp, thickness_mm
 
 
+def _has_nonzero_flow(face_velocities: dict[str, Any] | None) -> bool:
+    """Return True if conservative face velocities carry nonzero inlet/outlet flow."""
+    if face_velocities is None:
+        return False
+    return bool(
+        np.any(np.abs(face_velocities['vz_in']) > 1e-15)
+        or np.any(np.abs(face_velocities['vz_out']) > 1e-15)
+    )
+
+
+def _should_use_direct_solver(solver_method: str, n: int) -> bool:
+    """Return True if a linear system of size n should use a direct sparse solve."""
+    return (solver_method == 'direct') or (solver_method == 'auto' and n <= 2000)
+
+
 def build_thermal_operator(
     volume: np.ndarray,
     voxel_size_mm: float,
@@ -478,12 +495,7 @@ def build_thermal_operator(
     if face_velocities is None and velocity is not None:
         face_velocities = compute_conservative_face_velocities(fluid, velocity)
 
-    has_flow = False
-    if face_velocities is not None:
-        has_flow = bool(
-            np.any(np.abs(face_velocities['vz_in']) > 1e-15)
-            or np.any(np.abs(face_velocities['vz_out']) > 1e-15)
-        )
+    has_flow = _has_nonzero_flow(face_velocities)
 
     # C-order flat index grid
     indices = np.arange(n, dtype=np.int64).reshape((nx, ny, nz))
@@ -671,7 +683,7 @@ def _solve_linear_system(
     lazy incomplete LU (spilu) and direct spsolve fallbacks for larger grids.
     """
     n = A.shape[0]
-    use_direct = (solver_method == 'direct') or (solver_method == 'auto' and n <= 2000)
+    use_direct = _should_use_direct_solver(solver_method, n)
 
     if use_direct:
         x = splinalg.spsolve(A, rhs)
@@ -735,6 +747,115 @@ def _solve_linear_system(
     return x, ok, 'direct_sparse_fallback', 1
 
 
+def _prepare_thermal_solve_context(
+    volume: np.ndarray,
+    thermal_conductivity: np.ndarray,
+    voxel_size_mm: float,
+    boundary_conditions: dict[str, Any] | None,
+    convective_coefficient: np.ndarray | None = None,
+    solver_params: dict[str, Any] | None = None,
+    velocity: dict[str, np.ndarray] | None = None,
+    zero_flux_base: bool = False,
+) -> dict[str, Any]:
+    """Parse solver/BC defaults, apply baseplate prepending and validation, and assemble A, rhs."""
+    params = solver_params if solver_params is not None else {}
+    tol = float(params.get('tol', 1e-6))
+    max_iter = int(params.get('max_iter', 2000))
+    solver_method = params.get('method', 'auto')
+
+    if zero_flux_base:
+        bc = dict(boundary_conditions or {})
+        bc.pop('heat_flux_map_w_m2', None)
+        bc.pop('heat_flux_map', None)
+        bc['heat_flux_w_m2'] = 0.0
+    else:
+        bc = boundary_conditions if boundary_conditions is not None else {}
+
+    T_inlet = float(bc.get('inlet_temperature_c', 25.0))
+    heated_face = bc.get('heated_face', 'x_min')
+
+    # Optionally prepend solid baseplate layers without mutating caller arrays
+    volume_eff, k_eff, h_eff, velocity_eff, bp_voxels, bp_thickness_mm = prepend_solid_baseplate(
+        volume=volume,
+        voxel_size_mm=voxel_size_mm,
+        thermal_conductivity=thermal_conductivity,
+        convective_coefficient=convective_coefficient,
+        velocity=velocity,
+        boundary_conditions=bc,
+    )
+
+    fluid = np.asarray(volume_eff, dtype=bool)
+    heated_face_fluid_frac, allow_fluid = validate_heated_face_solid(fluid, bc)
+    boundary_warning = (
+        _format_non_physical_boundary_warning(heated_face, heated_face_fluid_frac)
+        if (allow_fluid and heated_face_fluid_frac > 0.0)
+        else None
+    )
+
+    operator_start_time = time.time()
+
+    face_velocities = None
+    if velocity_eff is not None:
+        face_velocities = compute_conservative_face_velocities(fluid, velocity_eff)
+
+    A, rhs = build_thermal_operator(
+        fluid, voxel_size_mm, k_eff,
+        h_eff, bc,
+        velocity=velocity_eff, face_velocities=face_velocities,
+    )
+
+    return {
+        'fluid': fluid,
+        'tol': tol,
+        'max_iter': max_iter,
+        'solver_method': solver_method,
+        'T_inlet': T_inlet,
+        'heated_face': heated_face,
+        'face_velocities': face_velocities,
+        'A': A,
+        'rhs': rhs,
+        'heated_face_fluid_frac': heated_face_fluid_frac,
+        'baseplate_voxels_prepended': bp_voxels,
+        'baseplate_thickness_mm': bp_thickness_mm,
+        'allow_fluid_on_heated_face': allow_fluid,
+        'boundary_warning': boundary_warning,
+        'operator_start_time': operator_start_time,
+    }
+
+
+def _build_thermal_result(
+    ctx: dict[str, Any],
+    temperature: np.ndarray,
+    converged: bool,
+    solve_time_s: float,
+    residual: float,
+    solver: str,
+    iterations: int | None = None,
+) -> dict[str, Any]:
+    """Assemble the standardized Stage 5 thermal solve result dictionary."""
+    A = ctx['A']
+    result: dict[str, Any] = {
+        'temperature': temperature,
+        'converged': converged,
+        'solve_time_s': solve_time_s,
+        'residual': residual,
+        'solver': solver,
+    }
+    if iterations is not None:
+        result['iterations'] = iterations
+    result.update({
+        'face_velocities': ctx['face_velocities'],
+        'matrix_shape': A.shape,
+        'matrix_nnz': A.nnz,
+        'heated_face_fluid_frac': ctx['heated_face_fluid_frac'],
+        'baseplate_voxels_prepended': ctx['baseplate_voxels_prepended'],
+        'baseplate_thickness_mm': ctx['baseplate_thickness_mm'],
+        'allow_fluid_on_heated_face': ctx['allow_fluid_on_heated_face'],
+        'boundary_warning': ctx['boundary_warning'],
+    })
+    return result
+
+
 def solve_thermal_field(
     volume: np.ndarray,
     thermal_conductivity: np.ndarray,
@@ -766,84 +887,52 @@ def solve_thermal_field(
         - iterations: Iteration count
         - face_velocities: Conservative face velocity dict (or None)
     """
-    if solver_params is None:
-        solver_params = {}
-    if boundary_conditions is None:
-        boundary_conditions = {}
-
-    tol = float(solver_params.get('tol', 1e-6))
-    max_iter = int(solver_params.get('max_iter', 2000))
-    solver_method = solver_params.get('method', 'auto')
-    T_inlet = float(boundary_conditions.get('inlet_temperature_c', 25.0))
-    heated_face = boundary_conditions.get('heated_face', 'x_min')
-
-    # Optionally prepend solid baseplate layers without mutating caller arrays
-    volume_eff, k_eff, h_eff, velocity_eff, bp_voxels, bp_thickness_mm = prepend_solid_baseplate(
+    ctx = _prepare_thermal_solve_context(
         volume=volume,
-        voxel_size_mm=voxel_size_mm,
         thermal_conductivity=thermal_conductivity,
-        convective_coefficient=convective_coefficient,
-        velocity=velocity,
+        voxel_size_mm=voxel_size_mm,
         boundary_conditions=boundary_conditions,
+        convective_coefficient=convective_coefficient,
+        solver_params=solver_params,
+        velocity=velocity,
+        zero_flux_base=False,
     )
-
-    heated_face_fluid_frac, allow_fluid = validate_heated_face_solid(
-        volume_eff, boundary_conditions
-    )
-    boundary_warning = (
-        _format_non_physical_boundary_warning(heated_face, heated_face_fluid_frac)
-        if (allow_fluid and heated_face_fluid_frac > 0.0)
-        else None
-    )
-
-    start_time = time.time()
-
-    face_velocities = None
-    if velocity_eff is not None:
-        face_velocities = compute_conservative_face_velocities(volume_eff, velocity_eff)
-    # Build operator
-    A, rhs = build_thermal_operator(
-        volume_eff, voxel_size_mm, k_eff,
-        h_eff, boundary_conditions,
-        velocity=velocity_eff, face_velocities=face_velocities
-    )
+    fluid = ctx['fluid']
+    A = ctx['A']
+    rhs = ctx['rhs']
 
     # Solve linear system
-    x0 = np.full(volume_eff.size, T_inlet, dtype=np.float64)
+    x0 = np.full(fluid.size, ctx['T_inlet'], dtype=np.float64)
     try:
         T_flat, converged, used_solver, iterations = _solve_linear_system(
-            A, rhs, x0, solver_method=solver_method, tol=tol, max_iter=max_iter
+            A, rhs, x0,
+            solver_method=ctx['solver_method'],
+            tol=ctx['tol'],
+            max_iter=ctx['max_iter'],
         )
         residual = float(np.linalg.norm(A @ T_flat - rhs)) if converged else float('inf')
     except Exception as e:
         print(f"Warning: Thermal solver failed: {e}")
-        T_flat = np.zeros(volume_eff.size, dtype=np.float64)
+        T_flat = np.zeros(fluid.size, dtype=np.float64)
         converged = False
         used_solver = 'failed'
         iterations = 0
         residual = float('inf')
 
-    solve_time = time.time() - start_time
+    solve_time = time.time() - ctx['operator_start_time']
 
     # Reshape temperature field (C-order)
-    temperature = T_flat.reshape(volume_eff.shape)
+    temperature = T_flat.reshape(fluid.shape)
 
-    return {
-        'temperature': temperature,
-        'converged': converged,
-        'solve_time_s': solve_time,
-        'residual': residual,
-        'solver': used_solver,
-        'iterations': iterations,
-        'face_velocities': face_velocities,
-        'matrix_shape': A.shape,
-        'matrix_nnz': A.nnz,
-        'heated_face_fluid_frac': heated_face_fluid_frac,
-        'baseplate_voxels_prepended': bp_voxels,
-        'baseplate_thickness_mm': bp_thickness_mm,
-        'allow_fluid_on_heated_face': allow_fluid,
-        'boundary_warning': boundary_warning,
-    }
+    return _build_thermal_result(
+        ctx=ctx,
+        temperature=temperature,
+        converged=converged,
+        solve_time_s=solve_time,
+        residual=residual,
+        solver=used_solver,
+        iterations=iterations,
+    )
 
 
 def solve_thermal_fields_batch(
@@ -865,65 +954,32 @@ def solve_thermal_fields_batch(
     """
     from .boundary_conditions import resolve_bottom_heat_flux
 
-    if solver_params is None:
-        solver_params = {}
-
-    # Build base operator and zero-flux RHS
-    base_bc = dict(boundary_conditions or {})
-    base_bc.pop('heat_flux_map_w_m2', None)
-    base_bc.pop('heat_flux_map', None)
-    base_bc['heat_flux_w_m2'] = 0.0
-    heated_face = base_bc.get('heated_face', 'x_min')
-    T_inlet = float(base_bc.get('inlet_temperature_c', 25.0))
-
-    # Optionally prepend solid baseplate layers without mutating caller arrays
-    volume_eff, k_eff, h_eff, velocity_eff, bp_voxels, bp_thickness_mm = prepend_solid_baseplate(
+    ctx = _prepare_thermal_solve_context(
         volume=volume,
-        voxel_size_mm=voxel_size_mm,
         thermal_conductivity=thermal_conductivity,
+        voxel_size_mm=voxel_size_mm,
+        boundary_conditions=boundary_conditions,
         convective_coefficient=convective_coefficient,
+        solver_params=solver_params,
         velocity=velocity,
-        boundary_conditions=base_bc,
+        zero_flux_base=True,
     )
-
-    fluid = np.asarray(volume_eff, dtype=bool)
+    fluid = ctx['fluid']
     nx, ny, nz = fluid.shape
     dx = voxel_size_mm / 1000.0
+    T_inlet = ctx['T_inlet']
+    heated_face = ctx['heated_face']
+    tol = ctx['tol']
+    max_iter = ctx['max_iter']
+    solver_method = ctx['solver_method']
+    A = ctx['A']
+    rhs_base = ctx['rhs']
 
-    heated_face_fluid_frac, allow_fluid = validate_heated_face_solid(fluid, base_bc)
-    boundary_warning = (
-        _format_non_physical_boundary_warning(heated_face, heated_face_fluid_frac)
-        if (allow_fluid and heated_face_fluid_frac > 0.0)
-        else None
-    )
-
-    tol = float(solver_params.get('tol', 1e-6))
-    max_iter = int(solver_params.get('max_iter', 2000))
-    solver_method = solver_params.get('method', 'auto')
-
-    face_velocities = None
-    if velocity_eff is not None:
-        face_velocities = compute_conservative_face_velocities(fluid, velocity_eff)
-
-    has_flow = False
-    if face_velocities is not None:
-        has_flow = bool(
-            np.any(np.abs(face_velocities['vz_in']) > 1e-15)
-            or np.any(np.abs(face_velocities['vz_out']) > 1e-15)
-        )
-
-    A, rhs_base = build_thermal_operator(
-        fluid, voxel_size_mm, k_eff,
-        h_eff, base_bc,
-        velocity=velocity_eff, face_velocities=face_velocities
-    )
-
-    use_direct = (solver_method == 'direct') or (solver_method == 'auto' and A.shape[0] <= 2000)
+    has_flow = _has_nonzero_flow(ctx['face_velocities'])
+    use_direct = _should_use_direct_solver(solver_method, A.shape[0])
 
     lu = None
-    if (solver_method == 'direct' and A.shape[0] <= 25000) or (
-        solver_method == 'auto' and A.shape[0] <= 2000
-    ):
+    if use_direct and A.shape[0] <= 25000:
         try:
             lu = splinalg.splu(A.tocsc())
         except Exception:
@@ -961,8 +1017,9 @@ def solve_thermal_fields_batch(
                 T_flat = lu.solve(rhs_map)
                 converged = bool(np.all(np.isfinite(T_flat)))
                 used_solver = 'direct_sparse_lu'
+                iterations = 1
             else:
-                T_flat, converged, used_solver, _ = _solve_linear_system(
+                T_flat, converged, used_solver, iterations = _solve_linear_system(
                     A, rhs_map, x0, solver_method=solver_method, tol=tol, max_iter=max_iter,
                     preconditioner=preconditioner, ilu_cache=ilu_cache
                 )
@@ -972,23 +1029,18 @@ def solve_thermal_fields_batch(
             T_flat = np.zeros(fluid.size, dtype=np.float64)
             converged = False
             used_solver = 'failed'
+            iterations = 0
             residual = float('inf')
 
         solve_time = time.time() - start_time
-        results[map_id] = {
-            'temperature': T_flat.reshape(fluid.shape),
-            'converged': converged,
-            'solve_time_s': solve_time,
-            'residual': residual,
-            'solver': used_solver,
-            'face_velocities': face_velocities,
-            'matrix_shape': A.shape,
-            'matrix_nnz': A.nnz,
-            'heated_face_fluid_frac': heated_face_fluid_frac,
-            'baseplate_voxels_prepended': bp_voxels,
-            'baseplate_thickness_mm': bp_thickness_mm,
-            'allow_fluid_on_heated_face': allow_fluid,
-            'boundary_warning': boundary_warning,
-        }
+        results[map_id] = _build_thermal_result(
+            ctx=ctx,
+            temperature=T_flat.reshape(fluid.shape),
+            converged=converged,
+            solve_time_s=solve_time,
+            residual=residual,
+            solver=used_solver,
+            iterations=iterations,
+        )
 
     return results

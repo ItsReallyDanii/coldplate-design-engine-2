@@ -25,6 +25,92 @@ DEFAULT_FINE_GRID_MM = 0.40
 DEFAULT_COARSE_CELLS: tuple[int, int, int] = (40, 40, 8)
 DEFAULT_FINE_CELLS: tuple[int, int, int] = (50, 50, 10)
 
+# Reynolds-regime turbulence selection constants (canonical thresholds shared with cht_gate)
+RE_TRANSITIONAL_MIN = cht_gate.EXTERNAL_CHT_RE_TRANSITIONAL_MIN  # 2100.0
+RE_TURBULENT_MIN = cht_gate.EXTERNAL_CHT_RE_TURBULENT_MIN        # 4000.0
+TURBULENCE_MODEL_LAMINAR = "laminar"
+TURBULENCE_MODEL_KOMEGA_SST = "kOmegaSST"
+VALID_TURBULENCE_MODELS = cht_gate.EXTERNAL_CHT_VALID_TURBULENCE_MODELS
+MAX_WALL_Y_PLUS_TURBULENT = cht_gate.EXTERNAL_CHT_MAX_WALL_Y_PLUS  # 1.0
+
+# Calibrated bulk Reynolds numbers at P_pump = 0.15 W grounded in OpenFOAM CHT audits
+# (straight_ch_10_d50: 4,551-5,317; straight_ch_20_d50: 1,941-2,197; diamond_p3_t00: 1,046-1,048).
+_REFERENCE_RE_AT_0P15W: dict[str, float] = {
+    "straight_ch_10_d50": 4713.0,
+    "straight_ch_12_d50": 3800.0,
+    "straight_ch_20_d50": 2197.0,
+    "primitive_p4_t00": 1480.0,
+    "gyroid_p3_t00": 1250.0,
+    "diamond_p3_t00": 1047.0,
+    "diamond_p4_t00": 820.0,
+}
+_REFERENCE_POWER_W = 0.15
+_RE_POWER_SCALING_EXPONENT = 0.42
+
+
+def estimate_candidate_reynolds_number(
+    candidate_id: str,
+    target_pumping_power_w: float,
+) -> float:
+    """
+    Deterministically estimate bulk Reynolds number for a supported CHT candidate
+    at ``target_pumping_power_w`` (W) on the locked 20 mm x 20 mm x 4 mm domain.
+    """
+    if candidate_id not in cht_gate.SUPPORTED_CHT_GEOMETRIES:
+        raise ValueError(
+            f"Unsupported CHT protocol candidate '{candidate_id}'. "
+            f"Expected one of {cht_gate.SUPPORTED_CHT_GEOMETRIES}."
+        )
+    if (
+        not stage4_compare.is_finite_number(target_pumping_power_w)
+        or float(target_pumping_power_w) <= 0.0
+    ):
+        raise ValueError(
+            f"target_pumping_power_w must be a finite positive number, got {target_pumping_power_w!r}"
+        )
+
+    re_ref = _REFERENCE_RE_AT_0P15W[candidate_id]
+    scale = (float(target_pumping_power_w) / _REFERENCE_POWER_W) ** _RE_POWER_SCALING_EXPONENT
+    return round(float(re_ref * scale), 2)
+
+
+def select_turbulence_model(reynolds_number: float) -> dict[str, Any]:
+    """
+    Deterministic Reynolds-regime turbulence model selector for OpenFOAM CHT:
+    - ``Re < 2100`` -> ``laminar``, ``transitional_sensitivity_required = False``, ``max_wall_y_plus_target = None``
+    - ``2100 <= Re < 4000`` -> ``kOmegaSST``, ``transitional_sensitivity_required = True``, ``max_wall_y_plus_target = 1.0``
+    - ``Re >= 4000`` -> ``kOmegaSST``, ``transitional_sensitivity_required = False``, ``max_wall_y_plus_target = 1.0``
+    """
+    if not stage4_compare.is_finite_number(reynolds_number) or float(reynolds_number) < 0.0:
+        raise ValueError(
+            f"reynolds_number must be a finite non-negative number, got {reynolds_number!r}"
+        )
+
+    re_val = float(reynolds_number)
+    if re_val < RE_TRANSITIONAL_MIN:
+        return {
+            "estimated_reynolds_number": re_val,
+            "flow_regime": "laminar",
+            "turbulence_model": TURBULENCE_MODEL_LAMINAR,
+            "max_wall_y_plus_target": None,
+            "transitional_sensitivity_required": False,
+        }
+    if re_val < RE_TURBULENT_MIN:
+        return {
+            "estimated_reynolds_number": re_val,
+            "flow_regime": "transitional",
+            "turbulence_model": TURBULENCE_MODEL_KOMEGA_SST,
+            "max_wall_y_plus_target": float(MAX_WALL_Y_PLUS_TURBULENT),
+            "transitional_sensitivity_required": True,
+        }
+    return {
+        "estimated_reynolds_number": re_val,
+        "flow_regime": "turbulent",
+        "turbulence_model": TURBULENCE_MODEL_KOMEGA_SST,
+        "max_wall_y_plus_target": float(MAX_WALL_Y_PLUS_TURBULENT),
+        "transitional_sensitivity_required": False,
+    }
+
 
 def build_openfoam_cht_protocol(
     include_high_power_0p50w: bool = False,
@@ -51,20 +137,26 @@ def build_openfoam_cht_protocol(
     regimes: dict[str, dict[str, Any]] = {}
     for key in regime_keys:
         cfg = stage5_compare.POWER_REGIME_DEFAULTS[key]
+        target_p_w = float(cfg["target_pumping_power_w"])
+        candidate_turbulence_specs = {
+            cid: select_turbulence_model(estimate_candidate_reynolds_number(cid, target_p_w))
+            for cid in candidates
+        }
         regimes[key] = {
             "regime_id": key,
-            "target_pumping_power_w": float(cfg["target_pumping_power_w"]),
+            "target_pumping_power_w": target_p_w,
             "pumping_power_tolerance": float(cfg["pumping_power_tolerance"]),
             "max_pressure_drop_pa": float(cfg["max_pressure_drop_pa"]),
             "reference_candidate_id": str(cfg["reference_candidate_id"]),
             "candidates": list(candidates),
+            "candidate_turbulence_specs": candidate_turbulence_specs,
             "unseen_heat_maps": list(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
             "n_simulations_per_grid": len(candidates) * len(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
             "n_simulations_two_grid": 2 * len(candidates) * len(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
         }
 
     return {
-        "protocol_version": "1.0.0",
+        "protocol_version": "1.1.0",
         "protocol_id": "openfoam_chtMultiRegionFoam_2regime_falsification",
         "solver": OPENFOAM_SOLVER,
         "evidence_tier": stage5_compare.EVIDENCE_TIER_CHT,
@@ -87,7 +179,17 @@ def build_openfoam_cht_protocol(
             "fluid": {
                 "type": "fluid",
                 "thermophysical_model": "heRhoThermo<pureMixture<constTransport<hConstThermo<rhoConst>>>>",
-                "turbulence_model": "laminar_or_kOmegaSST_lowRe",
+                "turbulence_model": "reynolds_regime_selected",
+                "turbulence_selection_rule": {
+                    "laminar_max_re_exclusive": float(RE_TRANSITIONAL_MIN),
+                    "transitional_re_range": [float(RE_TRANSITIONAL_MIN), float(RE_TURBULENT_MIN)],
+                    "turbulent_min_re_inclusive": float(RE_TURBULENT_MIN),
+                    "laminar_model": TURBULENCE_MODEL_LAMINAR,
+                    "transitional_model": TURBULENCE_MODEL_KOMEGA_SST,
+                    "turbulent_model": TURBULENCE_MODEL_KOMEGA_SST,
+                    "transitional_sensitivity_required": True,
+                    "max_wall_y_plus_turbulent": float(MAX_WALL_Y_PLUS_TURBULENT),
+                },
                 "inlet_bc": {"U": "flowRateInletVelocity_or_fixedPressure", "T": "fixedValue 298.15 K"},
                 "outlet_bc": {"p_rgh": "fixedValue 0 Pa", "U": "zeroGradient", "T": "zeroGradient"},
                 "interface_bc": {"T": "compressible::turbulentTemperatureCoupledBaffleMixed"},
@@ -124,6 +226,9 @@ def build_openfoam_cht_protocol(
             "W_reference_minus_candidate_k",
             "pumping_power_error_pct",
             "grid_independence_error_pct",
+            "turbulence_model",
+            "reynolds_number",
+            "max_wall_y_plus",
             "per_map_decisions",
             "cht_falsification_verdict",
         ],
@@ -135,6 +240,7 @@ def generate_openfoam_case_spec(
     target_pumping_power_w: float,
     heat_map_name: str,
     grid_level: str = "fine",
+    estimated_reynolds_number: float | None = None,
 ) -> dict[str, Any]:
     """Generate a single-case OpenFOAM ``chtMultiRegionFoam`` run specification."""
     if candidate_id not in cht_gate.SUPPORTED_CHT_GEOMETRIES:
@@ -146,6 +252,12 @@ def generate_openfoam_case_spec(
 
     regime_id, ref_id = stage5_compare.select_power_regime_reference(target_pumping_power_w)
     grid = DEFAULT_FINE_CELLS if grid_level == "fine" else DEFAULT_COARSE_CELLS
+    re_est = (
+        float(estimated_reynolds_number)
+        if estimated_reynolds_number is not None
+        else estimate_candidate_reynolds_number(candidate_id, float(target_pumping_power_w))
+    )
+    turb_spec = select_turbulence_model(re_est)
 
     return {
         "case_id": f"{candidate_id}_{regime_id}_{heat_map_name}_{grid_level}",
@@ -159,6 +271,11 @@ def generate_openfoam_case_spec(
         "heat_map_name": heat_map_name,
         "grid_level": grid_level,
         "grid_cells": list(grid),
+        "estimated_reynolds_number": turb_spec["estimated_reynolds_number"],
+        "flow_regime": turb_spec["flow_regime"],
+        "turbulence_model": turb_spec["turbulence_model"],
+        "max_wall_y_plus_target": turb_spec["max_wall_y_plus_target"],
+        "transitional_sensitivity_required": turb_spec["transitional_sensitivity_required"],
         "conditions": {
             **dict(load_cases.LOCKED_BENCHMARK_CONDITIONS),
             "pumping_power_w": float(target_pumping_power_w),

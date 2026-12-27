@@ -2,15 +2,11 @@
 
 import importlib.util
 import json
-import sys
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
 import pytest
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from stage4_cfd import cht_gate
 from stage4_sim import boundary_conditions as s4_bc
@@ -20,6 +16,8 @@ from stage5_thermal import boundary_conditions as s5_bc
 from stage5_thermal import compare as stage5_compare
 from stage5_thermal import coupling as stage5_coupling
 from stage5_thermal import load_cases as stage5_load_cases
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _load_script_module(script_name: str):
