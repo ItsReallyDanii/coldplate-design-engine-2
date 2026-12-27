@@ -1,0 +1,145 @@
+"""Tests for declarative main branch ruleset and drift-check script."""
+
+import json
+import subprocess
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = REPO_ROOT / "scripts" / "sync_main_ruleset.sh"
+RULESET = REPO_ROOT / ".github" / "rulesets" / "main.json"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+
+
+def test_local_ruleset_matches_ci_workflow():
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--check-local"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "pytest" in result.stdout
+
+
+def test_local_ruleset_fails_when_check_name_diverges(tmp_path):
+    bad_ruleset = json.loads(RULESET.read_text(encoding="utf-8"))
+    for rule in bad_ruleset["rules"]:
+        if rule["type"] == "required_status_checks":
+            rule["parameters"]["required_status_checks"] = [
+                {"context": "wrong-check-name"}
+            ]
+
+    bad_path = tmp_path / "main.json"
+    bad_path.write_text(json.dumps(bad_ruleset), encoding="utf-8")
+
+    result = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "--check-local",
+            "--ruleset-file",
+            str(bad_path),
+            "--workflow-file",
+            str(WORKFLOW),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "wrong-check-name" in result.stderr
+
+
+def test_live_drift_check_passes_for_active_strict_ruleset(tmp_path):
+    live_rules = [
+        {"type": "deletion"},
+        {"type": "non_fast_forward"},
+        {"type": "pull_request", "parameters": {"required_approving_review_count": 0}},
+        {
+            "type": "required_status_checks",
+            "parameters": {
+                "strict_required_status_checks_policy": True,
+                "required_status_checks": [{"context": "pytest"}],
+            },
+        },
+    ]
+    live_rules_path = tmp_path / "live_rules.json"
+    live_rules_path.write_text(json.dumps(live_rules), encoding="utf-8")
+    live_repo_path = tmp_path / "live_repo.json"
+    live_repo_path.write_text(json.dumps({"allow_auto_merge": True}), encoding="utf-8")
+
+    result = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "--check",
+            "--live-rules-file",
+            str(live_rules_path),
+            "--live-repo-file",
+            str(live_repo_path),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_live_drift_check_fails_when_non_strict_or_empty(tmp_path):
+    empty_rules_path = tmp_path / "empty_rules.json"
+    empty_rules_path.write_text("[]", encoding="utf-8")
+    live_repo_path = tmp_path / "live_repo.json"
+    live_repo_path.write_text(json.dumps({"allow_auto_merge": True}), encoding="utf-8")
+
+    result = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "--check",
+            "--live-rules-file",
+            str(empty_rules_path),
+            "--live-repo-file",
+            str(live_repo_path),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+
+    non_strict_rules = [
+        {"type": "deletion"},
+        {"type": "non_fast_forward"},
+        {"type": "pull_request"},
+        {
+            "type": "required_status_checks",
+            "parameters": {
+                "strict_required_status_checks_policy": False,
+                "required_status_checks": [{"context": "pytest"}],
+            },
+        },
+    ]
+    non_strict_path = tmp_path / "non_strict_rules.json"
+    non_strict_path.write_text(json.dumps(non_strict_rules), encoding="utf-8")
+
+    result_non_strict = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "--check",
+            "--live-rules-file",
+            str(non_strict_path),
+            "--live-repo-file",
+            str(live_repo_path),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result_non_strict.returncode != 0
+    assert "strict_required_status_checks_policy" in result_non_strict.stderr

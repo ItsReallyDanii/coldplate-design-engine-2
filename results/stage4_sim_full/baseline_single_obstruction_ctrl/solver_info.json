@@ -1,0 +1,17 @@
+{
+  "converged": true,
+  "iterations": 88,
+  "solve_time_s": 0.3823208808898926,
+  "tolerance": 1e-06,
+  "pumping_power_scaling": {
+    "enabled": false,
+    "target_pumping_power_w": null,
+    "reference_pressure_drop_pa": 1000.0,
+    "reference_flow_rate_m3_s": 0.002834359113513061,
+    "reference_pumping_power_w": 2.8343591135130612,
+    "scale_factor": 1.0,
+    "scaled_pressure_drop_pa": 1000.0,
+    "scaled_flow_rate_m3_s": 0.002834359113513061,
+    "scaled_pumping_power_w": 2.8343591135130612
+  }
+}

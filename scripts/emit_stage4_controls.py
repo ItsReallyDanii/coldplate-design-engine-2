@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from stage4_sim import (
     boundary_conditions,
+    io,
     mesh_or_grid,
     metrics,
     solver,
@@ -190,7 +191,12 @@ def build_control_provenance(
             "metadata": {
                 "candidate_id": candidate_id,
                 "control": True,
+                "type": geometry_type,
                 "geometry_type": geometry_type,
+                "dimensions": {"nx": nx, "ny": ny, "nz": nz},
+                "resolution": max(nx, ny, nz),
+                "height_mm": nz * VOXEL_SIZE_MM,
+                "porosity": round(porosity, 6),
                 "description": geometry_description,
             },
         },
@@ -200,6 +206,8 @@ def build_control_provenance(
                 "voxel_size_mm": grid["voxel_size_mm"],
                 "domain_size_mm": list(grid["domain_size_mm"]),
                 "porosity": float(grid["porosity"]),
+                "hydraulic_diameter_m": float(grid["hydraulic_diameter_m"]),
+                "k_fluid_m2": float(grid["k_fluid_m2"]),
             },
             "boundary_conditions": bc,
             "solver": {
@@ -260,11 +268,24 @@ def run_control(
     out_dir = OUTPUT_DIR / name
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Save velocity_field.npz (same format as existing candidates)
-    vel = sim_result["velocity"]
-    vel_path = out_dir / "velocity_field.npz"
-    np.savez_compressed(str(vel_path), vx=vel["vx"], vy=vel["vy"], vz=vel["vz"])
-    print(f"  Saved: {vel_path}  shape={vel['vx'].shape}")
+    # Save complete Stage 4 candidate artifacts (metrics.json, solver_info.json,
+    # pressure_field.npy, velocity_field.npz) using the standard Stage 4 I/O helper.
+    result_bundle = {
+        "candidate_id": name,
+        "grid": grid,
+        "boundary_conditions": bc,
+        "simulation_result": sim_result,
+        "metrics": metric_results,
+    }
+    saved_paths = io.save_candidate_results(result_bundle, OUTPUT_DIR, name)
+    vel_path = Path(saved_paths["velocity_field"])
+    pressure_path = Path(saved_paths["pressure_field"])
+    metrics_path = Path(saved_paths["metrics"])
+    solver_info_path = Path(saved_paths["solver_info"])
+    print(f"  Saved: {vel_path}  shape={sim_result['velocity']['vx'].shape}")
+    print(f"  Saved: {pressure_path}")
+    print(f"  Saved: {metrics_path}")
+    print(f"  Saved: {solver_info_path}")
 
     # Build and save provenance.json
     prov_record = build_control_provenance(
@@ -283,9 +304,15 @@ def run_control(
         json.dump(prov_record, f, indent=2)
     print(f"  Saved: {prov_path}")
 
-    # Verify both files exist
-    assert vel_path.exists(), f"MISSING: {vel_path}"
-    assert prov_path.exists(), f"MISSING: {prov_path}"
+    # Verify all required files exist
+    for required_path in (
+        pressure_path,
+        vel_path,
+        metrics_path,
+        solver_info_path,
+        prov_path,
+    ):
+        assert required_path.exists(), f"MISSING: {required_path}"
 
     # Quick verification
     vf = np.load(str(vel_path), allow_pickle=False)

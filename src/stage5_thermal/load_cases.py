@@ -20,6 +20,50 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from common.path_safety import safe_child_dir
 from stage3_geometry import channels3d, tpms3d
+from stage4_sim.compare import is_finite_number
+
+
+def _reject_non_finite_json_constant(token: str) -> Any:
+    """Reject bare JSON NaN/Infinity/-Infinity tokens during json.load."""
+    raise ValueError(f"Non-finite JSON numeric constant is forbidden: {token!r}")
+
+
+def _require_finite_float(val: Any, field_name: str, context: str) -> float:
+    """Convert val to a finite float or raise ValueError."""
+    if isinstance(val, (bool, np.bool_)) or val is None:
+        raise ValueError(f"{context} has invalid non-numeric '{field_name}': {val!r}")
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"{context} has invalid numeric '{field_name}': {val!r}"
+        ) from exc
+    if not is_finite_number(parsed):
+        raise ValueError(f"{context} has non-finite '{field_name}': {val!r}")
+    return parsed
+
+
+def _validate_conditions_finite(conditions: Any, context: str) -> None:
+    """Validate that numeric fields in a benchmark conditions dict are finite."""
+    if not isinstance(conditions, dict):
+        return
+    if "size_mm" in conditions and conditions["size_mm"] is not None:
+        size = conditions["size_mm"]
+        if not isinstance(size, (list, tuple)):
+            raise ValueError(f"{context} has invalid 'conditions.size_mm': {size!r}")
+        for idx, dim in enumerate(size):
+            _require_finite_float(dim, f"conditions.size_mm[{idx}]", context)
+    for key in (
+        "k_solid_w_m_k",
+        "inlet_temperature_c",
+        "total_heat_load_w",
+        "pumping_power_w",
+        "max_pressure_drop_pa",
+        "pumping_power_tolerance",
+    ):
+        if key in conditions and conditions[key] is not None:
+            _require_finite_float(conditions[key], f"conditions.{key}", context)
+
 
 # Locked physical & operating conditions for equal-power shifting-hotspot evaluation
 LOCKED_BENCHMARK_CONDITIONS: Dict[str, Any] = {
@@ -241,7 +285,15 @@ def extract_per_map_temperatures(
             f"Candidate '{candidate.get('candidate_id', 'unknown')}' missing unseen heat maps: {missing}"
         )
 
-    return {m: float(per_map[m]) for m in required_maps}
+    cid = candidate.get("candidate_id", "unknown")
+    result: Dict[str, float] = {}
+    for m in required_maps:
+        result[m] = _require_finite_float(
+            per_map[m],
+            f"per_map_temperatures_k.{m}",
+            f"Candidate '{cid}'",
+        )
+    return result
 
 
 DEFAULT_REFERENCE_BENCHMARK_PATH = (
@@ -279,19 +331,30 @@ def _make_benchmark_candidate(
             f"Candidate '{candidate_id}' missing required unseen heat maps: {missing}"
         )
 
-    q_m3_s = q_lpm / 60000.0
+    ctx = f"Candidate '{candidate_id}'"
+    w_unseen_f = _require_finite_float(w_unseen_k, "W_unseen_k", ctx)
+    dp_pa_f = _require_finite_float(dp_pa, "pressure_drop_pa", ctx)
+    q_lpm_f = _require_finite_float(q_lpm, "flow_rate_lpm", ctx)
+    wetted_f = _require_finite_float(wetted_area_cm2, "wetted_area_cm2", ctx)
+    validated_per_map = {
+        m: _require_finite_float(
+            per_map_temperatures_k[m], f"per_map_temperatures_k.{m}", ctx
+        )
+        for m in UNSEEN_SHIFTING_HEAT_MAP_NAMES
+    }
+
+    q_m3_s = q_lpm_f / 60000.0
+    p_pump_w = _require_finite_float(dp_pa_f * q_m3_s, "pumping_power_w", ctx)
     return {
         "candidate_id": candidate_id,
         "family": family,
-        "W_unseen_k": float(w_unseen_k),
-        "pressure_drop_pa": float(dp_pa),
-        "flow_rate_lpm": float(q_lpm),
+        "W_unseen_k": w_unseen_f,
+        "pressure_drop_pa": dp_pa_f,
+        "flow_rate_lpm": q_lpm_f,
         "flow_rate_m3_s": float(q_m3_s),
-        "pumping_power_w": float(dp_pa * q_m3_s),
-        "wetted_area_cm2": float(wetted_area_cm2),
-        "per_map_temperatures_k": {
-            m: float(per_map_temperatures_k[m]) for m in UNSEEN_SHIFTING_HEAT_MAP_NAMES
-        },
+        "pumping_power_w": p_pump_w,
+        "wetted_area_cm2": wetted_f,
+        "per_map_temperatures_k": validated_per_map,
         "evidence_tier": evidence_tier,
         "conditions": dict(LOCKED_BENCHMARK_CONDITIONS),
     }
@@ -337,10 +400,39 @@ def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
 
     if path.suffix.lower() == ".json":
         with open(path) as f:
-            data = json.load(f)
+            data = json.load(f, parse_constant=_reject_non_finite_json_constant)
+        if isinstance(data, dict) and "conditions" in data:
+            _validate_conditions_finite(data["conditions"], f"Benchmark '{path.name}'")
         candidates = data.get("candidates", data if isinstance(data, list) else [])
         for cand in candidates:
+            if not isinstance(cand, dict):
+                raise ValueError(
+                    f"Benchmark '{path.name}' contains non-dict candidate entry"
+                )
+            cid = (
+                cand.get("candidate_id")
+                or cand.get("id")
+                or cand.get("name")
+                or "unknown"
+            )
+            ctx = f"Candidate '{cid}'"
             extract_per_map_temperatures(cand)
+            for num_key in (
+                "W_unseen_k",
+                "pressure_drop_pa",
+                "dP_pa",
+                "flow_rate_lpm",
+                "Q_lpm",
+                "flow_rate_m3_s",
+                "Q_m3_s",
+                "pumping_power_w",
+                "wetted_area_cm2",
+                "grid_independence_error_pct",
+            ):
+                if num_key in cand and cand[num_key] is not None:
+                    _require_finite_float(cand[num_key], num_key, ctx)
+            if "conditions" in cand:
+                _validate_conditions_finite(cand["conditions"], ctx)
         return {
             "benchmark_name": data.get("benchmark_name", path.stem)
             if isinstance(data, dict)
@@ -362,31 +454,35 @@ def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
         with open(path, newline="") as f:
             reader = csv.DictReader(f)
             for row in reader:
+                cid = row.get("candidate_id") or row.get("name") or "unknown"
+                ctx = f"Candidate '{cid}'"
                 per_map = {}
                 for m in UNSEEN_SHIFTING_HEAT_MAP_NAMES:
                     if m in row and row[m] != "":
-                        per_map[m] = float(row[m])
+                        per_map[m] = _require_finite_float(
+                            row[m], f"per_map_temperatures_k.{m}", ctx
+                        )
                 tier = row.get("evidence_tier") or "EXPLORATORY_DARCY"
                 tiers.add(tier)
                 w_unseen_raw = row.get("W_unseen_k") or row.get("W_unseen")
                 w_unseen = (
-                    float(w_unseen_raw)
+                    _require_finite_float(w_unseen_raw, "W_unseen_k", ctx)
                     if w_unseen_raw
                     else (max(per_map.values()) if per_map else 0.0)
                 )
+                dp_raw = (
+                    row.get("pressure_drop_pa") or row.get("dP_pa") or row.get("dP")
+                )
+                q_raw = row.get("flow_rate_lpm") or row.get("Q_lpm") or row.get("Q")
                 cand = _make_benchmark_candidate(
-                    candidate_id=row.get("candidate_id")
-                    or row.get("name")
-                    or "unknown",
+                    candidate_id=cid,
                     family=row.get("family", "unknown"),
                     w_unseen_k=w_unseen,
-                    dp_pa=float(
-                        row.get("pressure_drop_pa") or row.get("dP_pa") or row.get("dP")
+                    dp_pa=_require_finite_float(dp_raw, "pressure_drop_pa", ctx),
+                    q_lpm=_require_finite_float(q_raw, "flow_rate_lpm", ctx),
+                    wetted_area_cm2=_require_finite_float(
+                        row.get("wetted_area_cm2"), "wetted_area_cm2", ctx
                     ),
-                    q_lpm=float(
-                        row.get("flow_rate_lpm") or row.get("Q_lpm") or row.get("Q")
-                    ),
-                    wetted_area_cm2=float(row["wetted_area_cm2"]),
                     per_map_temperatures_k=per_map,
                     evidence_tier=tier,
                 )
@@ -404,12 +500,36 @@ def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
     raise ValueError(f"Unsupported benchmark file format: {path.suffix}")
 
 
+def _resolve_control_dimensions(
+    metadata: Dict[str, Any],
+    params: Dict[str, Any],
+    default_resolution: int,
+) -> Tuple[int, int, int]:
+    """Resolve (nx, ny, nz) dimensions for synthetic control volumes from metadata."""
+    dims = metadata.get("dimensions")
+    if isinstance(dims, dict) and all(k in dims for k in ("nx", "ny", "nz")):
+        return int(dims["nx"]), int(dims["ny"]), int(dims["nz"])
+    if isinstance(dims, (list, tuple)) and len(dims) == 3:
+        return int(dims[0]), int(dims[1]), int(dims[2])
+
+    shape = metadata.get("shape")
+    if isinstance(shape, (list, tuple)) and len(shape) == 3:
+        return int(shape[0]), int(shape[1]), int(shape[2])
+
+    if all(k in params for k in ("nx", "ny", "nz")):
+        return int(params["nx"]), int(params["ny"]), int(params["nz"])
+
+    return default_resolution, default_resolution, default_resolution
+
+
 def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
     """
     Reconstruct 3D geometry from Stage 3 metadata.
 
-    Supports TPMS families (diamond, gyroid, primitive) and non-TPMS channel
-    baselines (3d_straight_channel, 3d_serpentine_channel, 3d_pin_fin).
+    Supports TPMS families (diamond, gyroid, primitive), non-TPMS channel
+    baselines (3d_straight_channel, 3d_serpentine_channel, 3d_pin_fin), and
+    Stage 4 control geometries (uniform_channel, single_obstruction).
+    Accepts both ``type`` and ``geometry_type`` keys.
 
     Args:
         metadata: Volume metadata from Stage 3 provenance
@@ -417,7 +537,8 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
     Returns:
         Reconstructed volume array (uint8, 1=fluid, 0=solid)
     """
-    geom_type = str(metadata.get("type", "")).lower()
+    raw_type = metadata.get("type") or metadata.get("geometry_type") or ""
+    geom_type = str(raw_type).lower()
     # Merge top-level metadata with stage2_params so both raw channels3d/tpms3d
     # metadata and promoted metadata work seamlessly.
     stage2_params = metadata.get("stage2_params", {})
@@ -442,6 +563,21 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
         volume, _ = tpms3d.generate_primitive_3d(
             params, grid_config, height_mm, resolution
         )
+    elif "uniform_channel" in geom_type:
+        # Stage 4 G5 negative control: all-fluid duct
+        nx, ny, nz = _resolve_control_dimensions(metadata, params, resolution)
+        volume = np.ones((nx, ny, nz), dtype=np.uint8)
+    elif "single_obstruction" in geom_type:
+        # Stage 4 G6 positive control: central solid block (x=[40%,60%], y=[40%,60%], z=[20%,80%])
+        nx, ny, nz = _resolve_control_dimensions(metadata, params, resolution)
+        volume = np.ones((nx, ny, nz), dtype=np.uint8)
+        x_start = int(nx * 0.40)
+        x_end = int(nx * 0.60)
+        y_start = int(ny * 0.40)
+        y_end = int(ny * 0.60)
+        z_start = int(nz * 0.20)
+        z_end = int(nz * 0.80)
+        volume[x_start:x_end, y_start:y_end, z_start:z_end] = 0
     elif "straight" in geom_type:
         # 3D straight channel baseline
         volume, _ = channels3d.generate_straight_channel_3d(
@@ -458,7 +594,7 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
             params, grid_config, height_mm, resolution
         )
     else:
-        raise ValueError(f"Unsupported geometry type: {metadata.get('type', '')}")
+        raise ValueError(f"Unsupported geometry type: {raw_type}")
 
     return volume
 

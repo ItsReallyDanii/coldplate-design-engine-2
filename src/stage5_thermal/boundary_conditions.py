@@ -4,6 +4,7 @@ Thermal boundary conditions for Stage 5.
 Defines matched thermal boundary conditions for fair candidate comparison.
 """
 
+import math
 from typing import Any, Dict, Optional, Tuple, Union
 
 import numpy as np
@@ -263,12 +264,17 @@ def verify_matched_thermal_conditions(bc1: Dict[str, Any], bc2: Dict[str, Any]) 
 
         if val1 is None or val2 is None:
             return False
-
-        if (
-            abs(float(val1) - float(val2))
-            / max(abs(float(val1)), abs(float(val2)), 1e-10)
-            > 0.01
-        ):
+        if isinstance(val1, (bool, np.bool_)) or isinstance(val2, (bool, np.bool_)):
+            return False
+        try:
+            f1 = float(val1)
+            f2 = float(val2)
+        except (TypeError, ValueError):
+            return False
+        if not (math.isfinite(f1) and math.isfinite(f2)):
+            return False
+        rel_diff = abs(f1 - f2) / max(abs(f1), abs(f2), 1e-10)
+        if not (math.isfinite(rel_diff) and rel_diff <= 0.01):
             return False
 
     # Check heat flux (scalar or 2D map)
@@ -283,8 +289,10 @@ def verify_matched_thermal_conditions(bc1: Dict[str, Any], bc2: Dict[str, Any]) 
     if map1 is not None and map2 is not None:
         arr1 = np.asarray(map1, dtype=np.float64)
         arr2 = np.asarray(map2, dtype=np.float64)
-        if arr1.shape != arr2.shape or not np.allclose(
-            arr1, arr2, rtol=0.01, atol=1e-10
+        if (
+            arr1.shape != arr2.shape
+            or not (np.all(np.isfinite(arr1)) and np.all(np.isfinite(arr2)))
+            or not np.allclose(arr1, arr2, rtol=0.01, atol=1e-10)
         ):
             return False
     else:
@@ -294,8 +302,10 @@ def verify_matched_thermal_conditions(bc1: Dict[str, Any], bc2: Dict[str, Any]) 
             return False
         arr1 = np.asarray(q1, dtype=np.float64)
         arr2 = np.asarray(q2, dtype=np.float64)
-        if arr1.shape != arr2.shape or not np.allclose(
-            arr1, arr2, rtol=0.01, atol=1e-10
+        if (
+            arr1.shape != arr2.shape
+            or not (np.all(np.isfinite(arr1)) and np.all(np.isfinite(arr2)))
+            or not np.allclose(arr1, arr2, rtol=0.01, atol=1e-10)
         ):
             return False
 

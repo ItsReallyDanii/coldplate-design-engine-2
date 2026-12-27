@@ -2,12 +2,44 @@
 
 import os
 import sys
+import time
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stage3_geometry import channels3d, promote, tpms3d
+
+
+def _reference_pin_fin_3d_scalar(params, resolution):
+    """Scalar loop reference implementation matching the original nested-loop logic."""
+    nx = ny = nz = resolution
+    pin_diameter_px = int(params.get("pin_diameter_px", 8))
+    nx_pins = int(params.get("nx_pins", 5))
+    ny_pins = int(params.get("ny_pins", 5))
+
+    volume = np.ones((nz, ny, nx), dtype=np.uint8)
+    x_pitch = nx / (nx_pins + 1)
+    y_pitch = ny / (ny_pins + 1)
+    radius_sq = (pin_diameter_px / 2.0) ** 2
+
+    for i in range(nx_pins):
+        for j in range(ny_pins):
+            pin_x = int((i + 1) * x_pitch)
+            pin_y = int((j + 1) * y_pitch)
+            for z in range(nz):
+                for y in range(
+                    max(0, pin_y - pin_diameter_px), min(ny, pin_y + pin_diameter_px)
+                ):
+                    for x in range(
+                        max(0, pin_x - pin_diameter_px),
+                        min(nx, pin_x + pin_diameter_px),
+                    ):
+                        dx = x - pin_x
+                        dy = y - pin_y
+                        if dx * dx + dy * dy <= radius_sq:
+                            volume[z, y, x] = 0
+    return volume
 
 
 class TestChannelPromotion:
@@ -55,6 +87,93 @@ class TestChannelPromotion:
         assert np.any(volume == 1)
         assert np.any(volume == 0)
         assert metadata["type"] == "3d_pin_fin"
+
+    def test_pin_fin_3d_matches_scalar_reference(self):
+        """Vectorized pin-fin 3D generation matches scalar reference bit-for-bit."""
+        cases = [
+            ({"pin_diameter_px": 8, "nx_pins": 4, "ny_pins": 4}, 32),
+            ({"pin_diameter_px": 7, "nx_pins": 5, "ny_pins": 3}, 30),
+            ({"pin_diameter_px": 1, "nx_pins": 3, "ny_pins": 3}, 20),
+            # Boundary-clipped pins (diameter exceeds half-pitch / touches borders)
+            ({"pin_diameter_px": 14, "nx_pins": 2, "ny_pins": 2}, 20),
+            # Overlapping pins
+            ({"pin_diameter_px": 12, "nx_pins": 6, "ny_pins": 6}, 24),
+        ]
+        grid_config = {"nx": 100, "ny": 100, "dx": 0.0001, "dy": 0.0001}
+
+        for params, resolution in cases:
+            expected = _reference_pin_fin_3d_scalar(params, resolution)
+            volume, metadata = channels3d.generate_pin_fin_3d(
+                params, grid_config, height_mm=2.5, resolution=resolution
+            )
+
+            assert volume.shape == expected.shape
+            assert volume.dtype == np.uint8
+            assert np.array_equal(volume, expected)
+            assert metadata == {
+                "type": "3d_pin_fin",
+                "pin_diameter_px": int(params["pin_diameter_px"]),
+                "nx_pins": int(params["nx_pins"]),
+                "ny_pins": int(params["ny_pins"]),
+                "height_mm": 2.5,
+                "resolution": resolution,
+                "dimensions": {"nx": resolution, "ny": resolution, "nz": resolution},
+            }
+
+    def test_pin_fin_3d_writable_and_independent_slices(self):
+        """Output volume must be writable, contiguous, and have independent Z slices."""
+        params = {"pin_diameter_px": 6, "nx_pins": 3, "ny_pins": 3}
+        volume, _ = channels3d.generate_pin_fin_3d(params, {}, resolution=20)
+
+        assert volume.dtype == np.uint8
+        assert volume.flags.writeable
+        assert volume.flags.c_contiguous
+
+        original_z1 = volume[1].copy()
+        volume[0, 0, 0] = 0 if volume[0, 0, 0] == 1 else 1
+        assert np.array_equal(volume[1], original_z1)
+
+    def test_pin_fin_3d_edge_cases(self):
+        """Edge cases (zero/negative diameter, zero pins) match scalar reference."""
+        edge_cases = [
+            ({"pin_diameter_px": 0, "nx_pins": 4, "ny_pins": 4}, 20),
+            ({"pin_diameter_px": -3, "nx_pins": 4, "ny_pins": 4}, 20),
+            ({"pin_diameter_px": 8, "nx_pins": 0, "ny_pins": 4}, 20),
+            ({"pin_diameter_px": 8, "nx_pins": 4, "ny_pins": 0}, 20),
+            ({"pin_diameter_px": 8, "nx_pins": 0, "ny_pins": 0}, 20),
+        ]
+
+        for params, resolution in edge_cases:
+            expected = _reference_pin_fin_3d_scalar(params, resolution)
+            volume, _ = channels3d.generate_pin_fin_3d(
+                params, {}, resolution=resolution
+            )
+
+            assert volume.shape == (resolution, resolution, resolution)
+            assert volume.dtype == np.uint8
+            assert volume.flags.writeable
+            assert np.array_equal(volume, expected)
+            assert np.all(volume == 1)
+
+    def test_pin_fin_3d_fast_on_100_cubed(self):
+        """Vectorized pin-fin 3D generation runs quickly on a 100^3 grid."""
+        params = {"pin_diameter_px": 8, "nx_pins": 5, "ny_pins": 5}
+        grid_config = {"nx": 100, "ny": 100, "dx": 0.0001, "dy": 0.0001}
+
+        # Warm up once, then time
+        channels3d.generate_pin_fin_3d(params, grid_config, resolution=100)
+
+        t0 = time.perf_counter()
+        volume, metadata = channels3d.generate_pin_fin_3d(
+            params, grid_config, resolution=100
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+        assert volume.shape == (100, 100, 100)
+        assert metadata["resolution"] == 100
+        assert elapsed_ms < 50.0, (
+            f"Expected < 50 ms on 100^3 grid, took {elapsed_ms:.2f} ms"
+        )
 
 
 class TestTPMSPromotion:

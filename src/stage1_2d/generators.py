@@ -11,7 +11,7 @@ All generators produce binary masks where:
 - 1 = fluid/open region
 """
 
-from typing import Tuple
+from typing import Callable, Tuple
 
 import numpy as np
 
@@ -166,134 +166,80 @@ def generate_pin_fin(
     return mask, metadata
 
 
-def generate_gyroid_2d_proxy(
-    grid: GridConfig, wavelength_px: float, threshold: float, seed: int
+def _generate_tpms_2d_proxy(
+    grid: GridConfig,
+    wavelength_px: float,
+    threshold: float,
+    seed: int,
+    field_fn: Callable[[np.ndarray, np.ndarray, float], np.ndarray],
+    implicit_function: str,
+    not_true_3d_key: str,
 ) -> Tuple[np.ndarray, dict]:
-    """Generate 2D gyroid-like pattern (HONEST PROXY).
-
-    This is a 2D approximation using an implicit function that mimics
-    gyroid topology. It is NOT a true 3D gyroid cross-section.
-
-    Args:
-        grid: Grid configuration
-        wavelength_px: Characteristic wavelength in pixels
-        threshold: Threshold for binary conversion (0.0 = 50% porosity)
-        seed: Random seed
-
-    Returns:
-        Binary mask (ny, nx) and generation metadata
-    """
+    """Generate a 2D TPMS-like binary proxy mask and metadata."""
     np.random.seed(seed)
-
-    # Create coordinate grids
     y, x = np.ogrid[: grid.ny, : grid.nx]
-
-    # Gyroid-like implicit function: sin(x)cos(y) + sin(y)cos(z) + sin(z)cos(x)
-    # For 2D, approximate with: sin(kx)cos(ky) + sin(ky)cos(kx)
     k = 2 * np.pi / wavelength_px
 
-    field = np.sin(k * x) * np.cos(k * y) + np.sin(k * y) * np.cos(k * x)
-
-    # Normalize and threshold
+    field = field_fn(x, y, k)
     field_normalized = (field - field.min()) / (field.max() - field.min())
     mask = (field_normalized > (0.5 + threshold)).astype(np.uint8)
 
     metadata = {
         "wavelength_px": wavelength_px,
         "threshold": threshold,
-        "implicit_function": "sin(kx)cos(ky) + sin(ky)cos(kx)",
+        "implicit_function": implicit_function,
         "is_2d_proxy": True,
-        "not_true_3d_gyroid": True,
+        not_true_3d_key: True,
     }
-
     return mask, metadata
+
+
+def generate_gyroid_2d_proxy(
+    grid: GridConfig, wavelength_px: float, threshold: float, seed: int
+) -> Tuple[np.ndarray, dict]:
+    """Generate 2D gyroid-like pattern (HONEST PROXY; not a true 3D gyroid cross-section)."""
+    return _generate_tpms_2d_proxy(
+        grid,
+        wavelength_px,
+        threshold,
+        seed,
+        lambda x, y, k: np.sin(k * x) * np.cos(k * y) + np.sin(k * y) * np.cos(k * x),
+        "sin(kx)cos(ky) + sin(ky)cos(kx)",
+        "not_true_3d_gyroid",
+    )
 
 
 def generate_diamond_2d_proxy(
     grid: GridConfig, wavelength_px: float, threshold: float, seed: int
 ) -> Tuple[np.ndarray, dict]:
-    """Generate 2D diamond-like pattern (HONEST PROXY).
-
-    This is a 2D approximation using an implicit function that mimics
-    diamond topology. It is NOT a true 3D diamond cross-section.
-
-    Args:
-        grid: Grid configuration
-        wavelength_px: Characteristic wavelength in pixels
-        threshold: Threshold for binary conversion
-        seed: Random seed
-
-    Returns:
-        Binary mask (ny, nx) and generation metadata
-    """
-    np.random.seed(seed)
-
-    # Create coordinate grids
-    y, x = np.ogrid[: grid.ny, : grid.nx]
-
-    # Diamond-like implicit function
-    k = 2 * np.pi / wavelength_px
-
-    field = np.sin(k * x) * np.sin(k * y) * np.cos(k * (x + y) / 2) + np.cos(
-        k * x
-    ) * np.cos(k * y)
-
-    # Normalize and threshold
-    field_normalized = (field - field.min()) / (field.max() - field.min())
-    mask = (field_normalized > (0.5 + threshold)).astype(np.uint8)
-
-    metadata = {
-        "wavelength_px": wavelength_px,
-        "threshold": threshold,
-        "implicit_function": "sin(kx)sin(ky)cos(k(x+y)/2) + cos(kx)cos(ky)",
-        "is_2d_proxy": True,
-        "not_true_3d_diamond": True,
-    }
-
-    return mask, metadata
+    """Generate 2D diamond-like pattern (HONEST PROXY; not a true 3D diamond cross-section)."""
+    return _generate_tpms_2d_proxy(
+        grid,
+        wavelength_px,
+        threshold,
+        seed,
+        lambda x, y, k: (
+            np.sin(k * x) * np.sin(k * y) * np.cos(k * (x + y) / 2)
+            + np.cos(k * x) * np.cos(k * y)
+        ),
+        "sin(kx)sin(ky)cos(k(x+y)/2) + cos(kx)cos(ky)",
+        "not_true_3d_diamond",
+    )
 
 
 def generate_primitive_2d_proxy(
     grid: GridConfig, wavelength_px: float, threshold: float, seed: int
 ) -> Tuple[np.ndarray, dict]:
-    """Generate 2D primitive-like pattern (HONEST PROXY).
-
-    This is a 2D approximation using an implicit function that mimics
-    primitive (Schwarz P) topology. It is NOT a true 3D primitive cross-section.
-
-    Args:
-        grid: Grid configuration
-        wavelength_px: Characteristic wavelength in pixels
-        threshold: Threshold for binary conversion
-        seed: Random seed
-
-    Returns:
-        Binary mask (ny, nx) and generation metadata
-    """
-    np.random.seed(seed)
-
-    # Create coordinate grids
-    y, x = np.ogrid[: grid.ny, : grid.nx]
-
-    # Primitive-like implicit function: cos(x) + cos(y) + cos(z)
-    # For 2D: cos(kx) + cos(ky)
-    k = 2 * np.pi / wavelength_px
-
-    field = np.cos(k * x) + np.cos(k * y)
-
-    # Normalize and threshold
-    field_normalized = (field - field.min()) / (field.max() - field.min())
-    mask = (field_normalized > (0.5 + threshold)).astype(np.uint8)
-
-    metadata = {
-        "wavelength_px": wavelength_px,
-        "threshold": threshold,
-        "implicit_function": "cos(kx) + cos(ky)",
-        "is_2d_proxy": True,
-        "not_true_3d_primitive": True,
-    }
-
-    return mask, metadata
+    """Generate 2D primitive-like pattern (HONEST PROXY; not a true 3D primitive cross-section)."""
+    return _generate_tpms_2d_proxy(
+        grid,
+        wavelength_px,
+        threshold,
+        seed,
+        lambda x, y, k: np.cos(k * x) + np.cos(k * y),
+        "cos(kx) + cos(ky)",
+        "not_true_3d_primitive",
+    )
 
 
 def generate_baseline_mask(

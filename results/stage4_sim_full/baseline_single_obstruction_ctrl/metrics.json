@@ -1,0 +1,60 @@
+{
+  "simulated_quantities": {
+    "pressure_drop": {
+      "pressure_drop_pa": 1000.0,
+      "inlet_pressure_pa": 102325.0,
+      "outlet_pressure_pa": 101325.0,
+      "label": "SIMULATED",
+      "method": "pressure_poisson_solver"
+    },
+    "flow_rate": {
+      "flow_rate_m3_s": 0.002834359113513061,
+      "flow_rate_lpm": 170.06154681078368,
+      "label": "SIMULATED",
+      "method": "velocity_integration"
+    },
+    "velocity_statistics": {
+      "v_mean_m_s": 116.32707457204299,
+      "v_max_m_s": 161.4299501744031,
+      "v_min_m_s": 13.592938024683795,
+      "v_std_m_s": 5.692428233983552,
+      "vz_mean_m_s": 116.16219808960051,
+      "label": "SIMULATED",
+      "method": "velocity_field_statistics"
+    },
+    "flow_uniformity": {
+      "coefficient_of_variation": 0.05725376005676302,
+      "maldistribution_factor": 1.3534424661414837,
+      "label": "SIMULATED",
+      "method": "velocity_distribution_analysis"
+    },
+    "hydraulic_resistance": {
+      "hydraulic_resistance_pa_s_m3": 352813.44386898977,
+      "label": "SIMULATED",
+      "method": "resistance_from_dp_and_q"
+    },
+    "pumping_power": {
+      "pumping_power_w": 2.8343591135130612,
+      "pressure_drop_pa": 1000.0,
+      "flow_rate_m3_s": 0.002834359113513061,
+      "label": "SIMULATED",
+      "method": "dp_times_q"
+    }
+  },
+  "geometric_quantities": {
+    "porosity": 0.976,
+    "domain_volume_mm3": 125.0,
+    "fluid_volume_mm3": 122.0,
+    "label": "GEOMETRIC",
+    "method": "geometry_analysis"
+  },
+  "proxy_quantities": {
+    "note": "Thermal simulation not yet implemented in Stage 4",
+    "label": "NOT_COMPUTED"
+  },
+  "solver_info": {
+    "converged": true,
+    "iterations": 88,
+    "solve_time_s": 0.3823208808898926
+  }
+}
