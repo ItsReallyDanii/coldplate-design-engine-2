@@ -374,6 +374,7 @@ def run_flow_simulation(
             f"Expected one of {bc_module.VALID_FRICTION_MODELS}."
         )
 
+    grid_k_minor = float(grid.get('k_minor', 0.0) or 0.0)
     if 'k_minor' in params and params['k_minor'] is not None:
         k_minor = float(params['k_minor'])
     elif friction_model == 'turbulent_dw_minor':
@@ -382,11 +383,13 @@ def run_flow_simulation(
             bc_k_minor is not None
             and boundary_conditions.get('friction_model') == 'turbulent_dw_minor'
         ):
-            k_minor = float(bc_k_minor)
+            k_minor = float(bc_k_minor) + grid_k_minor
         elif bc_k_minor is not None and float(bc_k_minor) > 0.0:
-            k_minor = float(bc_k_minor)
+            k_minor = float(bc_k_minor) + grid_k_minor
         else:
-            k_minor = bc_module.DEFAULT_K_MINOR
+            k_minor = bc_module.DEFAULT_K_MINOR + grid_k_minor
+    elif friction_model == 'turbulent_dw':
+        k_minor = grid_k_minor
     else:
         k_minor = 0.0
 
@@ -413,6 +416,24 @@ def run_flow_simulation(
     dx = voxel_size_mm / 1000.0
     dA = dx * dx
     channel_length_m = float(max(shape[2] - 1, 1)) * dx
+    effective_flow_length_m = float(grid.get('effective_flow_length_m') or channel_length_m)
+    has_explicit_dw_override = (
+        ('poiseuille_number' in params and params['poiseuille_number'] is not None)
+        or ('k_fluid' in params and params['k_fluid'] is not None)
+        or ('k_minor' in params and params['k_minor'] is not None)
+    )
+    drag_model = str(
+        params.get(
+            'drag_model',
+            'darcy_weisbach' if has_explicit_dw_override else grid.get('drag_model', 'darcy_weisbach'),
+        )
+    )
+    pin_fin_geometry = grid.get('pin_fin_geometry')
+    use_pin_fin_jakob = (
+        friction_model != 'laminar_darcy'
+        and drag_model == 'pin_fin_jakob'
+        and isinstance(pin_fin_geometry, dict)
+    )
 
     # Setup inlet/outlet
     faces = mesh_or_grid.get_inlet_outlet_faces(shape)
@@ -566,21 +587,35 @@ def run_flow_simulation(
             outer_converged = True
             break
 
-        # Evaluate local Reynolds number and target effective turbulent permeability
-        vx_f = velocity['vx'][fluid_mask]
-        vy_f = velocity['vy'][fluid_mask]
-        vz_f = velocity['vz'][fluid_mask]
-        v_mag_f = np.sqrt(vx_f * vx_f + vy_f * vy_f + vz_f * vz_f)
-        re_fluid = (rho * v_mag_f * d_h) / mu
+        if use_pin_fin_jakob:
+            dp_jakob = mesh_or_grid.compute_pin_fin_jakob_pressure_drop(
+                flow_rate_m3_s=q_meas,
+                pin_fin_geometry=pin_fin_geometry,
+                rho=rho,
+                mu=mu,
+            )
+            if dp_jakob > 0.0 and dp_current > 0.0:
+                k_cur_mean = float(np.mean(k_fluid_vals))
+                k_jakob_scalar = min(k_lam, k_cur_mean * (dp_current / dp_jakob))
+                k_eff_target = np.full_like(k_fluid_vals, max(k_jakob_scalar, 1e-30))
+            else:
+                k_eff_target = np.full_like(k_fluid_vals, k_lam)
+        else:
+            # Evaluate local Reynolds number and target effective turbulent permeability
+            vx_f = velocity['vx'][fluid_mask]
+            vy_f = velocity['vy'][fluid_mask]
+            vz_f = velocity['vz'][fluid_mask]
+            v_mag_f = np.sqrt(vx_f * vx_f + vy_f * vy_f + vz_f * vz_f)
+            re_fluid = (rho * v_mag_f * d_h) / mu
 
-        k_eff_target = mesh_or_grid.compute_effective_turbulent_permeability(
-            k_lam=k_lam,
-            reynolds=re_fluid,
-            d_h=d_h,
-            channel_length_m=channel_length_m,
-            k_minor=k_minor,
-            poiseuille_number=poiseuille_number,
-        )
+            k_eff_target = mesh_or_grid.compute_effective_turbulent_permeability(
+                k_lam=k_lam,
+                reynolds=re_fluid,
+                d_h=d_h,
+                channel_length_m=effective_flow_length_m,
+                k_minor=k_minor,
+                poiseuille_number=poiseuille_number,
+            )
 
         outer_residual = float(
             np.max(np.abs(k_eff_target - k_fluid_vals) / np.maximum(k_fluid_vals, 1e-30))
@@ -683,6 +718,7 @@ def run_flow_simulation(
         'localized_transition': localized_transition,
         'poiseuille_number': float(poiseuille_number),
         'friction_model': friction_model,
+        'drag_model': 'pin_fin_jakob' if use_pin_fin_jakob else 'darcy_weisbach',
         'k_minor': float(k_minor),
         'outer_iterations': int(outer_iterations),
         'outer_residual': float(outer_residual),

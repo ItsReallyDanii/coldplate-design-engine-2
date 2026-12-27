@@ -57,15 +57,30 @@ def run_thermal_validation(
     # Create output directory
     os.makedirs(output_dir, exist_ok=True)
     
-    # Load candidates
+    # Load feasible candidates and record pressure-cap infeasible exclusions
     print("Loading Stage 4 candidates...")
-    candidates = load_cases.load_candidates_for_thermal(
-        stage4_dir, top_k, family_filter
+    infeasible_candidates = load_cases.load_infeasible_candidates_summary(
+        stage4_dir, family_filter=family_filter
     )
-    print(f"Loaded {len(candidates)} candidates")
+    candidates = load_cases.load_candidates_for_thermal(
+        stage4_dir, top_k, family_filter, include_infeasible=False
+    )
+    print(f"Loaded {len(candidates)} feasible candidates")
+    if infeasible_candidates:
+        print(
+            f"Excluded {len(infeasible_candidates)} pressure-cap infeasible candidate(s): "
+            + ", ".join(ic['candidate_id'] for ic in infeasible_candidates)
+        )
     print()
     
     if not candidates:
+        if infeasible_candidates:
+            print("ERROR: Zero feasible candidates remain (all exceeded max_pressure_drop_pa cap)!")
+            return {
+                'status': 'failed',
+                'reason': 'no_feasible_candidates',
+                'infeasible_candidates': infeasible_candidates,
+            }
         print("ERROR: No candidates loaded!")
         return {'status': 'failed', 'reason': 'no_candidates'}
     
@@ -149,7 +164,10 @@ def run_thermal_validation(
                 'thermal_result': thermal_result,
                 'metrics': cand_metrics,
                 'provenance': prov,
-                'boundary_conditions': bc
+                'boundary_conditions': bc,
+                'max_pressure_drop_pa': candidate.get('max_pressure_drop_pa'),
+                'exceeds_max_pressure_drop': candidate.get('exceeds_max_pressure_drop', False),
+                'pressure_cap_feasible': candidate.get('pressure_cap_feasible', True),
             }
             if hotspot_eval is not None:
                 entry['hotspot_evaluation'] = hotspot_eval
@@ -171,7 +189,9 @@ def run_thermal_validation(
     
     # Compare candidates
     print("Comparing candidates...")
-    comparison = compare_module.compute_comparison_metrics(results)
+    comparison = compare_module.compute_comparison_metrics(
+        results, infeasible_candidates=infeasible_candidates
+    )
     summary_text = compare_module.generate_comparison_summary(results, comparison)
     
     # Save comparison
@@ -184,7 +204,11 @@ def run_thermal_validation(
     manifest = prov_module.create_run_manifest(
         mode, len(results),
         [r['candidate_id'] for r in results],
-        {'top_k': top_k, 'family_filter': family_filter}
+        {
+            'top_k': top_k,
+            'family_filter': family_filter,
+            'n_infeasible_excluded': len(comparison.get('infeasible_candidates', [])),
+        }
     )
     
     manifest_path = os.path.join(output_dir, 'run_manifest.json')
@@ -195,6 +219,8 @@ def run_thermal_validation(
     print()
     print("=== Summary ===")
     print(f"Candidates processed: {len(results)}")
+    if comparison.get('infeasible_candidates'):
+        print(f"Infeasible candidates excluded: {len(comparison['infeasible_candidates'])}")
     print(f"Best thermal resistance: {comparison['thermal_resistance']['best_k_w']:.6f} K/W")
     print(f"Best candidate: {comparison['thermal_resistance']['best_candidate']}")
     print()
@@ -202,6 +228,8 @@ def run_thermal_validation(
     return {
         'status': 'success',
         'n_candidates': len(results),
+        'n_infeasible_candidates': len(comparison.get('infeasible_candidates', [])),
+        'infeasible_candidates': comparison.get('infeasible_candidates', []),
         'comparison': comparison
     }
 
