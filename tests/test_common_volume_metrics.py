@@ -145,7 +145,7 @@ class TestStage3AndStage6Parity:
     def test_stage6_empty_volume_edge_cases(self):
         empty_bool = np.zeros((10, 10, 10), dtype=bool)
 
-        trapped = manufacturability.check_trapped_volumes(empty_bool, voxel_size_mm=0.25)
+        trapped = manufacturability.check_trapped_volumes(empty_bool)
         assert trapped == {
             "num_fluid_components": 0,
             "largest_component_fraction": 0.0,
@@ -176,7 +176,7 @@ class TestStage3AndStage6Parity:
         vol[1:5, 1:5, 1:5] = True  # 64 voxels
         vol[10:14, 10:14, 10:14] = True  # 64 voxels
 
-        trapped = manufacturability.check_trapped_volumes(vol, voxel_size_mm=0.25)
+        trapped = manufacturability.check_trapped_volumes(vol)
         assert trapped["num_fluid_components"] == 2
         assert trapped["largest_component_fraction"] == pytest.approx(0.5)
         assert trapped["has_trapped_volumes"] is True

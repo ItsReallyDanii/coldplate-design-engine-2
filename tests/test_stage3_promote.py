@@ -285,15 +285,13 @@ class TestTPMSPromotion:
             ({'threshold': -0.15, 'wavelength_px': 15.5}, 2.5, 36),
             ({'threshold': 0.35, 'wavelength_px': 11.75}, 1.5, 29),
         ]
-        grid_config = {'nx': 100, 'ny': 100, 'dx': 0.0001, 'dy': 0.0001}
-
         for gen_fn, ref_field_fn, geometry_type in generators:
             for params, height_mm, resolution in cases:
                 expected_vol, expected_meta = _reference_tpms_3d_meshgrid(
                     params, height_mm, resolution, ref_field_fn, geometry_type
                 )
                 volume, metadata = gen_fn(
-                    params, grid_config, height_mm=height_mm, resolution=resolution
+                    params, height_mm=height_mm, resolution=resolution
                 )
 
                 assert volume.shape == (resolution, resolution, resolution)
@@ -306,7 +304,6 @@ class TestTPMSPromotion:
     def test_tpms_3d_fast_on_100_cubed(self):
         """Broadcasted 1D-trig TPMS generators run quickly on a 100^3 grid."""
         params = {'threshold': -0.15, 'wavelength_px': 15.5}
-        grid_config = {'nx': 100, 'ny': 100, 'dx': 0.0001, 'dy': 0.0001}
 
         for name, gen_fn in (
             ('gyroid', tpms3d.generate_gyroid_3d),
@@ -314,10 +311,10 @@ class TestTPMSPromotion:
             ('primitive', tpms3d.generate_primitive_3d),
         ):
             # Warm up once, then time
-            gen_fn(params, grid_config, resolution=100)
+            gen_fn(params, resolution=100)
 
             t0 = time.perf_counter()
-            volume, metadata = gen_fn(params, grid_config, resolution=100)
+            volume, metadata = gen_fn(params, resolution=100)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
             assert volume.shape == (100, 100, 100)
