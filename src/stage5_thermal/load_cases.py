@@ -608,9 +608,20 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
     raw_type = metadata.get('type') or metadata.get('geometry_type') or ''
     geom_type = str(raw_type).lower()
     # Merge top-level metadata with stage2_params so both raw channels3d/tpms3d
-    # metadata and promoted metadata work seamlessly.
+    # metadata and promoted metadata work seamlessly, while keeping Stage 3
+    # carved-envelope keys from metadata authoritative.
     stage2_params = metadata.get('stage2_params', {})
     params = {**metadata, **(stage2_params if isinstance(stage2_params, dict) else {})}
+    for env_key in (
+        'baseplate_voxels',
+        'baseplate_thickness_mm',
+        'top_cap_voxels',
+        'top_cap_thickness_mm',
+        'voxel_size_mm',
+        'orientation',
+    ):
+        if metadata.get(env_key) is not None:
+            params[env_key] = metadata[env_key]
     height_mm = metadata.get('height_mm', 2.0)
     resolution = int(metadata.get('resolution', 50))
     

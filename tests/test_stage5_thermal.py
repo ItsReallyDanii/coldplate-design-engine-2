@@ -923,8 +923,8 @@ class TestIntegration:
         
         candidate = candidates[0]
         
-        # Get boundary conditions with solid baseplate prepended for raw TPMS core
-        bc = bc_module.get_matched_thermal_boundary_conditions(baseplate_voxels=2)
+        # Get strict default boundary conditions (stage4_sim_smoke has internally carved baseplate)
+        bc = bc_module.get_matched_thermal_boundary_conditions()
         
         # Run thermal simulation
         thermal_result = coupling.run_coupled_thermal_simulation(
@@ -933,9 +933,12 @@ class TestIntegration:
         
         assert thermal_result['converged']
         nx, ny, nz = candidate['geometry'].shape
-        assert thermal_result['temperature'].shape == (nx + 2, ny, nz)
+        assert thermal_result['temperature'].shape == (nx, ny, nz)
         assert thermal_result['heated_face_fluid_frac'] == 0.0
-        assert thermal_result['baseplate_voxels_prepended'] == 2
+        assert thermal_result['baseplate_voxels_prepended'] == 0
+        assert thermal_result['existing_baseplate_voxels'] > 0
+        assert thermal_result['total_package_height_mm'] == pytest.approx(4.0)
+        assert thermal_result['envelope_mode'] == 'internal_carved'
         
         # Compute metrics
         cand_metrics = metrics_module.compute_all_thermal_metrics(
@@ -1438,7 +1441,6 @@ class TestUnifiedHotspotSuiteBatch:
                 mode='smoke',
                 heat_flux_mode='hotspot_suite',
                 heat_flux_w_m2=1e6,
-                baseplate_voxels=2,
             )
 
         assert res['status'] == 'success'
@@ -1476,7 +1478,6 @@ class TestUnifiedHotspotSuiteBatch:
                 mode='smoke',
                 heat_flux_mode='uniform',
                 heat_flux_w_m2=1e6,
-                baseplate_voxels=2,
             )
         assert res_uni['status'] == 'success'
         assert mock_standalone_uni.call_count == 1

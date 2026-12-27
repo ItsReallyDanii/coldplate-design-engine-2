@@ -534,6 +534,79 @@ def _get_heated_face_slice(
     raise ValueError(f"Unsupported heated_face: {heated_face}. Expected x_min, x_max, y_min, or y_max.")
 
 
+def _get_heated_face_normal_axis(heated_face: str) -> int:
+    """Return the array axis normal to heated_face."""
+    if heated_face in ('x_min', 'x_max'):
+        return 0
+    if heated_face in ('y_min', 'y_max'):
+        return 1
+    raise ValueError(f"Unsupported heated_face: {heated_face}. Expected x_min, x_max, y_min, or y_max.")
+
+
+def count_existing_solid_baseplate_voxels(
+    volume: np.ndarray,
+    heated_face: str = 'x_min',
+) -> int:
+    """Count consecutive fully-solid voxel layers starting from heated_face."""
+    fluid = np.asarray(volume, dtype=bool)
+    nx, ny, _ = fluid.shape
+    count = 0
+    if heated_face == 'x_min':
+        for i in range(nx):
+            if np.any(fluid[i, :, :]):
+                break
+            count += 1
+        return count
+    if heated_face == 'x_max':
+        for i in range(nx - 1, -1, -1):
+            if np.any(fluid[i, :, :]):
+                break
+            count += 1
+        return count
+    if heated_face == 'y_min':
+        for j in range(ny):
+            if np.any(fluid[:, j, :]):
+                break
+            count += 1
+        return count
+    if heated_face == 'y_max':
+        for j in range(ny - 1, -1, -1):
+            if np.any(fluid[:, j, :]):
+                break
+            count += 1
+        return count
+    raise ValueError(f"Unsupported heated_face: {heated_face}. Expected x_min, x_max, y_min, or y_max.")
+
+
+def compute_baseplate_envelope_metadata(
+    volume_shape: Tuple[int, int, int],
+    voxel_size_mm: float,
+    heated_face: str,
+    existing_baseplate_voxels: int,
+    baseplate_voxels_prepended: int,
+) -> Dict[str, Any]:
+    """Compute standardized Stage 5 baseplate and package-height envelope metadata."""
+    normal_axis = _get_heated_face_normal_axis(heated_face)
+    dx_mm = float(voxel_size_mm)
+    total_bp_voxels = int(existing_baseplate_voxels) + int(baseplate_voxels_prepended)
+    total_bp_mm = float(total_bp_voxels * dx_mm)
+    total_height_mm = float(volume_shape[normal_axis] * dx_mm)
+    if baseplate_voxels_prepended > 0:
+        envelope_mode = 'external_prepended'
+    elif existing_baseplate_voxels > 0:
+        envelope_mode = 'internal_carved'
+    else:
+        envelope_mode = 'uncarved_no_baseplate'
+    return {
+        'existing_baseplate_voxels': int(existing_baseplate_voxels),
+        'baseplate_voxels_prepended': int(baseplate_voxels_prepended),
+        'baseplate_thickness_mm': float(int(baseplate_voxels_prepended) * dx_mm),
+        'total_baseplate_thickness_mm': total_bp_mm,
+        'total_package_height_mm': total_height_mm,
+        'envelope_mode': envelope_mode,
+    }
+
+
 def compute_heated_face_fluid_fraction(
     volume: np.ndarray,
     heated_face: str = 'x_min',
@@ -704,6 +777,19 @@ def prepend_solid_baseplate(
 
     if n_bp == 0:
         return volume, thermal_conductivity, convective_coefficient, velocity, 0, 0.0
+
+    existing_bp = count_existing_solid_baseplate_voxels(volume, heated_face)
+    if existing_bp > 0:
+        existing_mm = float(existing_bp * float(voxel_size_mm))
+        requested_mm = float(n_bp * float(voxel_size_mm))
+        raise ValueError(
+            f"Duplicate baseplate padding rejected on heated_face='{heated_face}': "
+            f"volume already has {existing_bp} consecutive solid baseplate layer(s) "
+            f"({existing_mm:.3f} mm at voxel_size_mm={float(voxel_size_mm):.4f} mm), "
+            f"but caller requested {n_bp} additional prepended layer(s) ({requested_mm:.3f} mm). "
+            f"Remove 'baseplate_voxels' / 'baseplate_thickness_mm' from boundary_conditions "
+            f"to preserve the locked package height."
+        )
 
     pad_width = _get_baseplate_pad_width(heated_face, n_bp)
 
@@ -1177,6 +1263,8 @@ def _prepare_thermal_solve_context(
     T_inlet = float(bc.get('inlet_temperature_c', 25.0))
     heated_face = bc.get('heated_face', 'x_min')
 
+    existing_bp_voxels = count_existing_solid_baseplate_voxels(volume, heated_face)
+
     # Optionally prepend solid baseplate layers without mutating caller arrays
     volume_eff, k_eff, h_eff, velocity_eff, bp_voxels, bp_thickness_mm = prepend_solid_baseplate(
         volume=volume,
@@ -1185,6 +1273,13 @@ def _prepare_thermal_solve_context(
         convective_coefficient=convective_coefficient,
         velocity=velocity,
         boundary_conditions=bc,
+    )
+    envelope_meta = compute_baseplate_envelope_metadata(
+        volume_shape=volume_eff.shape,
+        voxel_size_mm=voxel_size_mm,
+        heated_face=heated_face,
+        existing_baseplate_voxels=existing_bp_voxels,
+        baseplate_voxels_prepended=bp_voxels,
     )
 
     fluid = np.asarray(volume_eff, dtype=bool)
@@ -1219,8 +1314,12 @@ def _prepare_thermal_solve_context(
         'A': A,
         'rhs': rhs,
         'heated_face_fluid_frac': heated_face_fluid_frac,
+        'existing_baseplate_voxels': envelope_meta['existing_baseplate_voxels'],
         'baseplate_voxels_prepended': bp_voxels,
         'baseplate_thickness_mm': bp_thickness_mm,
+        'total_baseplate_thickness_mm': envelope_meta['total_baseplate_thickness_mm'],
+        'total_package_height_mm': envelope_meta['total_package_height_mm'],
+        'envelope_mode': envelope_meta['envelope_mode'],
         'allow_fluid_on_heated_face': allow_fluid,
         'boundary_warning': boundary_warning,
         'interfacial_area_scale': area_scale,
@@ -1253,8 +1352,12 @@ def _build_thermal_result(
         'matrix_shape': A.shape,
         'matrix_nnz': A.nnz,
         'heated_face_fluid_frac': ctx['heated_face_fluid_frac'],
+        'existing_baseplate_voxels': ctx['existing_baseplate_voxels'],
         'baseplate_voxels_prepended': ctx['baseplate_voxels_prepended'],
         'baseplate_thickness_mm': ctx['baseplate_thickness_mm'],
+        'total_baseplate_thickness_mm': ctx['total_baseplate_thickness_mm'],
+        'total_package_height_mm': ctx['total_package_height_mm'],
+        'envelope_mode': ctx['envelope_mode'],
         'allow_fluid_on_heated_face': ctx['allow_fluid_on_heated_face'],
         'boundary_warning': ctx['boundary_warning'],
         'interfacial_area_scale': ctx['interfacial_area_scale'],

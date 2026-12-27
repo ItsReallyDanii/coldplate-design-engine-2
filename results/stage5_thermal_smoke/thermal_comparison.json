@@ -4,28 +4,29 @@
     "candidate_02_diamond_2d_s1045",
     "candidate_01_diamond_2d_s1127"
   ],
+  "preconditions_verified": true,
   "thermal_resistance": {
     "values_k_w": [
-      11.265617018419787,
-      11.265617209376499
+      1.5754001885044717,
+      1.57022855764765
     ],
-    "best_k_w": 11.265617018419787,
-    "worst_k_w": 11.265617209376499,
-    "mean_k_w": 11.265617113898143,
-    "std_k_w": 9.547835588818998e-08,
-    "range_k_w": 1.9095671177637996e-07,
-    "best_candidate": "candidate_02_diamond_2d_s1045"
+    "best_k_w": 1.57022855764765,
+    "worst_k_w": 1.5754001885044717,
+    "mean_k_w": 1.5728143730760609,
+    "std_k_w": 0.0025858154284108537,
+    "range_k_w": 0.005171630856821707,
+    "best_candidate": "candidate_01_diamond_2d_s1127"
   },
   "peak_temperature": {
     "values_c": [
-      70.06246807367916,
-      70.062468837506
+      50.20640301607155,
+      50.1236569223624
     ],
-    "lowest_c": 70.06246807367916,
-    "highest_c": 70.062468837506,
-    "mean_c": 70.06246845559258,
-    "std_c": 3.819134235527599e-07,
-    "range_c": 7.638268471055198e-07,
-    "best_candidate": "candidate_02_diamond_2d_s1045"
+    "lowest_c": 50.1236569223624,
+    "highest_c": 50.20640301607155,
+    "mean_c": 50.165029969216974,
+    "std_c": 0.04137304685457366,
+    "range_c": 0.08274609370914732,
+    "best_candidate": "candidate_01_diamond_2d_s1127"
   }
 }

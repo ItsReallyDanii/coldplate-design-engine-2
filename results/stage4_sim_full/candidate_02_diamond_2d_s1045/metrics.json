@@ -8,43 +8,60 @@
       "method": "pressure_poisson_solver"
     },
     "flow_rate": {
-      "flow_rate_m3_s": 1.4860986428083703e-05,
-      "flow_rate_lpm": 0.8916591856850222,
+      "flow_rate_m3_s": 1.2603623667965883e-05,
+      "flow_rate_lpm": 0.756217420077953,
       "label": "SIMULATED",
       "method": "velocity_integration"
     },
     "velocity_statistics": {
-      "v_mean_m_s": 1.2525356528079914,
-      "v_max_m_s": 2.6643060519093864,
-      "v_min_m_s": 1.2358850621296101e-06,
-      "v_std_m_s": 0.4064834258190147,
-      "vz_mean_m_s": 1.054186998235243,
+      "v_mean_m_s": 2.1780424279281907,
+      "v_max_m_s": 4.622904996049937,
+      "v_min_m_s": 1.4740953852187167e-06,
+      "v_std_m_s": 0.7132455820883588,
+      "vz_mean_m_s": 1.835228186408414,
       "label": "SIMULATED",
       "method": "velocity_field_statistics"
     },
     "flow_uniformity": {
-      "coefficient_of_variation": 0.3592088142597626,
-      "maldistribution_factor": 2.3141641873222465,
+      "coefficient_of_variation": 0.36220050957392047,
+      "maldistribution_factor": 2.5186914393079345,
       "label": "SIMULATED",
       "method": "velocity_distribution_analysis"
     },
     "hydraulic_resistance": {
-      "hydraulic_resistance_pa_s_m3": 67290284.1839785,
+      "hydraulic_resistance_pa_s_m3": 79342261.11032331,
       "label": "SIMULATED",
       "method": "resistance_from_dp_and_q"
     },
     "pumping_power": {
-      "pumping_power_w": 0.014860986428083704,
+      "pumping_power_w": 0.012603623667965884,
       "pressure_drop_pa": 1000.0,
-      "flow_rate_m3_s": 1.4860986428083703e-05,
+      "flow_rate_m3_s": 1.2603623667965883e-05,
       "label": "SIMULATED",
       "method": "dp_times_q"
+    },
+    "friction_diagnostics": {
+      "re_mean": 1357.3023526605252,
+      "re_p95": 2076.7859999386787,
+      "re_max": 2880.8804396126075,
+      "f_eff_over_f_lam": 1.0009712810146525,
+      "flow_regime": "laminar",
+      "bulk_flow_regime": "laminar",
+      "peak_flow_regime": "transitional",
+      "localized_transition": true,
+      "poiseuille_number": 64.0,
+      "friction_model": "turbulent_dw",
+      "k_minor": 0.0,
+      "outer_iterations": 8,
+      "outer_residual": 0.0005393390411077596,
+      "label": "SIMULATED",
+      "method": "darcy_weisbach_reynolds_diagnostics"
     }
   },
   "geometric_quantities": {
-    "porosity": 0.563976,
-    "domain_volume_mm3": 125.0,
-    "fluid_volume_mm3": 70.497,
+    "porosity": 0.429224,
+    "domain_volume_mm3": 64.0,
+    "fluid_volume_mm3": 27.470336,
     "label": "GEOMETRIC",
     "method": "geometry_analysis"
   },
@@ -54,7 +71,10 @@
   },
   "solver_info": {
     "converged": true,
-    "iterations": 117,
-    "solve_time_s": 0.549405574798584
+    "iterations": 468,
+    "solve_time_s": 1.2484352588653564,
+    "friction_model": "turbulent_dw",
+    "outer_iterations": 8,
+    "outer_residual": 0.0005393390411077596
   }
 }

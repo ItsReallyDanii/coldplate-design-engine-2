@@ -9,7 +9,22 @@ Flow axis convention (from stage4_sim.mesh_or_grid.get_inlet_outlet_faces):
 """
 
 import numpy as np
-from typing import Tuple, Dict, Any
+from typing import Tuple, Dict, Any, Optional
+
+from .config import resolve_stage3_envelope_voxels, build_stage3_envelope_metadata
+
+
+def _apply_internal_baseplate_carving(
+    volume: np.ndarray,
+    baseplate_voxels: int,
+    top_cap_voxels: int = 0,
+) -> np.ndarray:
+    """Carve solid baseplate (axis 0 low) and optional top cap (axis 0 high) inside fixed nz."""
+    if baseplate_voxels > 0:
+        volume[:baseplate_voxels, :, :] = 0
+    if top_cap_voxels > 0:
+        volume[volume.shape[0] - top_cap_voxels:, :, :] = 0
+    return volume
 
 from stage3_geometry.config import MIN_FEATURE_SIZE_MM
 
@@ -17,7 +32,12 @@ from stage3_geometry.config import MIN_FEATURE_SIZE_MM
 def generate_straight_channel_3d(
     params: Dict[str, Any],
     height_mm: float = 2.0,
-    resolution: int = 100
+    resolution: int = 100,
+    baseplate_voxels: Optional[int] = None,
+    baseplate_thickness_mm: Optional[float] = None,
+    top_cap_voxels: Optional[int] = None,
+    top_cap_thickness_mm: Optional[float] = None,
+    voxel_size_mm: Optional[float] = None,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
     """Generate 3D straight channel geometry aligned with the flow axis.
 
@@ -28,8 +48,9 @@ def generate_straight_channel_3d(
     contact with Stage 5's default heated wall at axis 0 index 0.
 
     Setting ``orientation='horizontal'`` reproduces the legacy axis-0 slab layout for
-    controlled orientation ablations. Setting ``baseplate_voxels > 0`` adds a solid
-    conduction baseplate at axis 0 indices ``0..baseplate_voxels-1``.
+    controlled orientation ablations. Setting ``baseplate_voxels > 0`` (or
+    ``baseplate_thickness_mm > 0``) carves a solid conduction baseplate internally at
+    axis 0 indices ``0..baseplate_voxels-1`` inside the fixed height axis.
 
     Supports finer-pitch microchannels (e.g., 24 to 32 channels) with physical
     feature-size reporting against ``MIN_FEATURE_SIZE_MM = 0.5 mm``, and optional
@@ -39,9 +60,9 @@ def generate_straight_channel_3d(
     Args:
         params: Parameters dict (must have 'num_channels', 'channel_width_fraction';
             optional 'orientation' in {'vertical', 'horizontal'} defaulting to
-            'vertical', 'baseplate_voxels' defaulting to 0, 'domain_width_mm'
-            defaulting to 20.0, 'enforce_min_feature_size' defaulting to False,
-            'allow_manufacturing_exception' defaulting to False,
+            'vertical', 'baseplate_voxels'/'baseplate_thickness_mm' defaulting to 0,
+            'domain_width_mm' defaulting to 20.0, 'enforce_min_feature_size'
+            defaulting to False, 'allow_manufacturing_exception' defaulting to False,
             'manifold_zones' defaulting to 1, and 'manifold_plenum_fraction'
             defaulting to 0.0)
         height_mm: Height of extrusion in mm
@@ -87,12 +108,16 @@ def generate_straight_channel_3d(
             f"Unsupported orientation: {orientation_raw!r}. Expected 'vertical' or 'horizontal'."
         )
 
-    baseplate_raw = params.get('baseplate_voxels', 0)
-    baseplate_voxels = 0 if baseplate_raw is None else int(baseplate_raw)
-    if baseplate_voxels < 0 or baseplate_voxels >= nz:
-        raise ValueError(
-            f"Invalid baseplate_voxels={baseplate_voxels}; must satisfy 0 <= baseplate_voxels < {nz}."
-        )
+    bp_voxels, cap_voxels, eff_dx_mm, has_env_spec = resolve_stage3_envelope_voxels(
+        params=params,
+        nz=nz,
+        height_mm=height_mm,
+        baseplate_voxels=baseplate_voxels,
+        baseplate_thickness_mm=baseplate_thickness_mm,
+        top_cap_voxels=top_cap_voxels,
+        top_cap_thickness_mm=top_cap_thickness_mm,
+        voxel_size_mm=voxel_size_mm,
+    )
 
     manifold_zones_raw = params.get('manifold_zones', 1)
     manifold_zones = 1 if manifold_zones_raw is None else int(manifold_zones_raw)
@@ -170,7 +195,7 @@ def generate_straight_channel_3d(
     # Opens transverse distribution headers in the upper fluid core while preserving baseplate
     is_manifold = manifold_zones > 1 or manifold_plenum_fraction > 0.0
     if is_manifold:
-        header_z_start = baseplate_voxels
+        header_z_start = bp_voxels
         plenum_vx = max(1, int(round(nx * manifold_plenum_fraction))) if manifold_plenum_fraction > 0.0 else 0
         if plenum_vx > 0 and 2 * plenum_vx < nx:
             volume[header_z_start:, :, :plenum_vx] = 1
@@ -183,9 +208,8 @@ def generate_straight_channel_3d(
                 x_hi = min(nx, x_lo + header_width)
                 volume[header_z_start:, :, x_lo:x_hi] = 1
 
-    # Optional solid conduction baseplate at x=0 (axis 0 indices 0..baseplate_voxels-1)
-    if baseplate_voxels > 0:
-        volume[:baseplate_voxels, :, :] = 0
+    # Carve solid conduction baseplate (and optional top cap) inside fixed nz
+    _apply_internal_baseplate_carving(volume, bp_voxels, cap_voxels)
 
     metadata = {
         'type': '3d_manifold_straight_channel' if is_manifold else '3d_straight_channel',
@@ -201,12 +225,14 @@ def generate_straight_channel_3d(
         'manifold_zones': manifold_zones,
         'manifold_plenum_fraction': manifold_plenum_fraction,
         'orientation': orientation,
-        'baseplate_voxels': baseplate_voxels,
+        'baseplate_voxels': bp_voxels,
         'heated_face_normal_axis': 0,
         'height_mm': height_mm,
         'resolution': resolution,
         'dimensions': {'nx': nx, 'ny': ny, 'nz': nz}
     }
+    if has_env_spec or bp_voxels > 0 or cap_voxels > 0:
+        metadata.update(build_stage3_envelope_metadata(nz, bp_voxels, cap_voxels, eff_dx_mm))
 
     return volume, metadata
 
@@ -234,7 +260,12 @@ def generate_manifold_straight_channel_3d(
 def generate_serpentine_channel_3d(
     params: Dict[str, Any],
     height_mm: float = 2.0,
-    resolution: int = 100
+    resolution: int = 100,
+    baseplate_voxels: Optional[int] = None,
+    baseplate_thickness_mm: Optional[float] = None,
+    top_cap_voxels: Optional[int] = None,
+    top_cap_thickness_mm: Optional[float] = None,
+    voxel_size_mm: Optional[float] = None,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
     """Generate 3D serpentine channel geometry with alternating U-turn bends.
 
@@ -247,7 +278,7 @@ def generate_serpentine_channel_3d(
     from the final pass.
 
     Args:
-        params: Parameters dict (channel_width_px, num_passes)
+        params: Parameters dict (channel_width_px, num_passes, optional baseplate_voxels)
         height_mm: Height of extrusion in mm
         resolution: Grid resolution
 
@@ -260,6 +291,17 @@ def generate_serpentine_channel_3d(
     # Get parameters
     requested_width_px = max(1, int(params.get('channel_width_px', 10)))
     num_passes = max(1, int(params.get('num_passes', 3)))
+
+    bp_voxels, cap_voxels, eff_dx_mm, has_env_spec = resolve_stage3_envelope_voxels(
+        params=params,
+        nz=nz,
+        height_mm=height_mm,
+        baseplate_voxels=baseplate_voxels,
+        baseplate_thickness_mm=baseplate_thickness_mm,
+        top_cap_voxels=top_cap_voxels,
+        top_cap_thickness_mm=top_cap_thickness_mm,
+        voxel_size_mm=voxel_size_mm,
+    )
 
     # Clamp effective channel width so solid walls separate adjacent passes
     # and top/bottom U-turn channels never short-circuit across y.
@@ -327,6 +369,9 @@ def generate_serpentine_channel_3d(
         out_y_end = min(y_hi, y_lo + eff_width)
     volume[:, out_y_start:out_y_end, last_x_start:nx] = 1
 
+    # Carve solid conduction baseplate (and optional top cap) inside fixed nz
+    _apply_internal_baseplate_carving(volume, bp_voxels, cap_voxels)
+
     metadata = {
         'type': '3d_serpentine_channel',
         'channel_width_px': requested_width_px,
@@ -338,6 +383,8 @@ def generate_serpentine_channel_3d(
         'resolution': resolution,
         'dimensions': {'nx': nx, 'ny': ny, 'nz': nz}
     }
+    if has_env_spec or bp_voxels > 0 or cap_voxels > 0:
+        metadata.update(build_stage3_envelope_metadata(nz, bp_voxels, cap_voxels, eff_dx_mm))
 
     return volume, metadata
 
@@ -345,14 +392,19 @@ def generate_serpentine_channel_3d(
 def generate_pin_fin_3d(
     params: Dict[str, Any],
     height_mm: float = 2.0,
-    resolution: int = 100
+    resolution: int = 100,
+    baseplate_voxels: Optional[int] = None,
+    baseplate_thickness_mm: Optional[float] = None,
+    top_cap_voxels: Optional[int] = None,
+    top_cap_thickness_mm: Optional[float] = None,
+    voxel_size_mm: Optional[float] = None,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
     """Generate 3D pin-fin array geometry.
     
     Creates cylindrical obstacles in a regular array.
     
     Args:
-        params: Parameters dict (must have pin_diameter, spacing)
+        params: Parameters dict (must have pin_diameter, spacing; optional baseplate_voxels)
         height_mm: Height of pins in mm
         resolution: Grid resolution
         
@@ -366,6 +418,17 @@ def generate_pin_fin_3d(
     pin_diameter_px = int(params.get('pin_diameter_px', 8))
     nx_pins = int(params.get('nx_pins', 5))
     ny_pins = int(params.get('ny_pins', 5))
+
+    bp_voxels, cap_voxels, eff_dx_mm, has_env_spec = resolve_stage3_envelope_voxels(
+        params=params,
+        nz=nz,
+        height_mm=height_mm,
+        baseplate_voxels=baseplate_voxels,
+        baseplate_thickness_mm=baseplate_thickness_mm,
+        top_cap_voxels=top_cap_voxels,
+        top_cap_thickness_mm=top_cap_thickness_mm,
+        voxel_size_mm=voxel_size_mm,
+    )
     
     # Create 2D cross-section mask (start with all fluid)
     mask_2d = np.ones((ny, nx), dtype=np.uint8)
@@ -398,6 +461,9 @@ def generate_pin_fin_3d(
 
     # Broadcast 2D cross-section across all Z slices as a writable, contiguous 3D array
     volume = np.broadcast_to(mask_2d[None, :, :], (nz, ny, nx)).copy()
+
+    # Carve solid conduction baseplate (and optional top cap) inside fixed nz
+    _apply_internal_baseplate_carving(volume, bp_voxels, cap_voxels)
     
     metadata = {
         'type': '3d_pin_fin',
@@ -408,5 +474,7 @@ def generate_pin_fin_3d(
         'resolution': resolution,
         'dimensions': {'nx': nx, 'ny': ny, 'nz': nz}
     }
+    if has_env_spec or bp_voxels > 0 or cap_voxels > 0:
+        metadata.update(build_stage3_envelope_metadata(nz, bp_voxels, cap_voxels, eff_dx_mm))
     
     return volume, metadata
