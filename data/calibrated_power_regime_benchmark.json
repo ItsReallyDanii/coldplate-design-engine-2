@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "generator": "scripts/generate_power_regime_benchmark.py",
-  "git_commit": "d60e30a2fb6d6d69f18dd8add2aaa75e124c8cd5",
+  "git_commit": "b8fa546f50ba24ec271ce08bc15e8a73167d5424",
   "evidence_tier": "EXPLORATORY_DARCY",
   "solver_configuration": {
     "stage4_friction_model": "turbulent_dw",
@@ -67,7 +67,7 @@
         {
           "candidate_id": "straight_ch_20_d50",
           "family": "straight_channel",
-          "W_unseen_k": 29.4084,
+          "W_unseen_k": 29.4082,
           "pressure_drop_pa": 823.638,
           "flow_rate_lpm": 2.185426,
           "flow_rate_m3_s": 3.6423767780973286e-05,
@@ -82,12 +82,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "laminar",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 14.8892,
-            "unseen_edge_mid_bot": 27.2771,
-            "unseen_edge_mid_top": 26.8194,
+            "unseen_downstream_strip": 14.8894,
+            "unseen_edge_mid_bot": 27.277,
+            "unseen_edge_mid_top": 26.8193,
             "unseen_corner_inlet_bot": 29.3958,
-            "unseen_corner_outlet_top": 29.4084,
-            "unseen_dual_diagonal": 12.5602
+            "unseen_corner_outlet_top": 29.4082,
+            "unseen_dual_diagonal": 12.5593
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -108,7 +108,7 @@
         {
           "candidate_id": "straight_ch_10_d50",
           "family": "straight_channel",
-          "W_unseen_k": 36.6605,
+          "W_unseen_k": 36.6609,
           "pressure_drop_pa": 489.2333,
           "flow_rate_lpm": 3.679226,
           "flow_rate_m3_s": 6.132043135454745e-05,
@@ -123,12 +123,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "transitional",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 18.6199,
-            "unseen_edge_mid_bot": 33.8401,
-            "unseen_edge_mid_top": 32.6827,
-            "unseen_corner_inlet_bot": 36.6605,
-            "unseen_corner_outlet_top": 35.8634,
-            "unseen_dual_diagonal": 15.6191
+            "unseen_downstream_strip": 18.6195,
+            "unseen_edge_mid_bot": 33.84,
+            "unseen_edge_mid_top": 32.6821,
+            "unseen_corner_inlet_bot": 36.6609,
+            "unseen_corner_outlet_top": 35.8639,
+            "unseen_dual_diagonal": 15.6195
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -149,7 +149,7 @@
         {
           "candidate_id": "primitive_p4_t00",
           "family": "tpms_primitive",
-          "W_unseen_k": 47.3811,
+          "W_unseen_k": 47.3335,
           "pressure_drop_pa": 755.8219,
           "flow_rate_lpm": 2.381513,
           "flow_rate_m3_s": 3.969189083012216e-05,
@@ -164,12 +164,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "transitional",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 27.7872,
-            "unseen_edge_mid_bot": 43.0578,
-            "unseen_edge_mid_top": 43.069,
-            "unseen_corner_inlet_bot": 47.1461,
-            "unseen_corner_outlet_top": 47.3811,
-            "unseen_dual_diagonal": 22.6819
+            "unseen_downstream_strip": 27.7503,
+            "unseen_edge_mid_bot": 43.0075,
+            "unseen_edge_mid_top": 43.0191,
+            "unseen_corner_inlet_bot": 47.109,
+            "unseen_corner_outlet_top": 47.3335,
+            "unseen_dual_diagonal": 22.6392
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -190,7 +190,7 @@
         {
           "candidate_id": "gyroid_p3_t00",
           "family": "tpms_gyroid",
-          "W_unseen_k": 46.8768,
+          "W_unseen_k": 46.8617,
           "pressure_drop_pa": 609.782,
           "flow_rate_lpm": 2.951875,
           "flow_rate_m3_s": 4.919791275126991e-05,
@@ -205,12 +205,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "turbulent",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 26.0541,
-            "unseen_edge_mid_bot": 39.22,
-            "unseen_edge_mid_top": 37.0731,
-            "unseen_corner_inlet_bot": 46.8768,
-            "unseen_corner_outlet_top": 46.1526,
-            "unseen_dual_diagonal": 21.0882
+            "unseen_downstream_strip": 26.0337,
+            "unseen_edge_mid_bot": 39.182,
+            "unseen_edge_mid_top": 37.0298,
+            "unseen_corner_inlet_bot": 46.8617,
+            "unseen_corner_outlet_top": 46.1341,
+            "unseen_dual_diagonal": 21.0603
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -231,7 +231,7 @@
         {
           "candidate_id": "diamond_p3_t00",
           "family": "tpms_diamond",
-          "W_unseen_k": 44.1865,
+          "W_unseen_k": 44.1651,
           "pressure_drop_pa": 638.7855,
           "flow_rate_lpm": 2.817847,
           "flow_rate_m3_s": 4.696412465648741e-05,
@@ -246,12 +246,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "turbulent",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 23.5958,
-            "unseen_edge_mid_bot": 35.6289,
-            "unseen_edge_mid_top": 36.4635,
-            "unseen_corner_inlet_bot": 44.1865,
-            "unseen_corner_outlet_top": 42.8371,
-            "unseen_dual_diagonal": 19.3033
+            "unseen_downstream_strip": 23.5726,
+            "unseen_edge_mid_bot": 35.5827,
+            "unseen_edge_mid_top": 36.415,
+            "unseen_corner_inlet_bot": 44.1651,
+            "unseen_corner_outlet_top": 42.8094,
+            "unseen_dual_diagonal": 19.282
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -272,27 +272,27 @@
         {
           "candidate_id": "serpentine_3p_true",
           "family": "serpentine",
-          "W_unseen_k": 43.359,
-          "pressure_drop_pa": 2471.7048,
-          "flow_rate_lpm": 0.728242,
-          "flow_rate_m3_s": 1.213737174935703e-05,
+          "W_unseen_k": 53.9939,
+          "pressure_drop_pa": 3927.3481,
+          "flow_rate_lpm": 0.458325,
+          "flow_rate_m3_s": 7.638742309451334e-06,
           "pumping_power_w": 0.03,
           "wetted_area_cm2": 7.975,
           "hydraulic_diameter_m": 0.00218182,
-          "reynolds_number": 4783.3592,
-          "re_p95": 5061.9977,
-          "re_max": 5750.1211,
-          "poiseuille_number": 64.0,
+          "reynolds_number": 3012.0615,
+          "re_p95": 3156.9648,
+          "re_max": 3585.5122,
+          "poiseuille_number": 66.5124,
           "area_method": "voxel",
           "friction_model": "turbulent_dw",
-          "flow_regime": "turbulent",
+          "flow_regime": "transitional",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 29.786,
-            "unseen_edge_mid_bot": 38.0221,
-            "unseen_edge_mid_top": 37.7312,
-            "unseen_corner_inlet_bot": 43.1401,
-            "unseen_corner_outlet_top": 43.359,
-            "unseen_dual_diagonal": 23.3531
+            "unseen_downstream_strip": 39.6189,
+            "unseen_edge_mid_bot": 47.0425,
+            "unseen_edge_mid_top": 46.75,
+            "unseen_corner_inlet_bot": 53.72,
+            "unseen_corner_outlet_top": 53.9939,
+            "unseen_dual_diagonal": 31.669
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -359,12 +359,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "laminar",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 12.697,
+            "unseen_downstream_strip": 12.6963,
             "unseen_edge_mid_bot": 23.9537,
             "unseen_edge_mid_top": 23.5328,
             "unseen_corner_inlet_bot": 25.5847,
-            "unseen_corner_outlet_top": 25.5018,
-            "unseen_dual_diagonal": 10.7789
+            "unseen_corner_outlet_top": 25.501,
+            "unseen_dual_diagonal": 10.7788
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -400,12 +400,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "turbulent",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 14.4413,
-            "unseen_edge_mid_bot": 27.5182,
-            "unseen_edge_mid_top": 26.5451,
+            "unseen_downstream_strip": 14.4414,
+            "unseen_edge_mid_bot": 27.5183,
+            "unseen_edge_mid_top": 26.5453,
             "unseen_corner_inlet_bot": 29.2909,
-            "unseen_corner_outlet_top": 28.7964,
-            "unseen_dual_diagonal": 12.1821
+            "unseen_corner_outlet_top": 28.7952,
+            "unseen_dual_diagonal": 12.1828
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -426,7 +426,7 @@
         {
           "candidate_id": "primitive_p4_t00",
           "family": "tpms_primitive",
-          "W_unseen_k": 37.2302,
+          "W_unseen_k": 37.2016,
           "pressure_drop_pa": 2109.8475,
           "flow_rate_lpm": 4.265711,
           "flow_rate_m3_s": 7.109518662347677e-05,
@@ -441,12 +441,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "turbulent",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 20.8135,
-            "unseen_edge_mid_bot": 34.8862,
-            "unseen_edge_mid_top": 34.8922,
-            "unseen_corner_inlet_bot": 37.0155,
-            "unseen_corner_outlet_top": 37.2302,
-            "unseen_dual_diagonal": 17.1893
+            "unseen_downstream_strip": 20.7924,
+            "unseen_edge_mid_bot": 34.858,
+            "unseen_edge_mid_top": 34.8642,
+            "unseen_corner_inlet_bot": 36.997,
+            "unseen_corner_outlet_top": 37.2016,
+            "unseen_dual_diagonal": 17.1688
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -467,7 +467,7 @@
         {
           "candidate_id": "gyroid_p3_t00",
           "family": "tpms_gyroid",
-          "W_unseen_k": 37.2998,
+          "W_unseen_k": 37.2875,
           "pressure_drop_pa": 1698.8399,
           "flow_rate_lpm": 5.297733,
           "flow_rate_m3_s": 8.829554937766425e-05,
@@ -482,12 +482,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "turbulent",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 19.6704,
-            "unseen_edge_mid_bot": 31.5064,
-            "unseen_edge_mid_top": 30.3506,
-            "unseen_corner_inlet_bot": 36.7511,
-            "unseen_corner_outlet_top": 37.2998,
-            "unseen_dual_diagonal": 15.9753
+            "unseen_downstream_strip": 19.656,
+            "unseen_edge_mid_bot": 31.4822,
+            "unseen_edge_mid_top": 30.3231,
+            "unseen_corner_inlet_bot": 36.7425,
+            "unseen_corner_outlet_top": 37.2875,
+            "unseen_dual_diagonal": 15.9581
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -508,7 +508,7 @@
         {
           "candidate_id": "diamond_p3_t00",
           "family": "tpms_diamond",
-          "W_unseen_k": 35.7011,
+          "W_unseen_k": 35.6859,
           "pressure_drop_pa": 1782.8373,
           "flow_rate_lpm": 5.048133,
           "flow_rate_m3_s": 8.413555133719518e-05,
@@ -523,12 +523,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "turbulent",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 17.9301,
-            "unseen_edge_mid_bot": 29.2493,
-            "unseen_edge_mid_top": 29.7749,
-            "unseen_corner_inlet_bot": 35.7011,
-            "unseen_corner_outlet_top": 34.4437,
-            "unseen_dual_diagonal": 14.7848
+            "unseen_downstream_strip": 17.9122,
+            "unseen_edge_mid_bot": 29.2182,
+            "unseen_edge_mid_top": 29.7412,
+            "unseen_corner_inlet_bot": 35.6859,
+            "unseen_corner_outlet_top": 34.4199,
+            "unseen_dual_diagonal": 14.7713
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -549,27 +549,27 @@
         {
           "candidate_id": "serpentine_3p_true",
           "family": "serpentine",
-          "W_unseen_k": 32.649,
-          "pressure_drop_pa": 6820.4842,
-          "flow_rate_lpm": 1.319554,
-          "flow_rate_m3_s": 2.199257360141665e-05,
+          "W_unseen_k": 41.8634,
+          "pressure_drop_pa": 11557.6659,
+          "flow_rate_lpm": 0.778704,
+          "flow_rate_m3_s": 1.2978399078534449e-05,
           "pumping_power_w": 0.15,
           "wetted_area_cm2": 7.975,
           "hydraulic_diameter_m": 0.00218182,
-          "reynolds_number": 8660.0153,
-          "re_p95": 9180.8455,
-          "re_max": 10650.233,
-          "poiseuille_number": 64.0,
+          "reynolds_number": 5116.3924,
+          "re_p95": 5385.4041,
+          "re_max": 6139.042,
+          "poiseuille_number": 66.5124,
           "area_method": "voxel",
           "friction_model": "turbulent_dw",
           "flow_regime": "turbulent",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 20.4881,
-            "unseen_edge_mid_bot": 29.3107,
-            "unseen_edge_mid_top": 29.0288,
-            "unseen_corner_inlet_bot": 32.5558,
-            "unseen_corner_outlet_top": 32.649,
-            "unseen_dual_diagonal": 16.0221
+            "unseen_downstream_strip": 28.4447,
+            "unseen_edge_mid_bot": 36.7817,
+            "unseen_edge_mid_top": 36.4905,
+            "unseen_corner_inlet_bot": 41.6548,
+            "unseen_corner_outlet_top": 41.8634,
+            "unseen_dual_diagonal": 22.2606
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -621,7 +621,7 @@
         {
           "candidate_id": "straight_ch_20_d50",
           "family": "straight_channel",
-          "W_unseen_k": 21.3529,
+          "W_unseen_k": 21.3527,
           "pressure_drop_pa": 4033.0394,
           "flow_rate_lpm": 7.438559,
           "flow_rate_m3_s": 0.00012397597725878197,
@@ -636,12 +636,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "transitional",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 10.3614,
-            "unseen_edge_mid_bot": 20.2939,
-            "unseen_edge_mid_top": 19.9665,
-            "unseen_corner_inlet_bot": 21.3529,
-            "unseen_corner_outlet_top": 21.1719,
-            "unseen_dual_diagonal": 8.9641
+            "unseen_downstream_strip": 10.3615,
+            "unseen_edge_mid_bot": 20.2936,
+            "unseen_edge_mid_top": 19.9666,
+            "unseen_corner_inlet_bot": 21.3527,
+            "unseen_corner_outlet_top": 21.1718,
+            "unseen_dual_diagonal": 8.9636
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -677,12 +677,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "turbulent",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 11.5352,
-            "unseen_edge_mid_bot": 22.849,
+            "unseen_downstream_strip": 11.5344,
+            "unseen_edge_mid_bot": 22.8487,
             "unseen_edge_mid_top": 22.1253,
             "unseen_corner_inlet_bot": 23.8849,
-            "unseen_corner_outlet_top": 23.5881,
-            "unseen_dual_diagonal": 9.8833
+            "unseen_corner_outlet_top": 23.5883,
+            "unseen_dual_diagonal": 9.8837
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -703,7 +703,7 @@
         {
           "candidate_id": "primitive_p4_t00",
           "family": "tpms_primitive",
-          "W_unseen_k": 30.5048,
+          "W_unseen_k": 30.4834,
           "pressure_drop_pa": 4531.5494,
           "flow_rate_lpm": 6.620252,
           "flow_rate_m3_s": 0.00011033753734570939,
@@ -718,12 +718,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "turbulent",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 16.5133,
-            "unseen_edge_mid_bot": 29.5807,
-            "unseen_edge_mid_top": 29.5828,
-            "unseen_corner_inlet_bot": 30.31,
-            "unseen_corner_outlet_top": 30.5048,
-            "unseen_dual_diagonal": 14.0173
+            "unseen_downstream_strip": 16.4986,
+            "unseen_edge_mid_bot": 29.5611,
+            "unseen_edge_mid_top": 29.5624,
+            "unseen_corner_inlet_bot": 30.2974,
+            "unseen_corner_outlet_top": 30.4834,
+            "unseen_dual_diagonal": 14.0043
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -744,7 +744,7 @@
         {
           "candidate_id": "gyroid_p3_t00",
           "family": "tpms_gyroid",
-          "W_unseen_k": 31.4733,
+          "W_unseen_k": 31.4612,
           "pressure_drop_pa": 3650.1513,
           "flow_rate_lpm": 8.218837,
           "flow_rate_m3_s": 0.00013698062262994503,
@@ -759,12 +759,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "turbulent",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 15.8546,
-            "unseen_edge_mid_bot": 26.6206,
-            "unseen_edge_mid_top": 26.1615,
-            "unseen_corner_inlet_bot": 30.1563,
-            "unseen_corner_outlet_top": 31.4733,
-            "unseen_dual_diagonal": 13.0796
+            "unseen_downstream_strip": 15.842,
+            "unseen_edge_mid_bot": 26.6032,
+            "unseen_edge_mid_top": 26.1404,
+            "unseen_corner_inlet_bot": 30.1474,
+            "unseen_corner_outlet_top": 31.4612,
+            "unseen_dual_diagonal": 13.0671
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -785,7 +785,7 @@
         {
           "candidate_id": "diamond_p3_t00",
           "family": "tpms_diamond",
-          "W_unseen_k": 29.8807,
+          "W_unseen_k": 29.8666,
           "pressure_drop_pa": 3820.8776,
           "flow_rate_lpm": 7.851599,
           "flow_rate_m3_s": 0.00013085998790200438,
@@ -800,12 +800,12 @@
           "friction_model": "turbulent_dw",
           "flow_regime": "turbulent",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 14.5906,
-            "unseen_edge_mid_bot": 25.2139,
-            "unseen_edge_mid_top": 25.5231,
-            "unseen_corner_inlet_bot": 29.8807,
-            "unseen_corner_outlet_top": 28.9747,
-            "unseen_dual_diagonal": 12.1693
+            "unseen_downstream_strip": 14.5742,
+            "unseen_edge_mid_bot": 25.1899,
+            "unseen_edge_mid_top": 25.4965,
+            "unseen_corner_inlet_bot": 29.8666,
+            "unseen_corner_outlet_top": 28.9554,
+            "unseen_dual_diagonal": 12.1582
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {
@@ -826,27 +826,27 @@
         {
           "candidate_id": "serpentine_3p_true",
           "family": "serpentine",
-          "W_unseen_k": 27.0979,
-          "pressure_drop_pa": 14614.1282,
-          "flow_rate_lpm": 2.052808,
-          "flow_rate_m3_s": 3.421346751553534e-05,
+          "W_unseen_k": 34.3665,
+          "pressure_drop_pa": 25555.5229,
+          "flow_rate_lpm": 1.173915,
+          "flow_rate_m3_s": 1.9565242356194873e-05,
           "pumping_power_w": 0.5,
           "wetted_area_cm2": 7.975,
           "hydraulic_diameter_m": 0.00218182,
-          "reynolds_number": 13470.6312,
-          "re_p95": 14279.8247,
-          "re_max": 16578.7935,
-          "poiseuille_number": 64.0,
+          "reynolds_number": 7712.1974,
+          "re_p95": 8118.4123,
+          "re_max": 9282.1821,
+          "poiseuille_number": 66.5124,
           "area_method": "voxel",
           "friction_model": "turbulent_dw",
           "flow_regime": "turbulent",
           "per_map_temperatures_k": {
-            "unseen_downstream_strip": 16.0379,
-            "unseen_edge_mid_bot": 24.8598,
-            "unseen_edge_mid_top": 24.5901,
-            "unseen_corner_inlet_bot": 27.0343,
-            "unseen_corner_outlet_top": 27.0979,
-            "unseen_dual_diagonal": 12.7054
+            "unseen_downstream_strip": 21.9331,
+            "unseen_edge_mid_bot": 30.6888,
+            "unseen_edge_mid_top": 30.4049,
+            "unseen_corner_inlet_bot": 34.2669,
+            "unseen_corner_outlet_top": 34.3665,
+            "unseen_dual_diagonal": 17.1249
           },
           "evidence_tier": "EXPLORATORY_DARCY",
           "conditions": {

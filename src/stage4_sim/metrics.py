@@ -449,6 +449,24 @@ def compute_all_metrics(
     # Geometric metrics (GEOMETRIC)
     geometric = compute_geometric_metrics(grid)
     
+    # Pressure-cap feasibility metadata from equal-pumping-power scaling (preserving uncapped dP)
+    scaling = simulation_result.get('pumping_power_scaling') or {}
+    max_dp_pa = scaling.get('max_pressure_drop_pa', boundary_conditions.get('max_pressure_drop_pa'))
+    if max_dp_pa is not None:
+        max_dp_pa = float(max_dp_pa)
+    exceeds_max_dp = bool(
+        scaling.get(
+            'exceeds_max_pressure_drop',
+            max_dp_pa is not None and pressure_metrics['pressure_drop_pa'] > max_dp_pa,
+        )
+    )
+    pressure_cap_feasible = bool(
+        scaling.get('pressure_cap_feasible', not exceeds_max_dp)
+    )
+    pressure_metrics['max_pressure_drop_pa'] = max_dp_pa
+    pressure_metrics['exceeds_max_pressure_drop'] = exceeds_max_dp
+    pressure_metrics['pressure_cap_feasible'] = pressure_cap_feasible
+
     # Combine all metrics
     metrics = {
         'simulated_quantities': {
@@ -473,7 +491,10 @@ def compute_all_metrics(
             'solve_time_s': simulation_result['solve_time_s'],
             'friction_model': friction_diagnostics['friction_model'],
             'outer_iterations': friction_diagnostics['outer_iterations'],
-            'outer_residual': friction_diagnostics['outer_residual']
+            'outer_residual': friction_diagnostics['outer_residual'],
+            'max_pressure_drop_pa': max_dp_pa,
+            'exceeds_max_pressure_drop': exceeds_max_dp,
+            'pressure_cap_feasible': pressure_cap_feasible,
         }
     }
     
