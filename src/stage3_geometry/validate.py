@@ -26,64 +26,61 @@ def _largest_component_stats(labeled: np.ndarray, num_components: int) -> Tuple[
     return largest_component_size, largest_component_fraction
 
 
+def _compute_connectivity_stats(
+    mask: np.ndarray,
+    labeled_mask: Optional[Tuple[np.ndarray, int]] = None,
+) -> Tuple[int, int, float, bool]:
+    """Compute connected-component count, largest component size/fraction, and single-component flag."""
+    if labeled_mask is None:
+        labeled, num_components = ndimage.label(mask)
+    else:
+        labeled, num_components = labeled_mask
+
+    largest_component_size, largest_component_fraction = _largest_component_stats(
+        labeled, num_components
+    )
+    return (
+        int(num_components),
+        largest_component_size,
+        largest_component_fraction,
+        num_components == 1,
+    )
+
+
 def check_connectivity(
     volume: np.ndarray,
     labeled_fluid: Optional[Tuple[np.ndarray, int]] = None,
 ) -> Dict[str, Any]:
-    """Check connectivity of fluid regions.
-    
+    """Check connectivity of fluid regions (1=fluid, 0=solid).
+
     Args:
         volume: 3D binary array (1=fluid, 0=solid)
         labeled_fluid: Optional pre-computed (labeled, num_components) tuple
             from scipy.ndimage.label(volume > 0)
-        
+
     Returns:
         Dictionary with connectivity metrics
     """
-    # Label connected components in fluid region
-    if labeled_fluid is None:
-        labeled, num_components = ndimage.label(volume > 0)
-    else:
-        labeled, num_components = labeled_fluid
-
-    # Find largest component in O(N)
-    largest_component_size, largest_component_fraction = _largest_component_stats(
-        labeled, num_components
+    num_components, largest_size, largest_fraction, is_connected = _compute_connectivity_stats(
+        volume if labeled_fluid is not None else volume > 0,
+        labeled_mask=labeled_fluid,
     )
-
     return {
-        'num_fluid_components': int(num_components),
-        'largest_component_size': largest_component_size,
-        'largest_component_fraction': largest_component_fraction,
-        'is_connected': num_components == 1,
+        'num_fluid_components': num_components,
+        'largest_component_size': largest_size,
+        'largest_component_fraction': largest_fraction,
+        'is_connected': is_connected,
     }
 
 
 def check_solid_connectivity(volume: np.ndarray) -> Dict[str, Any]:
-    """Check connectivity of solid regions.
-    
-    Args:
-        volume: 3D binary array (1=fluid, 0=solid)
-        
-    Returns:
-        Dictionary with solid connectivity metrics
-    """
-    # Invert to check solid
-    solid_volume = 1 - volume
-    
-    # Label connected components in solid region
-    labeled, num_components = ndimage.label(solid_volume)
-    
-    # Find largest component in O(N)
-    largest_component_size, largest_component_fraction = _largest_component_stats(
-        labeled, num_components
-    )
-    
+    """Check connectivity of solid regions (1=fluid, 0=solid)."""
+    num_components, largest_size, largest_fraction, is_connected = _compute_connectivity_stats(1 - volume)
     return {
-        'num_solid_components': int(num_components),
-        'largest_solid_component_size': largest_component_size,
-        'largest_solid_component_fraction': largest_component_fraction,
-        'solid_is_connected': num_components == 1,
+        'num_solid_components': num_components,
+        'largest_solid_component_size': largest_size,
+        'largest_solid_component_fraction': largest_fraction,
+        'solid_is_connected': is_connected,
     }
 
 

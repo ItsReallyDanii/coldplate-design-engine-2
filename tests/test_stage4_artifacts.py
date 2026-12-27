@@ -6,7 +6,6 @@ unclamped convective heat transfer coefficients under calibrated Darcy flow.
 """
 
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -185,6 +184,48 @@ class TestStage4FullArtifacts:
             assert sim_meta["grid"]["shape"] == [50, 50, 50]
             assert "flow_direction" in sim_meta["boundary_conditions"]
             assert sim_meta["solver"]["converged"] is True
+
+            # Complete Stage 4 artifact files and permeability/type metadata
+            for fname in REQUIRED_CANDIDATE_FILES:
+                assert (cand_dir / fname).exists(), f"{cid} missing required file: {fname}"
+            meta = prov["stage3_source"]["metadata"]
+            assert meta.get("type"), f"{cid} missing stage3_source.metadata.type"
+            assert isinstance(sim_meta["grid"].get("hydraulic_diameter_m"), (int, float))
+            assert sim_meta["grid"]["hydraulic_diameter_m"] > 0.0
+            assert isinstance(sim_meta["grid"].get("k_fluid_m2"), (int, float))
+            assert sim_meta["grid"]["k_fluid_m2"] > 0.0
+
+    def test_control_candidates_loadable_in_stage5_with_physical_velocity_ordering(self):
+        uniform = s5_load.load_stage4_candidate(
+            str(STAGE4_FULL_DIR), "baseline_uniform_channel_ctrl"
+        )
+        obstruction = s5_load.load_stage4_candidate(
+            str(STAGE4_FULL_DIR), "baseline_single_obstruction_ctrl"
+        )
+
+        assert uniform["geometry"].shape == (50, 50, 50)
+        assert obstruction["geometry"].shape == (50, 50, 50)
+        assert np.all(uniform["geometry"] == 1)
+        assert np.isclose(np.mean(obstruction["geometry"] == 1), 0.976, atol=1e-6)
+        assert uniform["solver_info"].get("converged") is True
+        assert obstruction["solver_info"].get("converged") is True
+
+        dh_uniform = uniform["provenance"]["simulation"]["grid"]["hydraulic_diameter_m"]
+        dh_obs = obstruction["provenance"]["simulation"]["grid"]["hydraulic_diameter_m"]
+        k_uniform = uniform["provenance"]["simulation"]["grid"]["k_fluid_m2"]
+        k_obs = obstruction["provenance"]["simulation"]["grid"]["k_fluid_m2"]
+        assert dh_obs < dh_uniform
+        assert k_obs < k_uniform
+
+        v_uniform = uniform["metrics"]["simulated_quantities"]["velocity_statistics"]["v_mean_m_s"]
+        v_obs = obstruction["metrics"]["simulated_quantities"]["velocity_statistics"]["v_mean_m_s"]
+        q_uniform = uniform["metrics"]["simulated_quantities"]["flow_rate"]["flow_rate_lpm"]
+        q_obs = obstruction["metrics"]["simulated_quantities"]["flow_rate"]["flow_rate_lpm"]
+
+        # Obstruction must be slower than unobstructed uniform duct at identical pressure drop
+        assert v_obs < v_uniform
+        assert q_obs < q_uniform
+        assert v_obs < 500.0, f"Unphysical supersonic velocity artifact persisted: {v_obs} m/s"
 
 
 class TestStage4SmokeAndManifests:

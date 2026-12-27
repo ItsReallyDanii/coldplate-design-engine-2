@@ -1,7 +1,5 @@
 """Tests for Stage 2 objectives and constraints."""
 
-import pytest
-import numpy as np
 import sys
 import os
 
