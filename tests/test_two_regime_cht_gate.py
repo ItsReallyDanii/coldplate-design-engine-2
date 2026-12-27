@@ -1101,6 +1101,162 @@ class TestTwoRegimeExternalCHTFalsification:
         loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
         assert set(loaded["regimes"].keys()) == {"low_power_0p03w", "nominal_0p15w"}
 
+        mesh = proto["mesh_independence"]
+        assert mesh["coarse_grid"] == [160, 160, 32]
+        assert mesh["fine_grid"] == [240, 240, 48]
+        assert mesh["coarse_voxel_mm"] == pytest.approx(0.125)
+        assert mesh["fine_voxel_mm"] == pytest.approx(20.0 / 240.0)
+        assert mesh["coarse_cell_spacing_mm"] == {
+            "x": pytest.approx(0.125),
+            "y": pytest.approx(0.125),
+            "z": pytest.approx(0.125),
+        }
+        assert mesh["fine_cell_spacing_mm"] == {
+            "x": pytest.approx(20.0 / 240.0),
+            "y": pytest.approx(20.0 / 240.0),
+            "z": pytest.approx(4.0 / 48.0),
+        }
+        assert mesh["refinement_ratio"] == {
+            "x": pytest.approx(1.5),
+            "y": pytest.approx(1.5),
+            "z": pytest.approx(1.5),
+        }
+        assert mesh["min_cells_per_feature"] == 4
+        assert mesh["min_refinement_ratio"] == pytest.approx(1.5)
+        assert mesh["integer_channel_alignment_required"] is True
+
+        sc20_coarse = mesh["candidate_resolution"]["coarse"]["straight_ch_20_d50"]
+        sc20_fine = mesh["candidate_resolution"]["fine"]["straight_ch_20_d50"]
+        assert sc20_coarse["cells_per_fluid_channel"] == pytest.approx(4.0)
+        assert sc20_coarse["cells_per_solid_fin"] == pytest.approx(4.0)
+        assert sc20_coarse["integer_channel_aligned"] is True
+        assert sc20_fine["cells_per_fluid_channel"] == pytest.approx(6.0)
+        assert sc20_fine["cells_per_solid_fin"] == pytest.approx(6.0)
+        assert sc20_fine["integer_channel_aligned"] is True
+
+        assert case_spec["grid_cells"] == [240, 240, 48]
+        assert case_spec["voxel_mm"] == pytest.approx(20.0 / 240.0)
+        assert case_spec["cell_spacing_mm"] == {
+            "x": pytest.approx(20.0 / 240.0),
+            "y": pytest.approx(20.0 / 240.0),
+            "z": pytest.approx(4.0 / 48.0),
+        }
+        assert case_spec["feature_resolution"]["min_cells_per_feature"] >= 4.0
+
+        assert loaded["mesh_independence"]["coarse_grid"] == [160, 160, 32]
+        assert loaded["mesh_independence"]["fine_grid"] == [240, 240, 48]
+
+    def test_openfoam_default_grids_discretize_straight_ch_20_without_aliasing(self):
+        from stage4_cfd import openfoam_protocol
+
+        for grid, expected_cells in (
+            (openfoam_protocol.DEFAULT_COARSE_CELLS, 4),
+            (openfoam_protocol.DEFAULT_FINE_CELLS, 6),
+        ):
+            geom = cht_gate.build_matched_power_geometry("straight_ch_20_d50", *grid)
+            row = geom["volume"][0, :, grid[2] // 2]
+            boundaries = np.where(np.diff(row) != 0)[0] + 1
+            runs = np.split(row, boundaries)
+            fluid_widths = {len(r) for r in runs if r[0] == 1}
+            solid_widths = {len(r) for r in runs if r[0] == 0}
+            assert fluid_widths == {expected_cells}
+            assert solid_widths == {expected_cells}
+            assert sum(1 for r in runs if r[0] == 1) == 20
+            assert sum(1 for r in runs if r[0] == 0) == 20
+
+    def test_openfoam_protocol_dynamic_voxel_spacing_and_grid_guards(self):
+        from stage4_cfd import openfoam_protocol
+
+        # Custom aligned grid pair compatible with straight_ch_12_d50, straight_ch_20_d50, and TPMS
+        custom = openfoam_protocol.build_openfoam_cht_protocol(
+            candidates=("straight_ch_20_d50", "straight_ch_12_d50", "straight_ch_10_d50", "gyroid_p3_t00"),
+            coarse_grid=(240, 240, 48),
+            fine_grid=(360, 360, 72),
+        )
+        mesh = custom["mesh_independence"]
+        assert mesh["coarse_voxel_mm"] == pytest.approx(20.0 / 240.0)
+        assert mesh["fine_voxel_mm"] == pytest.approx(20.0 / 360.0)
+        assert mesh["refinement_ratio"] == {
+            "x": pytest.approx(1.5),
+            "y": pytest.approx(1.5),
+            "z": pytest.approx(1.5),
+        }
+        assert mesh["candidate_resolution"]["coarse"]["straight_ch_12_d50"]["cells_per_fluid_channel"] == pytest.approx(10.0)
+        assert mesh["candidate_resolution"]["fine"]["straight_ch_12_d50"]["cells_per_fluid_channel"] == pytest.approx(15.0)
+
+        # Old under-resolved 40x40x8 / 50x50x10 pair is rejected with candidate and axis details
+        with pytest.raises(ValueError, match=r"straight_ch_20_d50.*axis 'y'"):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(40, 40, 8),
+                fine_grid=(50, 50, 10),
+            )
+
+        # Under-resolved coarse channel (3 cells/channel on straight_ch_20_d50) is rejected
+        with pytest.raises(ValueError, match=r"straight_ch_20_d50.*axis 'y'"):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(120, 120, 24),
+                fine_grid=(240, 240, 48),
+            )
+
+        # Under-resolved z-axis (3 cells across 1.0 mm baseplate/TPMS half-period) is rejected
+        with pytest.raises(ValueError, match=r"axis 'z'"):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(160, 160, 12),
+                fine_grid=(240, 240, 24),
+            )
+
+        # Non-integer channel divisor on straight_ch_20_d50 (ny=180 -> 4.5 cells/channel) is rejected
+        with pytest.raises(ValueError, match=r"straight_ch_20_d50.*integer channel alignment.*axis 'y'"):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(180, 180, 32),
+                fine_grid=(280, 280, 48),
+            )
+
+        # Non-integer channel divisor on straight_ch_12_d50 (ny=160 -> 6.6667 cells/channel) is rejected
+        with pytest.raises(ValueError, match=r"straight_ch_12_d50.*integer channel alignment.*axis 'y'"):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                candidates=("straight_ch_12_d50",),
+                coarse_grid=(160, 160, 32),
+                fine_grid=(240, 240, 48),
+            )
+
+        # Non-integer channel divisor on fine grid is also rejected
+        with pytest.raises(ValueError, match=r"straight_ch_20_d50.*fine_grid.*axis 'y'"):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(160, 160, 32),
+                fine_grid=(260, 260, 48),
+            )
+
+        # Refinement ratio < 1.5x on any axis is rejected
+        with pytest.raises(ValueError, match=r"refinement ratio on axis 'y'"):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(160, 160, 32),
+                fine_grid=(240, 200, 48),
+            )
+        with pytest.raises(ValueError, match=r"refinement ratio on axis 'z'"):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(160, 160, 32),
+                fine_grid=(240, 240, 40),
+            )
+
+        # generate_openfoam_case_spec applies the same validation guard
+        with pytest.raises(ValueError, match=r"straight_ch_20_d50.*axis 'y'"):
+            openfoam_protocol.generate_openfoam_case_spec(
+                "straight_ch_20_d50",
+                0.03,
+                "unseen_downstream_strip",
+                grid_level="coarse",
+                grid_cells=(40, 40, 8),
+            )
+        with pytest.raises(ValueError, match=r"straight_ch_20_d50.*integer channel alignment.*axis 'y'"):
+            openfoam_protocol.generate_openfoam_case_spec(
+                "straight_ch_20_d50",
+                0.03,
+                "unseen_downstream_strip",
+                grid_level="fine",
+                grid_cells=(180, 180, 32),
+            )
+
 
 def _make_regime_external_payload(
     target_pumping_power_w: float,
