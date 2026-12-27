@@ -18,6 +18,7 @@ from typing import Dict, List, Any, Tuple, Optional
 from common.path_safety import safe_child_dir
 from stage3_geometry import tpms3d, channels3d
 from stage4_sim import compare as stage4_compare
+from stage4_sim import mesh_or_grid as stage4_grid
 from stage4_sim.compare import is_finite_number
 
 W_UNSEEN_CONSISTENCY_TOL_K = 1e-3
@@ -681,7 +682,40 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
     # Load solver info
     with open(os.path.join(cand_dir, 'solver_info.json'), 'r') as f:
         solver_info = json.load(f)
-    
+
+    sim_grid = (provenance.get('simulation') or {}).get('grid') or {}
+    voxel_size_mm = float(
+        sim_grid.get(
+            'voxel_size_mm',
+            provenance.get('stage3_source', {}).get('voxel_size_mm', 0.1),
+        )
+    )
+    raw_dh = sim_grid.get('hydraulic_diameter_m')
+    raw_area_method = sim_grid.get('area_method')
+    normalized_area_method = (
+        raw_area_method.strip().lower()
+        if isinstance(raw_area_method, str) and raw_area_method.strip()
+        else None
+    )
+
+    if is_finite_number(raw_dh) and float(raw_dh) > 0.0:
+        hydraulic_diameter_m = float(raw_dh)
+        if normalized_area_method is not None:
+            area_method = normalized_area_method
+        else:
+            area_method, _ = stage4_grid.infer_geometry_calibration(
+                volume == 1, metadata
+            )
+    else:
+        fallback_grid = stage4_grid.setup_simulation_grid(
+            volume,
+            voxel_size_mm=voxel_size_mm,
+            geometry_metadata=metadata,
+            area_method=normalized_area_method,
+        )
+        hydraulic_diameter_m = float(fallback_grid['hydraulic_diameter_m'])
+        area_method = fallback_grid['area_method']
+
     return {
         'candidate_id': candidate_id,
         'geometry': volume,
@@ -696,11 +730,10 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
         'solver_info': solver_info,
         'grid_info': {
             'shape': volume.shape,
-            'voxel_size_mm': provenance.get('simulation', {}).get('grid', {}).get(
-                'voxel_size_mm',
-                provenance.get('stage3_source', {}).get('voxel_size_mm', 0.1)
-            ),
-            'porosity': metrics['geometric_quantities']['porosity']
+            'voxel_size_mm': voxel_size_mm,
+            'porosity': metrics['geometric_quantities']['porosity'],
+            'hydraulic_diameter_m': hydraulic_diameter_m,
+            'area_method': area_method,
         }
     }
 

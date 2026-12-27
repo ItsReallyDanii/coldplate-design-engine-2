@@ -694,3 +694,239 @@ class TestIntegration:
         assert 'thermal_simulated_quantities' in cand_metrics
         assert 'flow_simulated_quantities' in cand_metrics
         assert 'geometric_quantities' in cand_metrics
+
+
+class TestStage4ToStage5HydraulicScaleParity:
+    """Verify Stage 4 and Stage 5 share identical D_h, area_method, L, Re_mean, and flow_regime."""
+
+    @staticmethod
+    def _write_stage4_candidate_dir(
+        stage4_dir,
+        cid: str,
+        sim_res: dict,
+        metrics_s4: dict,
+        prov4: dict,
+    ) -> None:
+        import json
+
+        cand_dir = stage4_dir / cid
+        cand_dir.mkdir(parents=True, exist_ok=True)
+        np.save(cand_dir / 'pressure_field.npy', sim_res['pressure'])
+        np.savez(
+            cand_dir / 'velocity_field.npz',
+            vx=sim_res['velocity']['vx'],
+            vy=sim_res['velocity']['vy'],
+            vz=sim_res['velocity']['vz'],
+        )
+        with open(cand_dir / 'metrics.json', 'w') as f:
+            json.dump(metrics_s4, f)
+        with open(cand_dir / 'solver_info.json', 'w') as f:
+            json.dump({'converged': bool(sim_res['converged'])}, f)
+        with open(cand_dir / 'provenance.json', 'w') as f:
+            json.dump(prov4, f)
+
+    @pytest.mark.parametrize(
+        'cid,family,expected_area_method',
+        [
+            ('cand_diamond_tpms', 'tpms_diamond', 'marching_cubes'),
+            ('cand_pin_fin', 'pin_fin', 'marching_cubes'),
+            ('cand_straight_channel', 'straight_channel', 'voxel'),
+        ],
+    )
+    def test_cross_family_stage4_to_stage5_parity_via_load_stage4_candidate(
+        self, tmp_path, cid, family, expected_area_method
+    ):
+        """TPMS, pin-fin, and straight-channel candidates keep identical D_h, Re_mean, and flow_regime."""
+        from stage3_geometry import channels3d, tpms3d
+        from stage4_sim import (
+            boundary_conditions as s4_bc,
+            mesh_or_grid as s4_grid,
+            metrics as s4_metrics,
+            provenance as s4_prov,
+            solver as s4_solver,
+        )
+
+        resolution = 12
+        voxel_mm = 0.25
+        if family == 'tpms_diamond':
+            vol, meta = tpms3d.generate_diamond_3d(
+                {'threshold': -0.15, 'wavelength_px': 15.5},
+                height_mm=2.0,
+                resolution=resolution,
+            )
+        elif family == 'pin_fin':
+            vol, meta = channels3d.generate_pin_fin_3d(
+                {'pin_diameter_px': 3, 'nx_pins': 2, 'ny_pins': 2},
+                height_mm=2.0,
+                resolution=resolution,
+            )
+        else:
+            vol, meta = channels3d.generate_straight_channel_3d(
+                {'num_channels': 3, 'channel_width_fraction': 0.4},
+                height_mm=2.0,
+                resolution=resolution,
+            )
+
+        bc_s4 = s4_bc.get_equal_pumping_power_boundary_conditions(
+            target_pumping_power_w=0.15,
+            max_pressure_drop_pa=None,
+        )
+        grid = s4_grid.setup_simulation_grid(
+            vol, voxel_size_mm=voxel_mm, geometry_metadata=meta
+        )
+        assert grid['area_method'] == expected_area_method
+        if expected_area_method == 'marching_cubes':
+            dh_voxel = s4_grid.compute_hydraulic_diameter(
+                vol == 1, voxel_size_mm=voxel_mm, area_method='voxel'
+            )
+            assert not np.isclose(grid['hydraulic_diameter_m'], dh_voxel, rtol=1e-3)
+
+        sim_res = s4_solver.run_flow_simulation(grid, bc_s4)
+        m4 = s4_metrics.compute_all_metrics(sim_res, grid, bc_s4)
+        prov4 = s4_prov.create_provenance_record(
+            cid, {'provenance': {}, 'metadata': meta}, sim_res, m4, bc_s4, grid, {}
+        )
+        self._write_stage4_candidate_dir(tmp_path, cid, sim_res, m4, prov4)
+
+        cand = load_cases.load_stage4_candidate(str(tmp_path), cid)
+        assert cand['grid_info']['hydraulic_diameter_m'] == pytest.approx(
+            grid['hydraulic_diameter_m'], rel=1e-12
+        )
+        assert cand['grid_info']['area_method'] == expected_area_method
+
+        bc_s5 = bc_module.get_matched_thermal_boundary_conditions(
+            heat_flux_w_m2=1e5, baseplate_voxels=2
+        )
+        _, _, _, _, h_pad = coupling._prepare_coupled_thermal_fields(cand, bc_s5)
+        h_core = h_pad[2:, :, :]
+
+        fluid_mask = cand['geometry'] == 1
+        vel = cand['velocity']
+        v_mag = np.sqrt(vel['vx'] ** 2 + vel['vy'] ** 2 + vel['vz'] ** 2)
+        dx = voxel_mm / 1000.0
+        expected_h = bc_module.estimate_convective_coefficient_array(
+            v_mag[fluid_mask],
+            bc_s5,
+            length_scale_m=grid['hydraulic_diameter_m'],
+            channel_length_m=float(max(vol.shape[2] - 1, 1)) * dx,
+        )
+        np.testing.assert_allclose(h_core[fluid_mask], expected_h, rtol=1e-12)
+
+        # Verify Stage 4 and Stage 5 Re_mean and bulk flow_regime match identically
+        rho = float(bc_s5['rho_fluid_kg_m3'])
+        mu = float(bc_s5['mu_fluid_pa_s'])
+        re_s5_fluid = rho * v_mag[fluid_mask] * cand['grid_info']['hydraulic_diameter_m'] / mu
+        re_mean_s5 = float(np.mean(re_s5_fluid))
+        regime_s5 = s4_grid.classify_flow_regime(re_mean_s5)
+
+        flow_s4 = m4['simulated_quantities']['friction_diagnostics']
+        assert re_mean_s5 == pytest.approx(flow_s4['re_mean'], rel=1e-12)
+        assert regime_s5 == flow_s4['flow_regime']
+
+    def test_fallback_when_provenance_omits_hydraulic_diameter_m(self, tmp_path):
+        """Legacy artifacts and manual dicts without hydraulic_diameter_m infer family-aware D_h."""
+        from stage3_geometry import tpms3d
+        from stage4_sim import (
+            boundary_conditions as s4_bc,
+            mesh_or_grid as s4_grid,
+            metrics as s4_metrics,
+            provenance as s4_prov,
+            solver as s4_solver,
+        )
+
+        cid = 'legacy_diamond_tpms'
+        voxel_mm = 0.25
+        vol, meta = tpms3d.generate_diamond_3d(
+            {'threshold': -0.15, 'wavelength_px': 15.5},
+            height_mm=2.0,
+            resolution=12,
+        )
+        bc_s4 = s4_bc.get_equal_pumping_power_boundary_conditions(
+            target_pumping_power_w=0.15,
+            max_pressure_drop_pa=None,
+        )
+        grid = s4_grid.setup_simulation_grid(
+            vol, voxel_size_mm=voxel_mm, geometry_metadata=meta
+        )
+        sim_res = s4_solver.run_flow_simulation(grid, bc_s4)
+        m4 = s4_metrics.compute_all_metrics(sim_res, grid, bc_s4)
+        prov4 = s4_prov.create_provenance_record(
+            cid, {'provenance': {}, 'metadata': meta}, sim_res, m4, bc_s4, grid, {}
+        )
+        # Simulate legacy Stage 4 provenance omitting hydraulic_diameter_m and area_method
+        prov4['simulation']['grid'].pop('hydraulic_diameter_m', None)
+        prov4['simulation']['grid'].pop('area_method', None)
+
+        self._write_stage4_candidate_dir(tmp_path, cid, sim_res, m4, prov4)
+        cand = load_cases.load_stage4_candidate(str(tmp_path), cid)
+        assert cand['grid_info']['area_method'] == 'marching_cubes'
+        assert cand['grid_info']['hydraulic_diameter_m'] == pytest.approx(
+            grid['hydraulic_diameter_m'], rel=1e-12
+        )
+
+        # Manual candidate dict omitting hydraulic_diameter_m & area_method in both grid_info and provenance
+        manual_cand = {
+            'candidate_id': cid,
+            'geometry': vol,
+            'pressure': sim_res['pressure'],
+            'velocity': sim_res['velocity'],
+            'metrics': m4,
+            'provenance': prov4,
+            'solver_info': {'converged': sim_res['converged']},
+            'grid_info': {
+                'shape': vol.shape,
+                'voxel_size_mm': voxel_mm,
+                'porosity': grid['porosity'],
+            },
+        }
+        bc_s5 = bc_module.get_matched_thermal_boundary_conditions(
+            heat_flux_w_m2=1e5, allow_fluid_on_heated_face=True
+        )
+        _, _, _, _, h_manual = coupling._prepare_coupled_thermal_fields(manual_cand, bc_s5)
+        _, _, _, _, h_loaded = coupling._prepare_coupled_thermal_fields(cand, bc_s5)
+        np.testing.assert_allclose(h_manual, h_loaded, rtol=1e-12)
+
+    @pytest.mark.parametrize(
+        'bad_dh',
+        [0.0, -1e-4, float('nan'), float('inf'), float('-inf'), True, False],
+    )
+    def test_compute_convective_field_rejects_invalid_hydraulic_diameter(self, bad_dh):
+        """Non-positive, non-finite, or boolean hydraulic_diameter_m must raise ValueError."""
+        vol = np.ones((4, 4, 6), dtype=bool)
+        vel = {
+            'vx': np.zeros(vol.shape),
+            'vy': np.zeros(vol.shape),
+            'vz': np.ones(vol.shape) * 0.5,
+        }
+        bc_s5 = bc_module.get_matched_thermal_boundary_conditions()
+        with pytest.raises(ValueError, match='hydraulic_diameter_m'):
+            coupling.compute_convective_field(
+                vel, vol, voxel_size_mm=0.1, boundary_conditions=bc_s5,
+                hydraulic_diameter_m=bad_dh,
+            )
+
+    def test_compute_convective_field_single_slice_channel_length_stays_positive(self):
+        """Single-slice volume (shape[2] == 1) uses max(shape[2] - 1, 1) * dx."""
+        from stage4_sim import mesh_or_grid as s4_grid
+
+        vol = np.ones((6, 6, 1), dtype=bool)
+        vel = {
+            'vx': np.zeros(vol.shape),
+            'vy': np.zeros(vol.shape),
+            'vz': np.ones(vol.shape) * 0.5,
+        }
+        bc_s5 = bc_module.get_matched_thermal_boundary_conditions()
+        h_field = coupling.compute_convective_field(
+            vel, vol, voxel_size_mm=0.2, boundary_conditions=bc_s5
+        )
+        expected_dh = s4_grid.compute_hydraulic_diameter(vol, voxel_size_mm=0.2)
+        expected_h = bc_module.estimate_convective_coefficient_array(
+            np.full(vol.size, 0.5),
+            bc_s5,
+            length_scale_m=expected_dh,
+            channel_length_m=1.0 * 0.0002,
+        )
+        assert np.all(np.isfinite(h_field))
+        assert np.all(h_field > 0.0)
+        np.testing.assert_allclose(h_field.ravel(), expected_h, rtol=1e-12)
+

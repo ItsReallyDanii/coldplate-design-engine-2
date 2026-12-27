@@ -146,7 +146,7 @@ class TestComputeHydraulicDiameterOuterWalls:
             np.full(int(np.sum(fluid_mask)), vz_val),
             bc5,
             length_scale_m=expected_dh,
-            channel_length_m=vol.shape[2] * 0.0001,
+            channel_length_m=max(vol.shape[2] - 1, 1) * 0.0001,
         )
         assert np.allclose(h_field[fluid_mask], expected_h, rtol=1e-12)
 
