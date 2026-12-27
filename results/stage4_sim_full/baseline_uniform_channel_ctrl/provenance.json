@@ -1,13 +1,13 @@
 {
-  "timestamp": "2026-12-26T19:33:06.965029+00:00",
+  "timestamp": "2026-12-27T02:10:33.183928+00:00",
   "stage": "stage4_sim",
   "schema_version": "1.0",
   "candidate_id": "baseline_uniform_channel_ctrl",
-  "git_sha": "d2d72783ae337a17ff4fea70616195168ba219a5",
+  "git_sha": "7023228f5ec464a69a4559eb809d54cc742571ae",
   "control_type": "uniform_channel",
   "stage3_source": {
     "provenance": {
-      "timestamp": "2026-12-26T19:33:06.965029+00:00",
+      "timestamp": "2026-12-27T02:10:33.183928+00:00",
       "stage": "stage4_control_geometry",
       "schema_version": "1.0",
       "stage2_source": {
@@ -56,7 +56,16 @@
     "metadata": {
       "candidate_id": "baseline_uniform_channel_ctrl",
       "control": true,
+      "type": "uniform_channel",
       "geometry_type": "uniform_channel",
+      "dimensions": {
+        "nx": 50,
+        "ny": 50,
+        "nz": 50
+      },
+      "resolution": 50,
+      "height_mm": 5.0,
+      "porosity": 1.0,
       "description": "All-fluid column. No obstructions. Primary axis=z. Expected: near-zero transverse velocity (vx,vy\u22480), uniform vz. Bridge expected behavior: theta_std \u2248 0 (G5 negative control)."
     }
   },
@@ -73,23 +82,27 @@
         5.0,
         5.0
       ],
-      "porosity": 1.0
+      "porosity": 1.0,
+      "hydraulic_diameter_m": 0.005000000000000001,
+      "k_fluid_m2": 7.812500000000004e-07
     },
     "boundary_conditions": {
       "inlet_pressure_pa": 102325.0,
       "outlet_pressure_pa": 101325.0,
       "pressure_drop_pa": 1000.0,
+      "reference_pressure_drop_pa": 1000.0,
       "fluid_density_kg_m3": 1000.0,
       "fluid_viscosity_pa_s": 0.001,
       "flow_direction": "z",
-      "matched_conditions": true
+      "matched_conditions": true,
+      "bc_mode": "fixed_pressure_drop"
     },
     "solver": {
       "type": "pressure_poisson",
       "method": "finite_difference",
       "converged": true,
       "iterations": 1,
-      "solve_time_s": 0.033971309661865234,
+      "solve_time_s": 0.016677379608154297,
       "tolerance": 1e-06
     },
     "config": {
@@ -113,17 +126,17 @@
         "method": "velocity_integration"
       },
       "velocity_statistics": {
-        "v_mean_m_s": 159.43877551020472,
-        "v_max_m_s": 159.43877551023888,
-        "v_min_m_s": 159.43877551018204,
-        "v_std_m_s": 2.7847532304366418e-11,
-        "vz_mean_m_s": 159.43877551020472,
+        "v_mean_m_s": 159.4387755102048,
+        "v_max_m_s": 159.43877551023894,
+        "v_min_m_s": 159.4387755101821,
+        "v_std_m_s": 2.78474887927445e-11,
+        "vz_mean_m_s": 159.4387755102048,
         "label": "SIMULATED",
         "method": "velocity_field_statistics"
       },
       "flow_uniformity": {
-        "coefficient_of_variation": 1.7465972261298549e-13,
-        "maldistribution_factor": 1.0000000000002143,
+        "coefficient_of_variation": 1.746594497080927e-13,
+        "maldistribution_factor": 1.000000000000214,
         "label": "SIMULATED",
         "method": "velocity_distribution_analysis"
       },
@@ -131,6 +144,13 @@
         "hydraulic_resistance_pa_s_m3": 250879.9999999452,
         "label": "SIMULATED",
         "method": "resistance_from_dp_and_q"
+      },
+      "pumping_power": {
+        "pumping_power_w": 3.985969387755973,
+        "pressure_drop_pa": 1000.0,
+        "flow_rate_m3_s": 0.003985969387755973,
+        "label": "SIMULATED",
+        "method": "dp_times_q"
       }
     },
     "geometric_quantities": {
@@ -147,7 +167,7 @@
     "solver_info": {
       "converged": true,
       "iterations": 1,
-      "solve_time_s": 0.033971309661865234
+      "solve_time_s": 0.016677379608154297
     }
   }
 }
