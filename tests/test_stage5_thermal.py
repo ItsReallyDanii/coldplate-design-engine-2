@@ -241,6 +241,49 @@ class TestThermalSolver:
             result1['temperature'], result2['temperature'], rtol=1e-6
         )
 
+    def test_heated_face_c_order_alignment(self):
+        """Test C-order indexing applies heat flux to the configured heated_face and keeps inlet at z=0."""
+        nx, ny, nz = 6, 8, 10
+        volume = np.ones((nx, ny, nz), dtype=np.uint8)
+        k_field = np.full((nx, ny, nz), 200.0, dtype=float)
+        bc = bc_module.get_matched_thermal_boundary_conditions()
+        bc['heated_face'] = 'x_min'
+
+        result = thermal_solver.solve_thermal_field(
+            volume, k_field, 0.1, bc
+        )
+        assert result['converged'] is True
+
+        temp = result['temperature']
+        # Inlet at z=0 is held at T_inlet
+        np.testing.assert_allclose(temp[:, :, 0], bc['inlet_temperature_c'], atol=1e-6)
+
+        mean_i0 = float(np.mean(temp[0, :, :]))
+        mean_in = float(np.mean(temp[-1, :, :]))
+        mean_j0 = float(np.mean(temp[:, 0, :]))
+        mean_jn = float(np.mean(temp[:, -1, :]))
+        mean_k0 = float(np.mean(temp[:, :, 0]))
+
+        # Heated x_min (i=0) face must have strictly higher mean temperature than opposite/transverse/inlet faces
+        assert mean_i0 > mean_in
+        assert mean_i0 > mean_j0
+        assert mean_i0 > mean_jn
+        assert mean_i0 > mean_k0
+
+        # Temperature should be uniform across y on a uniform domain with x_min heating and decrease along +x
+        assert np.max(np.std(temp, axis=1)) < 1e-6
+        x_means = [float(np.mean(temp[i, :, :])) for i in range(nx)]
+        assert all(x_means[i] > x_means[i + 1] for i in range(nx - 1))
+
+        # Verify switching heated_face to y_min moves the hottest face to j=0
+        bc_y = bc.copy()
+        bc_y['heated_face'] = 'y_min'
+        result_y = thermal_solver.solve_thermal_field(volume, k_field, 0.1, bc_y)
+        assert result_y['converged'] is True
+        temp_y = result_y['temperature']
+        assert float(np.mean(temp_y[:, 0, :])) > float(np.mean(temp_y[0, :, :]))
+        assert float(np.mean(temp_y[:, 0, :])) > float(np.mean(temp_y[:, -1, :]))
+
     def _create_coupled_test_problem(self, nx=8, ny=8, nz=8):
         """Create a small coupled advection-conduction test problem."""
         volume = self.create_simple_geometry(nx=nx, ny=ny, nz=nz)
@@ -420,8 +463,9 @@ class TestMetrics:
     def test_compute_temperature_statistics(self):
         """Test temperature statistics computation."""
         # Create test temperature field
-        temperature = np.random.rand(10, 10, 10) * 50 + 25
-        volume = np.random.rand(10, 10, 10) > 0.5
+        rng = np.random.default_rng(42)
+        temperature = rng.random((10, 10, 10)) * 50 + 25
+        volume = rng.random((10, 10, 10)) > 0.5
         volume = volume.astype(np.uint8)
         
         stats = metrics_module.compute_temperature_statistics(temperature, volume)

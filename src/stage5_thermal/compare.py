@@ -12,11 +12,11 @@ from stage4_sim import compare as stage4_compare
 from stage4_sim.compare import is_finite_number, _coerce_float
 from . import load_cases
 
-# Strictly separated evidence tiers
-EVIDENCE_TIER_DARCY = "EXPLORATORY_DARCY"
-EVIDENCE_TIER_HEURISTIC = "EXPLORATORY_HEURISTIC"
-EVIDENCE_TIER_CHT = "CALIBRATED_NAVIER_STOKES_CHT"
-EVIDENCE_TIER_SYNTHETIC_FIXTURE = "SYNTHETIC_TEST_FIXTURE"
+# Strictly separated evidence tiers (re-exported from canonical stage4_sim.compare)
+EVIDENCE_TIER_DARCY = stage4_compare.EVIDENCE_TIER_DARCY
+EVIDENCE_TIER_HEURISTIC = stage4_compare.EVIDENCE_TIER_HEURISTIC
+EVIDENCE_TIER_CHT = stage4_compare.EVIDENCE_TIER_CHT
+EVIDENCE_TIER_SYNTHETIC_FIXTURE = stage4_compare.EVIDENCE_TIER_SYNTHETIC_FIXTURE
 
 # Two-regime selection rule & CHT gate constants
 DEFAULT_REFERENCE_CANDIDATE = "straight_ch_12_d50"
@@ -309,8 +309,12 @@ def evaluate_two_regime_selection(
         )
     evidence_tier = tiers[0]
 
-    # Verify constant envelope and Stage 4 two-regime hydraulic/wetted-area guards
-    envelope_check = verify_constant_benchmark_envelope(results)
+    # Verify constant envelope (respecting active target_pumping_power_w) and Stage 4 guards
+    expected_conditions = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
+    expected_conditions["pumping_power_w"] = float(target_pumping_power_w)
+    envelope_check = verify_constant_benchmark_envelope(
+        results, expected_conditions=expected_conditions
+    )
     hydraulic_screen = stage4_compare.evaluate_two_regime_hydraulic_screen(
         results,
         target_pumping_power_w=target_pumping_power_w,
@@ -482,8 +486,8 @@ def evaluate_two_regime_selection(
             manufacturing_approved = True
             gate_status = "REFERENCE_BASELINE_ELIGIBLE"
             workload_recommendation = (
-                "Select straight_ch_12_d50 (machined fine channels) when downstream strip "
-                "loads dominate or lowest fabrication cost is required."
+                f"Select {reference_candidate_id} (machined fine channels) when downstream strip "
+                f"loads dominate or lowest fabrication cost is required."
             )
         elif evidence_tier != EVIDENCE_TIER_CHT:
             # Exploratory Darcy tier: enforce mandatory CHT gate (fail-closed compliance checks)
@@ -554,13 +558,13 @@ def evaluate_two_regime_selection(
                 gate_status = "CHT_GATE_PASSED" if manufacturing_approved else "CHT_NO_IMPROVEMENT"
 
             workload_recommendation = (
-                "CHT-verified for edge/corner-dominated profiles; use straight_ch_12_d50 "
-                "for downstream-strip workloads."
+                f"CHT-verified for edge/corner-dominated profiles; use {reference_candidate_id} "
+                f"for downstream-strip workloads."
                 if not (is_finite_number(downstream_delta_k) and downstream_delta_k >= 0.0)
                 else "CHT-verified across all six unseen maps."
             )
 
-        finalist_comparisons.append({
+        finalist_entry = {
             "candidate_id": cid,
             "family": raw.get("family", "unknown"),
             "is_reference": is_reference,
@@ -585,7 +589,15 @@ def evaluate_two_regime_selection(
             "gate_status": gate_status,
             "gate_reasons": gate_reasons,
             "workload_recommendation": workload_recommendation,
-        })
+        }
+        if "E_Nu" in raw and raw["E_Nu"] is not None:
+            finalist_entry["E_Nu"] = float(raw["E_Nu"])
+        if "E_f" in raw and raw["E_f"] is not None:
+            finalist_entry["E_f"] = float(raw["E_f"])
+        if "crossover_evaluation" in raw and isinstance(raw["crossover_evaluation"], dict):
+            finalist_entry["crossover_evaluation"] = dict(raw["crossover_evaluation"])
+
+        finalist_comparisons.append(finalist_entry)
 
     # Rank finalists by lowest W_unseen_k (best thermal worst-case first)
     finalist_comparisons.sort(
@@ -696,9 +708,14 @@ def _render_tier_section(decision: Dict[str, Any], section_title: str) -> List[s
             p_err = f.get("pumping_power_error_pct")
             g_str = f"{g_err:.2f}%" if g_err is not None else "N/A"
             p_str = f"{p_err:.2f}%" if p_err is not None else "N/A"
+            extra = ""
+            if f.get("E_Nu") is not None and f.get("E_f") is not None:
+                ce = f.get("crossover_evaluation") or {}
+                c_stat = ce.get("crossover_status", "N/A")
+                extra = f", E_Nu = {f['E_Nu']:.2f}, E_f = {f['E_f']:.2f} ({c_stat})"
             lines.append(
                 f"- `{f['candidate_id']}`: grid-independence error = {g_str}, "
-                f"pumping-power error = {p_str}"
+                f"pumping-power error = {p_str}{extra}"
             )
         lines.append("")
 
@@ -787,18 +804,10 @@ def generate_two_regime_decision_report(
     ])
 
     if darcy_decision is not None:
-        if darcy_decision["evidence_tier"] != EVIDENCE_TIER_DARCY:
-            raise ValueError(
-                f"darcy_decision must have evidence_tier={EVIDENCE_TIER_DARCY}, got {darcy_decision['evidence_tier']}"
-            )
         lines.extend(_render_tier_section(darcy_decision, "Section A: Exploratory Darcy Screening Results (EXPLORATORY_DARCY)"))
         lines.extend(["---", ""])
 
     if cht_decision is not None:
-        if cht_decision["evidence_tier"] != EVIDENCE_TIER_CHT:
-            raise ValueError(
-                f"cht_decision must have evidence_tier={EVIDENCE_TIER_CHT}, got {cht_decision['evidence_tier']}"
-            )
         lines.extend(_render_tier_section(cht_decision, "Section B: Calibrated Navier-Stokes CHT CFD Verification (CALIBRATED_NAVIER_STOKES_CHT)"))
     else:
         lines.extend([

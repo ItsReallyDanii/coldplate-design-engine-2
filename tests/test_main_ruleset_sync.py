@@ -142,3 +142,31 @@ def test_live_drift_check_fails_when_non_strict_or_empty(tmp_path):
     )
     assert result_non_strict.returncode != 0
     assert "strict_required_status_checks_policy" in result_non_strict.stderr
+
+
+def test_drift_audit_workflow_is_read_only_and_scheduled():
+    audit_workflow = REPO_ROOT / ".github" / "workflows" / "ruleset-drift-audit.yml"
+    assert audit_workflow.is_file(), f"Missing {audit_workflow}"
+    text = audit_workflow.read_text(encoding="utf-8")
+
+    assert "schedule:" in text
+    assert "workflow_dispatch:" in text
+    assert "pull_request:" not in text
+    assert "contents: read" in text
+    assert './scripts/sync_main_ruleset.sh --check --repo "${GITHUB_REPOSITORY}"' in text
+    assert "GH_TOKEN: ${{ github.token }}" in text
+
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        return
+
+    parsed = yaml.safe_load(text)
+    assert isinstance(parsed, dict)
+    triggers = parsed.get("on", parsed.get(True))
+    assert isinstance(triggers, dict)
+    assert "schedule" in triggers
+    assert "workflow_dispatch" in triggers
+    assert "pull_request" not in triggers
+    assert parsed.get("permissions") == {"contents": "read"}
+

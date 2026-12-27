@@ -6,8 +6,10 @@ import os
 import sys
 import argparse
 import numpy as np
-from typing import Optional, Dict, Any
+from pathlib import Path
+from typing import Optional, Dict, Any, Union
 
+from common.path_safety import resolve_confined_path
 from stage6_structural import (
     load_cases,
     material_models,
@@ -20,12 +22,21 @@ from stage6_structural import (
 )
 
 
-def reconstruct_volume_from_stage3(stage3_metadata: Dict[str, Any]) -> np.ndarray:
+def reconstruct_volume_from_stage3(
+    stage3_metadata: Dict[str, Any],
+    allowed_geometry_root: Optional[Union[str, Path]] = None,
+    strict: bool = False,
+) -> np.ndarray:
     """
     Load actual volume array from Stage 3 geometry.
     
     Args:
         stage3_metadata: Stage 3 geometry metadata
+        allowed_geometry_root: Trusted root directory that ``exports.raw`` must
+            resolve inside. If ``None``, external raw paths are not accessed.
+        strict: If True, raise ``ValueError`` instead of falling back to a
+            synthetic volume when ``exports.raw`` is present without an allowed
+            root or resolves outside ``allowed_geometry_root``.
         
     Returns:
         Volume array (True=fluid, False=solid)
@@ -35,17 +46,47 @@ def reconstruct_volume_from_stage3(stage3_metadata: Dict[str, Any]) -> np.ndarra
     exports = provenance.get('exports', {})
     raw_path = exports.get('raw', None)
     
-    if raw_path and os.path.exists(raw_path):
-        # Load actual geometry
-        print(f"  Loading actual geometry from: {raw_path}")
-        volume = np.load(raw_path)
-        # Convert to boolean (fluid=True, solid=False)
-        # Stage 3 exports use 1=fluid, 0=solid
-        volume = volume.astype(bool)
-        print(f"  Loaded geometry: shape={volume.shape}, porosity={volume.sum()/volume.size:.3f}")
-        return volume
+    warning_message = None
+    if raw_path:
+        if allowed_geometry_root is None:
+            if strict:
+                raise ValueError(
+                    "Refusing to load Stage 3 raw geometry without an allowed geometry root"
+                )
+            warning_message = (
+                "  WARNING: No allowed Stage 3 geometry root configured; "
+                "skipping external raw geometry path and using synthetic volume"
+            )
+        else:
+            try:
+                resolved_path = resolve_confined_path(raw_path, allowed_geometry_root)
+            except ValueError:
+                if strict:
+                    raise
+                warning_message = (
+                    "  WARNING: Stage 3 raw geometry path escapes allowed root; "
+                    "refusing to load and using synthetic volume"
+                )
+            else:
+                if resolved_path.exists():
+                    # Load actual geometry from confined path
+                    print(f"  Loading actual geometry from: {resolved_path}")
+                    volume = np.load(resolved_path)
+                    # Convert to boolean (fluid=True, solid=False)
+                    # Stage 3 exports use 1=fluid, 0=solid
+                    volume = volume.astype(bool)
+                    print(f"  Loaded geometry: shape={volume.shape}, porosity={volume.sum()/volume.size:.3f}")
+                    return volume
+                warning_message = (
+                    f"  WARNING: Actual geometry file not found at {resolved_path}, "
+                    "using synthetic volume"
+                )
+    else:
+        warning_message = (
+            "  WARNING: Actual geometry path not found in metadata, using synthetic volume"
+        )
     
-    # Fallback: if path not found, create synthetic volume
+    # Fallback: if path not found or rejected, create synthetic volume
     # This maintains backward compatibility for old results
     validation = stage3_metadata.get('validation', {})
     bbox = validation.get('bounding_box', {})
@@ -57,11 +98,8 @@ def reconstruct_volume_from_stage3(stage3_metadata: Dict[str, Any]) -> np.ndarra
     
     porosity = validation.get('porosity', 0.5)
     
-    if raw_path:
-        print(f"  WARNING: Actual geometry file not found at {raw_path}, using synthetic volume")
-    else:
-        print(f"  WARNING: Actual geometry path not found in metadata, using synthetic volume")
-    volume = np.random.random((nx, ny, nz)) < porosity
+    print(warning_message)
+    volume = np.random.default_rng().random((nx, ny, nz)) < porosity
     
     return volume
 
@@ -72,7 +110,9 @@ def run_structural_screening(
     top_k: Optional[int] = None,
     family_filter: Optional[str] = None,
     material_name: str = 'aluminum_6061',
-    mode: str = 'full'
+    mode: str = 'full',
+    stage3_dir: Optional[Union[str, Path]] = None,
+    strict_geometry_paths: bool = False,
 ) -> Dict[str, Any]:
     """
     Run structural screening on Stage 5 candidates.
@@ -84,6 +124,10 @@ def run_structural_screening(
         family_filter: Filter by family name
         material_name: Material to use
         mode: Execution mode
+        stage3_dir: Optional allowed Stage 3 geometry root directory for loading
+            raw ``volume.npy`` exports
+        strict_geometry_paths: If True, fail candidate screening if a raw geometry
+            path is unconfigured or escapes ``stage3_dir``
         
     Returns:
         Summary dictionary
@@ -136,8 +180,12 @@ def run_structural_screening(
             # Get Stage 3 geometry metadata
             stage3_metadata = provenance['stage4_source']['provenance']['stage3_source']
             
-            # Reconstruct volume (simplified for screening)
-            volume = reconstruct_volume_from_stage3(stage3_metadata)
+            # Reconstruct volume (confined to explicitly configured Stage 3 root)
+            volume = reconstruct_volume_from_stage3(
+                stage3_metadata,
+                allowed_geometry_root=stage3_dir,
+                strict=strict_geometry_paths,
+            )
             
             # Extract validation data from nested provenance structure
             # NOTE: Stage 4 stores Stage 3 metadata with structure:
@@ -277,6 +325,7 @@ def smoke_test() -> int:
     """
     stage5_dir = 'results/stage5_thermal_smoke'
     output_dir = 'results/stage6_structural_smoke'
+    stage3_dir = 'results/stage3_geometry_smoke'
     
     if not os.path.exists(stage5_dir):
         print(f"ERROR: Stage 5 smoke outputs not found: {stage5_dir}")
@@ -286,7 +335,10 @@ def smoke_test() -> int:
     
     try:
         summary = run_structural_screening(
-            stage5_dir, output_dir, mode='smoke'
+            stage5_dir,
+            output_dir,
+            mode='smoke',
+            stage3_dir=stage3_dir,
         )
         
         if summary.get('status') == 'failed':
@@ -321,6 +373,16 @@ def main():
     run_parser.add_argument('--top-k', type=int, help='Number of top candidates')
     run_parser.add_argument('--family', help='Filter by family name')
     run_parser.add_argument('--material', default='aluminum_6061', help='Material name')
+    run_parser.add_argument(
+        '--stage3-dir',
+        default=None,
+        help='Allowed Stage 3 geometry root directory for loading raw volume.npy exports'
+    )
+    run_parser.add_argument(
+        '--strict-geometry-paths',
+        action='store_true',
+        help='Fail candidate screening if a raw geometry path is unconfigured or escapes --stage3-dir'
+    )
     
     args = parser.parse_args()
     
@@ -334,7 +396,9 @@ def main():
             args.top_k,
             args.family,
             args.material,
-            mode='full'
+            mode='full',
+            stage3_dir=args.stage3_dir,
+            strict_geometry_paths=args.strict_geometry_paths,
         )
         return 0 if summary.get('n_pass', 0) > 0 else 1
     
