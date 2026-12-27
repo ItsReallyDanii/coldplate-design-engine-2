@@ -653,6 +653,49 @@ class TestComparison:
         # Should verify as matched
         assert compare_module.verify_matched_thermal_conditions(results)
 
+    @pytest.mark.parametrize(
+        "candidate_id,family,expected",
+        [
+            ("diamond_p3_t00", None, True),
+            ("GYROID_P3_T00", None, True),
+            ("primitive_p4_t00", "unknown", True),
+            ("custom_core", "tpms_custom", True),
+            ("custom_core", "TPMS", True),
+            ("straight_ch_20_d50", "straight_channel", False),
+            ("pin_fin_array", None, False),
+            ("", None, False),
+        ],
+    )
+    def test_is_tpms_candidate(self, candidate_id, family, expected):
+        """Test shared TPMS candidate predicate."""
+        assert compare_module.is_tpms_candidate(candidate_id, family) is expected
+
+    def test_check_cht_tolerances_fail_closed(self):
+        """Test shared CHT tolerance validation helper across passing and failing cases."""
+        assert compare_module._check_cht_tolerances(1.5, 3.0, 1.0, 0.02) == []
+        assert compare_module._check_cht_tolerances(0.0, 3.0, 2.0, 0.02) == []
+
+        assert compare_module._check_cht_tolerances(None, 3.0, 1.0, 0.02) == [
+            "missing_grid_independence_error_pct"
+        ]
+        assert compare_module._check_cht_tolerances(3.5, 3.0, 1.0, 0.02) == [
+            "grid_independence_error_exceeds_limit (3.50% > 3.00%)"
+        ]
+        assert compare_module._check_cht_tolerances(-0.5, 3.0, 1.0, 0.02) == [
+            "grid_independence_error_exceeds_limit (-0.50% > 3.00%)"
+        ]
+        assert compare_module._check_cht_tolerances(1.5, 3.0, 2.5, 0.02) == [
+            "pumping_power_tolerance_exceeded"
+        ]
+        assert compare_module._check_cht_tolerances(1.5, 3.0, None, 0.02) == [
+            "pumping_power_tolerance_exceeded"
+        ]
+        assert compare_module._check_cht_tolerances(None, 3.0, float("nan"), 0.02) == [
+            "missing_grid_independence_error_pct",
+            "pumping_power_tolerance_exceeded",
+        ]
+
+
 
 class TestIntegration:
     """Integration tests."""
