@@ -362,6 +362,33 @@ def compute_all_thermal_metrics(
     # Carry forward geometric quantities (GEOMETRIC)
     geometric = stage4_metrics.get('geometric_quantities', {})
     
+    # Carry forward pressure-cap feasibility status from Stage 4
+    s4_solver_info = candidate.get('solver_info', {})
+    s4_scaling = s4_solver_info.get('pumping_power_scaling', {}) if isinstance(s4_solver_info, dict) else {}
+    if not isinstance(s4_scaling, dict):
+        s4_scaling = {}
+    max_dp_pa = candidate.get('max_pressure_drop_pa', s4_scaling.get('max_pressure_drop_pa'))
+    if max_dp_pa is None:
+        max_dp_pa = flow_simulated.get('pressure_drop', {}).get('max_pressure_drop_pa')
+    if max_dp_pa is not None:
+        max_dp_pa = float(max_dp_pa)
+    raw_exceeds = candidate.get(
+        'exceeds_max_pressure_drop',
+        s4_scaling.get(
+            'exceeds_max_pressure_drop',
+            flow_simulated.get('pressure_drop', {}).get('exceeds_max_pressure_drop'),
+        ),
+    )
+    raw_feasible = candidate.get(
+        'pressure_cap_feasible',
+        s4_scaling.get(
+            'pressure_cap_feasible',
+            flow_simulated.get('pressure_drop', {}).get('pressure_cap_feasible'),
+        ),
+    )
+    exceeds_max_dp = bool((raw_exceeds is True) or (raw_feasible is False))
+    pressure_cap_feasible = not exceeds_max_dp
+
     return {
         'thermal_simulated_quantities': {
             'temperature_statistics': temp_stats,
@@ -376,7 +403,10 @@ def compute_all_thermal_metrics(
             'thermal_solve_time_s': thermal_result.get('solve_time_s', 0.0),
             'thermal_residual': thermal_result.get('residual', float('inf')),
             'thermal_solver': thermal_result.get('solver', 'unknown'),
-            'flow_converged': candidate.get('solver_info', {}).get('converged', False),
+            'flow_converged': s4_solver_info.get('converged', False) if isinstance(s4_solver_info, dict) else False,
+            'max_pressure_drop_pa': max_dp_pa,
+            'exceeds_max_pressure_drop': exceeds_max_dp,
+            'pressure_cap_feasible': pressure_cap_feasible,
             'heated_face_fluid_frac': thermal_result.get('heated_face_fluid_frac'),
             'baseplate_voxels_prepended': thermal_result.get('baseplate_voxels_prepended', 0),
             'baseplate_thickness_mm': thermal_result.get('baseplate_thickness_mm', 0.0),

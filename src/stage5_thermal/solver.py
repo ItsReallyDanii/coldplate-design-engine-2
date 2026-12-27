@@ -13,12 +13,17 @@ Implements finite-volume steady-state heat transfer on a 3D voxel grid:
   BiCGSTAB / GMRES with lazy ILU and direct fallbacks for larger 3D grids
 """
 
+import logging
 import math
 import numpy as np
 from scipy import sparse, ndimage
 from scipy.sparse import linalg as splinalg
 from typing import Dict, Any, Tuple, Optional
 import time
+
+logger = logging.getLogger(__name__)
+
+STAGGERED_FACE_VELOCITY_KEYS = ('vx_f', 'vy_f', 'vz_f', 'vz_in', 'vz_out')
 
 
 def compute_conservative_face_velocities(
@@ -183,6 +188,278 @@ def compute_conservative_face_velocities(
         'vz_out': vz_out,
         'active_fluid': active,
         'max_divergence': max_div
+    }
+
+
+def _compute_face_divergence(
+    vx_f: np.ndarray,
+    vy_f: np.ndarray,
+    vz_f: np.ndarray,
+    vz_in: np.ndarray,
+    vz_out: np.ndarray,
+    shape: Tuple[int, int, int],
+) -> np.ndarray:
+    """Compute discrete finite-volume flux divergence on a 3D staggered grid."""
+    nx, ny, nz = shape
+    div = np.zeros(shape, dtype=np.float64)
+    if nx > 1:
+        div[:-1, :, :] += vx_f
+        div[1:, :, :] -= vx_f
+    if ny > 1:
+        div[:, :-1, :] += vy_f
+        div[:, 1:, :] -= vy_f
+    if nz > 1:
+        div[:, :, :-1] += vz_f
+        div[:, :, 1:] -= vz_f
+    div[:, :, 0] -= vz_in
+    div[:, :, -1] += vz_out
+    return div
+
+
+def _solve_neumann_interior_cleanup(
+    div0: np.ndarray,
+    active: np.ndarray,
+    labeled: np.ndarray,
+    through_labels: set,
+    fx_mask: np.ndarray,
+    fy_mask: np.ndarray,
+    fz_mask: np.ndarray,
+    tol: float = 1e-10,
+    direct_threshold: int = 2000,
+) -> np.ndarray:
+    """Solve a pure-Neumann fluid-only Poisson system to clean tiny interior divergence residuals.
+
+    Preserves inlet (vz_in) and outlet (vz_out) boundary fluxes identically by
+    updating only interior fluid-fluid faces. One node per through-flow component
+    is symmetrically pinned to zero so the graph Laplacian is strictly SPD.
+    """
+    nx, ny, nz = active.shape
+    n_active = int(np.sum(active))
+    active_id = np.full((nx, ny, nz), -1, dtype=np.int64)
+    active_id[active] = np.arange(n_active, dtype=np.int64)
+
+    row_parts = []
+    col_parts = []
+    val_parts = []
+    diag = np.zeros(n_active, dtype=np.float64)
+
+    def _add_laplacian_faces(mask_f: np.ndarray, id_lo: np.ndarray, id_hi: np.ndarray) -> None:
+        if not np.any(mask_f):
+            return
+        u = id_lo[mask_f]
+        v = id_hi[mask_f]
+        ones = np.ones_like(u, dtype=np.float64)
+        row_parts.extend([u, v])
+        col_parts.extend([v, u])
+        val_parts.extend([-ones, -ones])
+        np.add.at(diag, u, 1.0)
+        np.add.at(diag, v, 1.0)
+
+    if nx > 1:
+        _add_laplacian_faces(fx_mask, active_id[:-1, :, :], active_id[1:, :, :])
+    if ny > 1:
+        _add_laplacian_faces(fy_mask, active_id[:, :-1, :], active_id[:, 1:, :])
+    if nz > 1:
+        _add_laplacian_faces(fz_mask, active_id[:, :, :-1], active_id[:, :, 1:])
+
+    pin_ids = np.array(
+        [int(active_id[labeled == lbl][0]) for lbl in sorted(through_labels)],
+        dtype=np.int64,
+    )
+
+    all_u = np.arange(n_active, dtype=np.int64)
+    row_parts.append(all_u)
+    col_parts.append(all_u)
+    val_parts.append(diag)
+
+    rows = np.concatenate(row_parts)
+    cols = np.concatenate(col_parts)
+    vals = np.concatenate(val_parts)
+
+    # Symmetrically pin one reference voxel per connected component to phi = 0
+    is_pin = np.isin(rows, pin_ids) | np.isin(cols, pin_ids)
+    rows = np.concatenate([rows[~is_pin], pin_ids])
+    cols = np.concatenate([cols[~is_pin], pin_ids])
+    vals = np.concatenate([vals[~is_pin], np.ones(len(pin_ids), dtype=np.float64)])
+
+    L = sparse.coo_matrix((vals, (rows, cols)), shape=(n_active, n_active)).tocsr()
+    rhs_phi = -div0[active]
+    rhs_phi[pin_ids] = 0.0
+
+    if n_active <= direct_threshold:
+        phi_active = splinalg.spsolve(L, rhs_phi)
+    else:
+        diag_l = L.diagonal()
+        inv_diag = np.where(diag_l > 1e-30, 1.0 / diag_l, 1.0)
+        M = splinalg.LinearOperator(L.shape, matvec=lambda x: inv_diag * x)
+        cg_rtol = min(tol * 1e-2, 1e-12)
+        phi_active, info = splinalg.cg(
+            L, rhs_phi, rtol=cg_rtol, atol=0.0, maxiter=5000, M=M
+        )
+        if info != 0 or not np.all(np.isfinite(phi_active)):
+            phi_active = splinalg.spsolve(L, rhs_phi)
+
+    phi = np.zeros((nx, ny, nz), dtype=np.float64)
+    phi[active] = phi_active
+    return phi
+
+
+def resolve_face_velocities(
+    volume: np.ndarray,
+    velocity: Dict[str, np.ndarray],
+    tol: float = 1e-10,
+    direct_threshold: int = 2000,
+) -> Dict[str, Any]:
+    """
+    Resolve discretely mass-conserving face velocities for Stage 5 advection.
+
+    When exact Stage 4 staggered Darcy face arrays (``vx_f``, ``vy_f``,
+    ``vz_f``, ``vz_in``, ``vz_out``) are supplied in ``velocity``, consumes
+    them directly: masks solid-fluid faces and disconnected fluid pockets,
+    validates discrete divergence, and applies a flux-preserving pure-Neumann
+    interior residual cleanup only if the Stage 4 CG tolerance or solid-wall
+    masking leaves divergence above ``tol`` (never altering inlet/outlet flux
+    signs or total flow rate).
+
+    When staggered face arrays are absent (legacy cell-centered
+    ``{'vx', 'vy', 'vz'}`` dictionaries), logs a warning and falls back
+    cleanly to ``compute_conservative_face_velocities``.
+    """
+    fluid = np.asarray(volume, dtype=bool)
+    nx, ny, nz = fluid.shape
+
+    has_staggered = all(
+        (key in velocity and velocity[key] is not None)
+        for key in STAGGERED_FACE_VELOCITY_KEYS
+    )
+    if not has_staggered:
+        present = [k for k in STAGGERED_FACE_VELOCITY_KEYS if k in velocity and velocity[k] is not None]
+        if present:
+            logger.warning(
+                "Incomplete staggered face velocity arrays (present=%s, expected=%s); "
+                "falling back to compute_conservative_face_velocities.",
+                present,
+                list(STAGGERED_FACE_VELOCITY_KEYS),
+            )
+        else:
+            logger.warning(
+                "Staggered Darcy face velocity arrays (%s) not provided in velocity dict; "
+                "falling back to compute_conservative_face_velocities.",
+                ", ".join(STAGGERED_FACE_VELOCITY_KEYS),
+            )
+        return compute_conservative_face_velocities(
+            fluid, velocity, tol=tol, direct_threshold=direct_threshold
+        )
+
+    expected_shapes = {
+        'vx_f': (max(nx - 1, 0), ny, nz),
+        'vy_f': (nx, max(ny - 1, 0), nz),
+        'vz_f': (nx, ny, max(nz - 1, 0)),
+        'vz_in': (nx, ny),
+        'vz_out': (nx, ny),
+    }
+    copied: Dict[str, np.ndarray] = {}
+    for key, exp_shape in expected_shapes.items():
+        arr = np.array(velocity[key], dtype=np.float64, copy=True)
+        if arr.shape != exp_shape:
+            raise ValueError(
+                f"Staggered face velocity '{key}' has shape {arr.shape}, "
+                f"expected {exp_shape} for volume shape {(nx, ny, nz)}."
+            )
+        if not np.all(np.isfinite(arr)):
+            raise ValueError(f"Staggered face velocity '{key}' contains non-finite values.")
+        copied[key] = arr
+
+    # Keep only 6-connected fluid components connecting inlet (z=0) to outlet (z=-1)
+    structure = ndimage.generate_binary_structure(3, 1)
+    labeled, n_comp = ndimage.label(fluid, structure=structure)
+    if n_comp > 0:
+        inlet_labels = set(np.unique(labeled[:, :, 0])) - {0}
+        outlet_labels = set(np.unique(labeled[:, :, -1])) - {0}
+        through_labels = inlet_labels & outlet_labels
+        if through_labels:
+            active = np.isin(labeled, list(through_labels))
+        else:
+            active = np.zeros_like(fluid, dtype=bool)
+    else:
+        through_labels = set()
+        active = np.zeros_like(fluid, dtype=bool)
+
+    fx_mask = active[:-1, :, :] & active[1:, :, :] if nx > 1 else np.zeros((0, ny, nz), dtype=bool)
+    fy_mask = active[:, :-1, :] & active[:, 1:, :] if ny > 1 else np.zeros((nx, 0, nz), dtype=bool)
+    fz_mask = active[:, :, :-1] & active[:, :, 1:] if nz > 1 else np.zeros((nx, ny, 0), dtype=bool)
+    in_mask = active[:, :, 0]
+    out_mask = active[:, :, -1]
+
+    # Enforce zero normal velocity on all solid-fluid faces and disconnected pockets
+    vx_f = np.where(fx_mask, copied['vx_f'], 0.0) if nx > 1 else copied['vx_f']
+    vy_f = np.where(fy_mask, copied['vy_f'], 0.0) if ny > 1 else copied['vy_f']
+    vz_f = np.where(fz_mask, copied['vz_f'], 0.0) if nz > 1 else copied['vz_f']
+    vz_in = np.where(in_mask, copied['vz_in'], 0.0)
+    vz_out = np.where(out_mask, copied['vz_out'], 0.0)
+
+    n_active = int(np.sum(active))
+    div0 = _compute_face_divergence(vx_f, vy_f, vz_f, vz_in, vz_out, (nx, ny, nz))
+    max_div = float(np.max(np.abs(div0[active]))) if n_active > 0 else 0.0
+
+    if n_active > 0 and max_div > tol:
+        # Balance tiny Stage 4 solid-wall leakage per through-flow component so
+        # sum(div0) == 0 exactly before solving the pure-Neumann interior cleanup.
+        compatible = True
+        for lbl in through_labels:
+            c_in = labeled[:, :, 0] == lbl
+            c_out = labeled[:, :, -1] == lbl
+            q_in_c = float(np.sum(vz_in[c_in]))
+            q_out_c = float(np.sum(vz_out[c_out]))
+            if abs(q_in_c - q_out_c) <= 1e-15 * max(1.0, abs(q_out_c)):
+                continue
+            if (q_in_c > 0.0 and q_out_c > 0.0) or (q_in_c < 0.0 and q_out_c < 0.0):
+                vz_in[c_in] *= (q_out_c / q_in_c)
+            else:
+                compatible = False
+                break
+
+        if not compatible:
+            logger.warning(
+                "Supplied staggered face velocities have incompatible inlet/outlet "
+                "component fluxes (max_div=%.3e); falling back to "
+                "compute_conservative_face_velocities.",
+                max_div,
+            )
+            return compute_conservative_face_velocities(
+                fluid, velocity, tol=tol, direct_threshold=direct_threshold
+            )
+
+        div0 = _compute_face_divergence(vx_f, vy_f, vz_f, vz_in, vz_out, (nx, ny, nz))
+        phi = _solve_neumann_interior_cleanup(
+            div0=div0,
+            active=active,
+            labeled=labeled,
+            through_labels=through_labels,
+            fx_mask=fx_mask,
+            fy_mask=fy_mask,
+            fz_mask=fz_mask,
+            tol=tol,
+            direct_threshold=direct_threshold,
+        )
+        if nx > 1:
+            vx_f = np.where(fx_mask, vx_f - (phi[1:, :, :] - phi[:-1, :, :]), 0.0)
+        if ny > 1:
+            vy_f = np.where(fy_mask, vy_f - (phi[:, 1:, :] - phi[:, :-1, :]), 0.0)
+        if nz > 1:
+            vz_f = np.where(fz_mask, vz_f - (phi[:, :, 1:] - phi[:, :, :-1]), 0.0)
+
+        div_after = _compute_face_divergence(vx_f, vy_f, vz_f, vz_in, vz_out, (nx, ny, nz))
+        max_div = float(np.max(np.abs(div_after[active])))
+
+    return {
+        'vx_f': vx_f,
+        'vy_f': vy_f,
+        'vz_f': vz_f,
+        'vz_in': vz_in,
+        'vz_out': vz_out,
+        'active_fluid': active,
+        'max_divergence': max_div,
     }
 
 
@@ -396,15 +673,24 @@ def prepend_solid_baseplate(
         h_arr = np.asarray(convective_coefficient, dtype=np.float64)
         h_padded = np.pad(h_arr, pad_width, mode='constant', constant_values=0.0)
 
-    # Pad velocity components with 0.0 into a new dictionary
+    # Pad velocity components (cell-centered and optional staggered face arrays) with 0.0 into a new dictionary
     velocity_padded: Optional[Dict[str, np.ndarray]] = None
     if velocity is not None:
         velocity_padded = dict(velocity)
-        for comp in ('vx', 'vy', 'vz'):
-            if comp in velocity:
+        for comp in ('vx', 'vy', 'vz', 'vx_f', 'vy_f', 'vz_f'):
+            if comp in velocity and velocity[comp] is not None:
                 velocity_padded[comp] = np.pad(
                     np.asarray(velocity[comp], dtype=np.float64),
                     pad_width,
+                    mode='constant',
+                    constant_values=0.0,
+                )
+        pad_width_2d = (pad_width[0], pad_width[1])
+        for comp in ('vz_in', 'vz_out'):
+            if comp in velocity and velocity[comp] is not None:
+                velocity_padded[comp] = np.pad(
+                    np.asarray(velocity[comp], dtype=np.float64),
+                    pad_width_2d,
                     mode='constant',
                     constant_values=0.0,
                 )
@@ -516,9 +802,9 @@ def build_thermal_operator(
     # Validate heated face phase before operator assembly
     validate_heated_face_solid(fluid, boundary_conditions)
 
-    # Compute mass-conserving face velocities if velocity field is provided
+    # Resolve mass-conserving face velocities if velocity field is provided
     if face_velocities is None and velocity is not None:
-        face_velocities = compute_conservative_face_velocities(fluid, velocity)
+        face_velocities = resolve_face_velocities(fluid, velocity)
 
     has_flow = _has_nonzero_flow(face_velocities)
 
@@ -823,7 +1109,7 @@ def _prepare_thermal_solve_context(
 
     face_velocities = None
     if velocity_eff is not None:
-        face_velocities = compute_conservative_face_velocities(fluid, velocity_eff)
+        face_velocities = resolve_face_velocities(fluid, velocity_eff)
 
     A, rhs = build_thermal_operator(
         fluid, voxel_size_mm, k_eff,
@@ -1053,8 +1339,9 @@ def solve_thermal_fields_batch(
                 T_flat = lu.solve(rhs_map)
                 converged = bool(np.all(np.isfinite(T_flat)))
                 used_solver = 'direct_sparse_lu'
+                iterations = 1
             else:
-                T_flat, converged, used_solver, _ = _solve_linear_system(
+                T_flat, converged, used_solver, iterations = _solve_linear_system(
                     A, rhs_map, x0, solver_method=solver_method, tol=tol, max_iter=max_iter,
                     preconditioner=preconditioner, ilu_cache=ilu_cache
                 )
@@ -1064,6 +1351,7 @@ def solve_thermal_fields_batch(
             T_flat = np.zeros(fluid.size, dtype=np.float64)
             converged = False
             used_solver = 'failed'
+            iterations = 0
             residual = float('inf')
 
         solve_time = time.time() - start_time
@@ -1074,6 +1362,7 @@ def solve_thermal_fields_batch(
             solve_time_s=solve_time,
             residual=residual,
             solver=used_solver,
+            iterations=iterations,
         )
 
     return results
