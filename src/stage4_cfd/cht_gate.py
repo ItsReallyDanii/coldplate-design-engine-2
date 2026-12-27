@@ -584,14 +584,25 @@ def _solve_matched_power_flow(
     }
 
 
+# Direct SuperLU factorization is faster on small/default grids (e.g. 16x24x8, 24x48x8);
+# larger 3D grids switch to left-scaled CSR BiCGSTAB to avoid 3D LU fill-in.
+DIRECT_LU_MAX_CELLS = 12000
+
+
 def _build_cht_linear_operator(
     geom: Dict[str, Any],
     flow: Dict[str, Any],
     inlet_temp_c: float = INLET_TEMP_C,
 ) -> Dict[str, Any]:
     """
-    Assemble the 3D CHT sparse linear operator A in CSC format and compute its
-    SuperLU factorization once for a given `(geom, flow, inlet_temp_c)` tuple.
+    Assemble the 3D CHT sparse linear operator A for a given
+    `(geom, flow, inlet_temp_c)` tuple.
+
+    For grids with `n <= DIRECT_LU_MAX_CELLS`, assembles A in CSC format and
+    pre-computes its SuperLU factorization (`solver_mode="direct_lu"`).
+    For larger grids (`n > DIRECT_LU_MAX_CELLS`), assembles A in CSR format and
+    builds a left-scaled operator for iterative BiCGSTAB solves
+    (`solver_mode="iterative_bicgstab"`).
 
     The returned operator can be reused across arbitrarily many bottom-face
     heat-flux maps via `_solve_cht_with_operator`.
@@ -660,20 +671,42 @@ def _build_cht_linear_operator(
     # Bottom face (k == 0) flat cell indices for applying chip heat flux q''(x, y) / dz
     bottom_ids = ids[:, :, 0].ravel()
 
-    # Assemble sparse system A directly in CSC format for SuperLU factorization
     rows.append(np.arange(n, dtype=np.int64))
     cols.append(np.arange(n, dtype=np.int64))
     vals.append(diag)
 
-    A = sparse.csc_matrix(
-        (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
-        shape=(n, n),
-    )
-    lu = splinalg.splu(A)
+    coo_data = (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols)))
+
+    if n <= DIRECT_LU_MAX_CELLS:
+        # Assemble sparse system A directly in CSC format for SuperLU factorization
+        A = sparse.csc_matrix(coo_data, shape=(n, n))
+        lu = splinalg.splu(A)
+        return {
+            "A": A,
+            "solver_mode": "direct_lu",
+            "lu": lu,
+            "bottom_ids": bottom_ids,
+            "dz": dz,
+            "shape": (nx, ny, nz),
+            "base_rhs": base_rhs,
+            "inlet_temp_c": inlet_temp_c,
+        }
+
+    # Assemble sparse system A directly in CSR format for left-scaled BiCGSTAB
+    A = sparse.csr_matrix(coo_data, shape=(n, n))
+    a_diag = A.diagonal()
+    safe_diag = np.where(np.abs(a_diag) > 1e-30, a_diag, 1.0)
+    inv_diag = 1.0 / safe_diag
+    A_scaled = sparse.diags(inv_diag, format="csr") @ A
+    x0 = np.full(n, float(inlet_temp_c), dtype=np.float64)
 
     return {
         "A": A,
-        "lu": lu,
+        "solver_mode": "iterative_bicgstab",
+        "lu": None,
+        "A_scaled": A_scaled,
+        "inv_diag": inv_diag,
+        "x0": x0,
         "bottom_ids": bottom_ids,
         "dz": dz,
         "shape": (nx, ny, nz),
@@ -687,14 +720,40 @@ def _solve_cht_with_operator(
     heat_flux_2d: np.ndarray,
 ) -> Dict[str, Any]:
     """
-    Solve the 3D CHT temperature field for a bottom-face heat-flux map using a
-    pre-factorized CSC LU operator from `_build_cht_linear_operator`.
+    Solve the 3D CHT temperature field for a bottom-face heat-flux map using an
+    operator from `_build_cht_linear_operator` (direct SuperLU or left-scaled
+    CSR BiCGSTAB with lazy cached SuperLU fallback).
     """
     rhs = operator["base_rhs"].copy()
     np.add.at(rhs, operator["bottom_ids"], np.asarray(heat_flux_2d).ravel() / operator["dz"])
+    rhs_norm = max(float(np.linalg.norm(rhs)), 1e-12)
 
-    T_flat = operator["lu"].solve(rhs)
-    residual = float(np.linalg.norm(operator["A"] @ T_flat - rhs) / max(np.linalg.norm(rhs), 1e-12))
+    solver_mode = operator.get("solver_mode", "direct_lu")
+    if solver_mode == "iterative_bicgstab":
+        T_flat, info = splinalg.bicgstab(
+            operator["A_scaled"],
+            operator["inv_diag"] * rhs,
+            x0=operator["x0"],
+            rtol=1e-7,
+            atol=0.0,
+            maxiter=2000,
+        )
+        if info == 0 and np.all(np.isfinite(T_flat)):
+            residual = float(np.linalg.norm(operator["A"] @ T_flat - rhs) / rhs_norm)
+        else:
+            residual = float("inf")
+
+        if info != 0 or not np.all(np.isfinite(T_flat)) or residual >= 1e-6:
+            lu = operator.get("lu")
+            if lu is None:
+                lu = splinalg.splu(operator["A"].tocsc())
+                operator["lu"] = lu
+            T_flat = lu.solve(rhs)
+            residual = float(np.linalg.norm(operator["A"] @ T_flat - rhs) / rhs_norm)
+    else:
+        T_flat = operator["lu"].solve(rhs)
+        residual = float(np.linalg.norm(operator["A"] @ T_flat - rhs) / rhs_norm)
+
     T_3d = T_flat.reshape(operator["shape"])
 
     T_peak_c = float(np.max(T_3d[:, :, 0]))
