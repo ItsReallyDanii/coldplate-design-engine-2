@@ -122,6 +122,66 @@ class TestBoundaryConditions:
         
         assert not bc_module.verify_matched_thermal_conditions(bc1, bc3)
 
+    @pytest.mark.parametrize(
+        'module_name',
+        [
+            'stage5_thermal',
+            'stage5_thermal.boundary_conditions',
+            'stage5_thermal.cli',
+            'stage5_thermal.compare',
+            'stage5_thermal.coupling',
+            'stage5_thermal.hotspot_suite',
+            'stage5_thermal.io',
+            'stage5_thermal.load_cases',
+            'stage5_thermal.metrics',
+            'stage5_thermal.provenance',
+            'stage5_thermal.solver',
+        ],
+    )
+    def test_stage5_thermal_module_smoke_imports(self, module_name):
+        """Smoke-import all stage5_thermal modules to catch missing imports."""
+        import importlib
+
+        mod = importlib.import_module(module_name)
+        assert mod is not None
+
+    def test_verify_matched_conditions_scalar_matching_and_mismatch(self):
+        """Test matching within tolerance and mismatched scalar parameters."""
+        bc1 = bc_module.get_matched_thermal_boundary_conditions()
+        bc2 = bc1.copy()
+        # Within 1% relative tolerance should still match
+        bc2['inlet_temperature_c'] = bc1['inlet_temperature_c'] * 1.005
+        assert bc_module.verify_matched_thermal_conditions(bc1, bc2)
+
+        # Exceeding 1% relative tolerance on each critical scalar should fail
+        for param in ('inlet_temperature_c', 'k_solid_w_m_k', 'k_fluid_w_m_k'):
+            mismatched = bc1.copy()
+            mismatched[param] = bc1[param] * 1.1
+            assert not bc_module.verify_matched_thermal_conditions(bc1, mismatched)
+
+    @pytest.mark.parametrize(
+        'invalid_value',
+        [
+            True,
+            False,
+            np.bool_(True),
+            np.bool_(False),
+            float('nan'),
+            float('inf'),
+            float('-inf'),
+            None,
+        ],
+    )
+    def test_verify_matched_conditions_rejects_invalid_scalars(self, invalid_value):
+        """Boolean, non-finite, and None scalar values must return False without raising."""
+        bc1 = bc_module.get_matched_thermal_boundary_conditions()
+        for param in ('inlet_temperature_c', 'k_solid_w_m_k', 'k_fluid_w_m_k'):
+            bad_bc = bc1.copy()
+            bad_bc[param] = invalid_value
+            assert bc_module.verify_matched_thermal_conditions(bc1, bad_bc) is False
+            assert bc_module.verify_matched_thermal_conditions(bad_bc, bc1) is False
+            assert bc_module.verify_matched_thermal_conditions(bad_bc, bad_bc.copy()) is False
+
 
 class TestThermalSolver:
     """Test thermal solver."""
