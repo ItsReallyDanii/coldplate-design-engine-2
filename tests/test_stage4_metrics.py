@@ -7,7 +7,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from stage4_sim import mesh_or_grid, solver, boundary_conditions, metrics, compare
+from stage4_sim import mesh_or_grid, boundary_conditions, metrics, compare
 
 
 class TestMetrics:
@@ -118,6 +118,44 @@ class TestMetrics:
                 assert 'label' in all_metrics[category]
             elif category == 'proxy_quantities':
                 assert 'label' in all_metrics[category]
+
+    def test_friction_diagnostics_emitted_and_json_serializable(self):
+        """compute_all_metrics emits Reynolds and friction diagnostics in JSON output."""
+        import json
+        from stage4_sim import solver
+
+        volume = np.ones((10, 10, 10), dtype=np.uint8)
+        grid = mesh_or_grid.setup_simulation_grid(volume, voxel_size_mm=0.5)
+        bc = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=1000.0, friction_model='turbulent_dw'
+        )
+        sim_result = solver.run_flow_simulation(grid, bc)
+        all_metrics = metrics.compute_all_metrics(sim_result, grid, bc)
+
+        fd = all_metrics['simulated_quantities']['friction_diagnostics']
+        required_fields = (
+            're_mean',
+            're_max',
+            'f_eff_over_f_lam',
+            'flow_regime',
+            'friction_model',
+            'outer_iterations',
+            'outer_residual',
+        )
+        for field in required_fields:
+            assert field in fd, f"Missing friction diagnostic field: {field}"
+        assert fd['label'] == 'SIMULATED'
+        assert fd['re_mean'] > 4000.0
+        assert fd['re_max'] >= fd['re_mean']
+        assert fd['f_eff_over_f_lam'] > 1.0
+        assert fd['flow_regime'] == 'turbulent'
+        assert fd['friction_model'] == 'turbulent_dw'
+        assert fd['outer_iterations'] >= 2
+
+        # Must serialize cleanly to JSON
+        serialized = json.dumps(all_metrics)
+        parsed = json.loads(serialized)
+        assert parsed['simulated_quantities']['friction_diagnostics']['flow_regime'] == 'turbulent'
 
 
 class TestComparison:

@@ -1,0 +1,22 @@
+{
+  "converged": true,
+  "iterations": 780,
+  "solve_time_s": 3.080057382583618,
+  "tolerance": 1e-06,
+  "friction_model": "turbulent_dw",
+  "k_minor": 0.0,
+  "outer_iterations": 10,
+  "outer_residual": 0.00062492751059928,
+  "convergence_status": "converged",
+  "pumping_power_scaling": {
+    "enabled": false,
+    "target_pumping_power_w": null,
+    "reference_pressure_drop_pa": 1000.0,
+    "reference_flow_rate_m3_s": 0.002834359113513061,
+    "reference_pumping_power_w": 2.8343591135130612,
+    "scale_factor": 1.0,
+    "scaled_pressure_drop_pa": 1000.0,
+    "scaled_flow_rate_m3_s": 0.00021444868305891477,
+    "scaled_pumping_power_w": 0.21444868305891476
+  }
+}

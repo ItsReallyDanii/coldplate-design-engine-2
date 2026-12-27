@@ -1,0 +1,75 @@
+{
+  "simulated_quantities": {
+    "pressure_drop": {
+      "pressure_drop_pa": 1000.0,
+      "inlet_pressure_pa": 102325.0,
+      "outlet_pressure_pa": 101325.0,
+      "label": "SIMULATED",
+      "method": "pressure_poisson_solver"
+    },
+    "flow_rate": {
+      "flow_rate_m3_s": 0.00021444868305891477,
+      "flow_rate_lpm": 12.866920983534886,
+      "label": "SIMULATED",
+      "method": "velocity_integration"
+    },
+    "velocity_statistics": {
+      "v_mean_m_s": 8.805080282323784,
+      "v_max_m_s": 11.780282910773135,
+      "v_min_m_s": 1.677505941743123,
+      "v_std_m_s": 0.361587274777081,
+      "vz_mean_m_s": 8.78888149363219,
+      "label": "SIMULATED",
+      "method": "velocity_field_statistics"
+    },
+    "flow_uniformity": {
+      "coefficient_of_variation": 0.052074642862496086,
+      "maldistribution_factor": 1.2778402514103144,
+      "label": "SIMULATED",
+      "method": "velocity_distribution_analysis"
+    },
+    "hydraulic_resistance": {
+      "hydraulic_resistance_pa_s_m3": 4663120.266051125,
+      "label": "SIMULATED",
+      "method": "resistance_from_dp_and_q"
+    },
+    "pumping_power": {
+      "pumping_power_w": 0.21444868305891476,
+      "pressure_drop_pa": 1000.0,
+      "flow_rate_m3_s": 0.00021444868305891477,
+      "label": "SIMULATED",
+      "method": "dp_times_q"
+    },
+    "friction_diagnostics": {
+      "re_mean": 37691.9226120527,
+      "re_max": 50427.87772330956,
+      "f_eff_over_f_lam": 13.17895212087589,
+      "flow_regime": "turbulent",
+      "friction_model": "turbulent_dw",
+      "k_minor": 0.0,
+      "outer_iterations": 10,
+      "outer_residual": 0.00062492751059928,
+      "label": "SIMULATED",
+      "method": "darcy_weisbach_reynolds_diagnostics"
+    }
+  },
+  "geometric_quantities": {
+    "porosity": 0.976,
+    "domain_volume_mm3": 125.0,
+    "fluid_volume_mm3": 122.0,
+    "label": "GEOMETRIC",
+    "method": "geometry_analysis"
+  },
+  "proxy_quantities": {
+    "note": "Thermal simulation not yet implemented in Stage 4",
+    "label": "NOT_COMPUTED"
+  },
+  "solver_info": {
+    "converged": true,
+    "iterations": 780,
+    "solve_time_s": 3.080057382583618,
+    "friction_model": "turbulent_dw",
+    "outer_iterations": 10,
+    "outer_residual": 0.00062492751059928
+  }
+}

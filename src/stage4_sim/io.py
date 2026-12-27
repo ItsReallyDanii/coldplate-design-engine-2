@@ -6,7 +6,9 @@ import json
 import numpy as np
 from pathlib import Path
 from typing import Dict, Any, List
-from datetime import datetime
+from datetime import datetime, timezone
+
+from common.path_safety import safe_child_dir
 
 
 def save_candidate_results(
@@ -26,7 +28,7 @@ def save_candidate_results(
         Dictionary with paths to saved files
     """
     # Create candidate directory
-    candidate_dir = output_dir / candidate_id
+    candidate_dir = safe_child_dir(output_dir, candidate_id)
     candidate_dir.mkdir(parents=True, exist_ok=True)
     
     # Save metrics as JSON
@@ -40,6 +42,11 @@ def save_candidate_results(
         'iterations': result['simulation_result']['iterations'],
         'solve_time_s': result['simulation_result']['solve_time_s'],
         'tolerance': result['simulation_result']['tolerance'],
+        'friction_model': result['simulation_result'].get('friction_model'),
+        'k_minor': result['simulation_result'].get('k_minor'),
+        'outer_iterations': result['simulation_result'].get('outer_iterations'),
+        'outer_residual': result['simulation_result'].get('outer_residual'),
+        'convergence_status': result['simulation_result'].get('convergence_status'),
         'pumping_power_scaling': result['simulation_result'].get('pumping_power_scaling'),
     }
     solver_path = candidate_dir / "solver_info.json"
@@ -86,7 +93,7 @@ def save_run_manifest(
         Path to manifest file
     """
     manifest = {
-        'timestamp': datetime.utcnow().isoformat() + 'Z',
+        'timestamp': datetime.now(timezone.utc).isoformat(),
         'stage': 'stage4_sim',
         'git_sha': git_sha,
         'config': config,

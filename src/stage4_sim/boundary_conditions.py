@@ -2,45 +2,20 @@
 Boundary conditions for Stage 4 flow simulation.
 """
 
-import numpy as np
-from typing import Dict, Any, Tuple, Optional
+from typing import Dict, Any, Optional
 
-
-def apply_pressure_boundary_conditions(
-    shape: Tuple[int, int, int],
-    inlet_pressure_pa: float = 101325.0 + 1000.0,  # 1 kPa above ambient
-    outlet_pressure_pa: float = 101325.0  # Ambient
-) -> Dict[str, Any]:
-    """
-    Setup pressure boundary conditions for flow simulation.
-    
-    Uses Dirichlet boundary conditions:
-    - Inlet (z=0): Fixed pressure at inlet_pressure_pa
-    - Outlet (z=-1): Fixed pressure at outlet_pressure_pa
-    - Walls (x, y boundaries): Zero gradient (Neumann)
-    
-    Args:
-        shape: Grid dimensions (nx, ny, nz)
-        inlet_pressure_pa: Inlet pressure in Pa
-        outlet_pressure_pa: Outlet pressure in Pa
-        
-    Returns:
-        Dictionary with boundary condition information
-    """
-    return {
-        'inlet_pressure_pa': inlet_pressure_pa,
-        'outlet_pressure_pa': outlet_pressure_pa,
-        'pressure_drop_pa': inlet_pressure_pa - outlet_pressure_pa,
-        'bc_type': 'dirichlet_inlet_outlet',
-        'wall_bc': 'zero_gradient'
-    }
+VALID_FRICTION_MODELS = ('laminar_darcy', 'turbulent_dw', 'turbulent_dw_minor')
+DEFAULT_FRICTION_MODEL = 'turbulent_dw'
+DEFAULT_K_MINOR = 1.5
 
 
 def get_matched_boundary_conditions(
     mode: str = 'fixed_pressure_drop',
     target_pumping_power_w: Optional[float] = None,
     reference_pressure_drop_pa: float = 1000.0,
-    outlet_pressure_pa: float = 101325.0
+    outlet_pressure_pa: float = 101325.0,
+    friction_model: str = DEFAULT_FRICTION_MODEL,
+    k_minor: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Get matched boundary conditions for fair comparison across candidates.
@@ -48,16 +23,26 @@ def get_matched_boundary_conditions(
     Supports two modes:
     - ``fixed_pressure_drop`` (legacy default): All candidates use the same
       imposed inlet/outlet pressure drop.
-    - ``equal_pumping_power``: All candidates are solved at the reference
-      pressure drop and linearly scaled to match ``target_pumping_power_w``
-      (P_pump = dP * Q).
+    - ``equal_pumping_power``: All candidates are solved to match
+      ``target_pumping_power_w`` (P_pump = dP * Q).
+
+    Supports three hydraulic friction models:
+    - ``turbulent_dw`` (default): Iterative turbulent Darcy-Weisbach friction
+      matching Stage 5 Petukhov-Gnielinski regimes (exact laminar for Re <= 2300).
+    - ``turbulent_dw_minor``: Turbulent Darcy-Weisbach plus entrance/exit minor
+      losses ``K_minor`` (default ``1.5``).
+    - ``laminar_darcy``: Legacy laminar Poiseuille Darcy permeability for
+      regression reproducibility.
 
     Args:
         mode: Boundary condition mode ('fixed_pressure_drop' or 'equal_pumping_power')
         target_pumping_power_w: Target hydraulic pumping power in Watts (required/used
             for 'equal_pumping_power' mode; defaults to 1.0 W if omitted in that mode)
-        reference_pressure_drop_pa: Reference pressure drop in Pa for linear solve
+        reference_pressure_drop_pa: Reference pressure drop in Pa for initial solve
         outlet_pressure_pa: Outlet reference pressure in Pa
+        friction_model: Friction model ('laminar_darcy', 'turbulent_dw', 'turbulent_dw_minor')
+        k_minor: Optional minor-loss coefficient K_minor (defaults to 1.5 for
+            'turbulent_dw_minor', 0.0 otherwise)
 
     Returns:
         Dictionary with matched boundary conditions
@@ -73,6 +58,19 @@ def get_matched_boundary_conditions(
             f"reference_pressure_drop_pa must be positive, got {reference_pressure_drop_pa}"
         )
 
+    if friction_model not in VALID_FRICTION_MODELS:
+        raise ValueError(
+            f"Unsupported friction_model: {friction_model!r}. "
+            f"Expected one of {VALID_FRICTION_MODELS}."
+        )
+
+    if k_minor is None:
+        resolved_k_minor = DEFAULT_K_MINOR if friction_model == 'turbulent_dw_minor' else 0.0
+    else:
+        resolved_k_minor = float(k_minor)
+        if resolved_k_minor < 0.0:
+            raise ValueError(f"k_minor must be non-negative, got {resolved_k_minor}")
+
     bc: Dict[str, Any] = {
         'inlet_pressure_pa': outlet_pressure_pa + reference_pressure_drop_pa,
         'outlet_pressure_pa': outlet_pressure_pa,
@@ -83,6 +81,8 @@ def get_matched_boundary_conditions(
         'flow_direction': 'z',  # Flow in z-direction
         'matched_conditions': True,
         'bc_mode': mode,
+        'friction_model': friction_model,
+        'k_minor': float(resolved_k_minor),
     }
 
     if mode == 'equal_pumping_power':
@@ -99,7 +99,9 @@ def get_matched_boundary_conditions(
 def get_equal_pumping_power_boundary_conditions(
     target_pumping_power_w: float = 1.0,
     reference_pressure_drop_pa: float = 1000.0,
-    outlet_pressure_pa: float = 101325.0
+    outlet_pressure_pa: float = 101325.0,
+    friction_model: str = DEFAULT_FRICTION_MODEL,
+    k_minor: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Convenience helper for equal-pumping-power matched boundary conditions."""
     return get_matched_boundary_conditions(
@@ -107,4 +109,6 @@ def get_equal_pumping_power_boundary_conditions(
         target_pumping_power_w=target_pumping_power_w,
         reference_pressure_drop_pa=reference_pressure_drop_pa,
         outlet_pressure_pa=outlet_pressure_pa,
+        friction_model=friction_model,
+        k_minor=k_minor,
     )
