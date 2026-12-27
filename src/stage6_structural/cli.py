@@ -102,7 +102,7 @@ def reconstruct_volume_from_stage3(
     porosity = validation.get('porosity', 0.5)
     
     print(warning_message)
-    volume = np.random.random((nx, ny, nz)) < porosity
+    volume = np.random.default_rng().random((nx, ny, nz)) < porosity
     
     return volume
 
