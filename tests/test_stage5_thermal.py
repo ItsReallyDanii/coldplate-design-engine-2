@@ -241,6 +241,178 @@ class TestThermalSolver:
             result1['temperature'], result2['temperature'], rtol=1e-6
         )
 
+    def _create_coupled_test_problem(self, nx=8, ny=8, nz=8):
+        """Create a small coupled advection-conduction test problem."""
+        volume = self.create_simple_geometry(nx=nx, ny=ny, nz=nz)
+        k_field = coupling.prepare_thermal_conductivity_field(
+            volume, k_solid=200.0, k_fluid=0.6
+        )
+        velocity = {
+            'vx': np.zeros((nx, ny, nz), dtype=np.float64),
+            'vy': np.zeros((nx, ny, nz), dtype=np.float64),
+            'vz': np.where(volume > 0, 0.5, 0.0).astype(np.float64),
+        }
+        bc = bc_module.get_matched_thermal_boundary_conditions()
+        bc['heat_flux_w_m2'] = 1e5
+        h_field = coupling.compute_convective_field(velocity, volume, 0.1, bc)
+        _, face_shape = thermal_solver._get_heated_face_slice(
+            volume.shape, bc.get('heated_face', 'x_min')
+        )
+        yy, zz = np.meshgrid(
+            np.linspace(0.0, 1.0, face_shape[0]),
+            np.linspace(0.0, 1.0, face_shape[1]),
+            indexing='ij',
+        )
+        heat_flux_maps = {
+            'uniform': np.full(face_shape, 1e5, dtype=np.float64),
+            'corner_hotspot': 1e5 * (0.5 + 2.0 * np.exp(-((yy - 0.2) ** 2 + (zz - 0.2) ** 2) / 0.08)),
+            'center_hotspot': 1e5 * (0.5 + 2.0 * np.exp(-((yy - 0.5) ** 2 + (zz - 0.5) ** 2) / 0.08)),
+            'linear_gradient': 1e5 * (0.5 + yy),
+        }
+        return volume, k_field, velocity, bc, h_field, heat_flux_maps
+
+    def test_batch_reuses_spilu_preconditioner_and_matches_single_solve(self):
+        """Batch iterative solve computes spilu once and matches solve_thermal_field."""
+        from unittest.mock import patch
+
+        volume, k_field, velocity, bc, h_field, heat_flux_maps = (
+            self._create_coupled_test_problem(nx=8, ny=8, nz=8)
+        )
+        solver_params = {'method': 'bicgstab', 'tol': 1e-8, 'max_iter': 1000}
+
+        with patch.object(
+            thermal_solver.splinalg, 'spilu', wraps=thermal_solver.splinalg.spilu
+        ) as mock_spilu:
+            batch_results = thermal_solver.solve_thermal_fields_batch(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=bc,
+                heat_flux_maps=heat_flux_maps,
+                convective_coefficient=h_field,
+                solver_params=solver_params,
+                velocity=velocity,
+            )
+            assert mock_spilu.call_count == 1
+
+        assert set(batch_results.keys()) == set(heat_flux_maps.keys())
+        for map_id, flux_map in heat_flux_maps.items():
+            res_batch = batch_results[map_id]
+            assert res_batch['converged'] is True
+            assert res_batch['solver'] == 'bicgstab_spilu'
+
+            map_bc = dict(bc)
+            map_bc['heat_flux_map_w_m2'] = flux_map
+            res_single = thermal_solver.solve_thermal_field(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=map_bc,
+                convective_coefficient=h_field,
+                solver_params=solver_params,
+                velocity=velocity,
+            )
+            assert res_single['converged'] is True
+            assert res_single['solver'] == res_batch['solver']
+            np.testing.assert_allclose(
+                res_batch['temperature'], res_single['temperature'], rtol=0.0, atol=1e-12
+            )
+
+    def test_batch_reuses_jacobi_fallback_when_spilu_fails(self):
+        """When spilu fails, batch falls back to Jacobi once without retrying per map."""
+        from unittest.mock import patch
+
+        volume, k_field, velocity, bc, h_field, heat_flux_maps = (
+            self._create_coupled_test_problem(nx=8, ny=8, nz=8)
+        )
+        solver_params = {'method': 'bicgstab', 'tol': 1e-8, 'max_iter': 2000}
+
+        with patch.object(
+            thermal_solver.splinalg, 'spilu', side_effect=RuntimeError("spilu failed")
+        ) as mock_spilu:
+            batch_results = thermal_solver.solve_thermal_fields_batch(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=bc,
+                heat_flux_maps=heat_flux_maps,
+                convective_coefficient=h_field,
+                solver_params=solver_params,
+                velocity=velocity,
+            )
+            assert mock_spilu.call_count == 1
+
+            for map_id, flux_map in heat_flux_maps.items():
+                res_batch = batch_results[map_id]
+                assert res_batch['converged'] is True
+                assert res_batch['solver'] in ('bicgstab_jacobi', 'gmres_jacobi')
+
+                map_bc = dict(bc)
+                map_bc['heat_flux_map_w_m2'] = flux_map
+                res_single = thermal_solver.solve_thermal_field(
+                    volume=volume,
+                    thermal_conductivity=k_field,
+                    voxel_size_mm=0.1,
+                    boundary_conditions=map_bc,
+                    convective_coefficient=h_field,
+                    solver_params=solver_params,
+                    velocity=velocity,
+                )
+                assert res_single['solver'] == res_batch['solver']
+                np.testing.assert_allclose(
+                    res_batch['temperature'], res_single['temperature'], rtol=0.0, atol=1e-12
+                )
+
+    def test_batch_skips_preconditioner_for_empty_maps_and_direct_paths(self):
+        """Skip preconditioner setup for empty map batches and direct solve paths."""
+        from unittest.mock import patch
+
+        volume, k_field, velocity, bc, h_field, heat_flux_maps = (
+            self._create_coupled_test_problem(nx=8, ny=8, nz=8)
+        )
+
+        with patch.object(
+            thermal_solver, '_build_preconditioner', wraps=thermal_solver._build_preconditioner
+        ) as mock_build:
+            empty_res = thermal_solver.solve_thermal_fields_batch(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=bc,
+                heat_flux_maps={},
+                convective_coefficient=h_field,
+                solver_params={'method': 'bicgstab', 'tol': 1e-6},
+                velocity=velocity,
+            )
+            assert empty_res == {}
+            assert mock_build.call_count == 0
+
+            direct_res = thermal_solver.solve_thermal_fields_batch(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=bc,
+                heat_flux_maps={'uniform': heat_flux_maps['uniform']},
+                convective_coefficient=h_field,
+                solver_params={'method': 'direct', 'tol': 1e-6},
+                velocity=velocity,
+            )
+            assert direct_res['uniform']['converged'] is True
+            assert mock_build.call_count == 0
+
+            auto_small_res = thermal_solver.solve_thermal_fields_batch(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=bc,
+                heat_flux_maps={'uniform': heat_flux_maps['uniform']},
+                convective_coefficient=h_field,
+                solver_params={'method': 'auto', 'tol': 1e-6},
+                velocity=velocity,
+            )
+            assert auto_small_res['uniform']['converged'] is True
+            assert mock_build.call_count == 0
+
 
 class TestMetrics:
     """Test thermal metrics."""
