@@ -6,7 +6,7 @@ Ensures matched conditions and honest relative ranking.
 
 import subprocess
 import numpy as np
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional
 
 
 # Locked matched-power and two-regime screening defaults
@@ -471,45 +471,6 @@ def verify_matched_conditions(
         'max_pressure_drop_pa': max_pressure_drop_pa,
         'pressure_cap_violations': pressure_cap_violations,
     }
-
-
-def rank_candidates_by_metric(
-    results: List[Dict[str, Any]],
-    metric_path: str,
-    lower_is_better: bool = True
-) -> List[Dict[str, Any]]:
-    """
-    Rank candidates by a specific metric.
-    
-    Args:
-        results: List of simulation result dictionaries
-        metric_path: Dot-separated path to metric (e.g., 'metrics.simulated_quantities.pressure_drop.pressure_drop_pa')
-        lower_is_better: Whether lower values are better (True for pressure drop, False for flow rate)
-        
-    Returns:
-        List of results sorted by metric, best first
-    """
-    def get_nested_value(d, path):
-        keys = path.split('.')
-        val = d
-        for key in keys:
-            val = val[key]
-        return val
-    
-    # Extract metric values
-    ranked = []
-    for r in results:
-        try:
-            metric_val = get_nested_value(r, metric_path)
-            ranked.append((r, metric_val))
-        except (KeyError, TypeError):
-            # Metric not available, put at end
-            ranked.append((r, float('inf') if lower_is_better else float('-inf')))
-    
-    # Sort
-    ranked.sort(key=lambda x: x[1], reverse=not lower_is_better)
-    
-    return [r[0] for r in ranked]
 
 
 def compute_comparison_metrics(

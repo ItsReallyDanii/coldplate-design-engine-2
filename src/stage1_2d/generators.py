@@ -91,12 +91,7 @@ def generate_serpentine_channel(
         y_start = max(0, y_center - channel_width_px // 2)
         y_end = min(grid.ny, y_center + channel_width_px // 2)
         
-        if i % 2 == 0:
-            # Left to right
-            mask[y_start:y_end, :] = 1
-        else:
-            # Right to left
-            mask[y_start:y_end, :] = 1
+        mask[y_start:y_end, :] = 1
         
         # Add turn if not last pass
         if i < num_passes - 1:

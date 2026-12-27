@@ -1,13 +1,13 @@
 {
-  "timestamp": "2026-12-26T19:33:06.965029+00:00",
+  "timestamp": "2026-12-27T02:10:33.183928+00:00",
   "stage": "stage4_sim",
   "schema_version": "1.0",
   "candidate_id": "baseline_single_obstruction_ctrl",
-  "git_sha": "d2d72783ae337a17ff4fea70616195168ba219a5",
+  "git_sha": "7023228f5ec464a69a4559eb809d54cc742571ae",
   "control_type": "single_obstruction",
   "stage3_source": {
     "provenance": {
-      "timestamp": "2026-12-26T19:33:06.965029+00:00",
+      "timestamp": "2026-12-27T02:10:33.183928+00:00",
       "stage": "stage4_control_geometry",
       "schema_version": "1.0",
       "stage2_source": {
@@ -56,7 +56,16 @@
     "metadata": {
       "candidate_id": "baseline_single_obstruction_ctrl",
       "control": true,
+      "type": "single_obstruction",
       "geometry_type": "single_obstruction",
+      "dimensions": {
+        "nx": 50,
+        "ny": 50,
+        "nz": 50
+      },
+      "resolution": 50,
+      "height_mm": 5.0,
+      "porosity": 0.976,
       "description": "Uniform-channel with one central rectangular solid block (x=[40%,60%], y=[40%,60%], z=[20%,80%]). Flow must detour around obstruction, generating transverse vx/vy. Bridge expected behavior: theta_std clearly > 0 (G6 positive control)."
     }
   },
@@ -73,23 +82,27 @@
         5.0,
         5.0
       ],
-      "porosity": 0.976
+      "porosity": 0.976,
+      "hydraulic_diameter_m": 0.004280701754385966,
+      "k_fluid_m2": 5.726377346875964e-07
     },
     "boundary_conditions": {
       "inlet_pressure_pa": 102325.0,
       "outlet_pressure_pa": 101325.0,
       "pressure_drop_pa": 1000.0,
+      "reference_pressure_drop_pa": 1000.0,
       "fluid_density_kg_m3": 1000.0,
       "fluid_viscosity_pa_s": 0.001,
       "flow_direction": "z",
-      "matched_conditions": true
+      "matched_conditions": true,
+      "bc_mode": "fixed_pressure_drop"
     },
     "solver": {
       "type": "pressure_poisson",
       "method": "finite_difference",
       "converged": true,
-      "iterations": 105,
-      "solve_time_s": 7.693122148513794,
+      "iterations": 88,
+      "solve_time_s": 0.3823208808898926,
       "tolerance": 1e-06
     },
     "config": {
@@ -107,30 +120,37 @@
         "method": "pressure_poisson_solver"
       },
       "flow_rate": {
-        "flow_rate_m3_s": 0.1879352638556484,
-        "flow_rate_lpm": 11276.115831338904,
+        "flow_rate_m3_s": 0.002834359113513061,
+        "flow_rate_lpm": 170.06154681078368,
         "label": "SIMULATED",
         "method": "velocity_integration"
       },
       "velocity_statistics": {
-        "v_mean_m_s": 7713.197146071822,
-        "v_max_m_s": 10703.795585905766,
-        "v_min_m_s": 901.2948588195965,
-        "v_std_m_s": 377.44334942680416,
-        "vz_mean_m_s": 7702.264839126711,
+        "v_mean_m_s": 116.32707457204299,
+        "v_max_m_s": 161.4299501744031,
+        "v_min_m_s": 13.592938024683795,
+        "v_std_m_s": 5.692428233983552,
+        "vz_mean_m_s": 116.16219808960051,
         "label": "SIMULATED",
         "method": "velocity_field_statistics"
       },
       "flow_uniformity": {
-        "coefficient_of_variation": 0.057253816469794015,
-        "maldistribution_factor": 1.3534427852106534,
+        "coefficient_of_variation": 0.05725376005676302,
+        "maldistribution_factor": 1.3534424661414837,
         "label": "SIMULATED",
         "method": "velocity_distribution_analysis"
       },
       "hydraulic_resistance": {
-        "hydraulic_resistance_pa_s_m3": 5320.9811691758505,
+        "hydraulic_resistance_pa_s_m3": 352813.44386898977,
         "label": "SIMULATED",
         "method": "resistance_from_dp_and_q"
+      },
+      "pumping_power": {
+        "pumping_power_w": 2.8343591135130612,
+        "pressure_drop_pa": 1000.0,
+        "flow_rate_m3_s": 0.002834359113513061,
+        "label": "SIMULATED",
+        "method": "dp_times_q"
       }
     },
     "geometric_quantities": {
@@ -146,8 +166,8 @@
     },
     "solver_info": {
       "converged": true,
-      "iterations": 105,
-      "solve_time_s": 7.693122148513794
+      "iterations": 88,
+      "solve_time_s": 0.3823208808898926
     }
   }
 }

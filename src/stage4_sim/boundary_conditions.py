@@ -2,40 +2,9 @@
 Boundary conditions for Stage 4 flow simulation.
 """
 
-import numpy as np
-from typing import Dict, Any, Tuple, Optional
+from typing import Dict, Any, Optional
 
 from .compare import DEFAULT_MAX_PRESSURE_DROP_PA
-
-
-def apply_pressure_boundary_conditions(
-    shape: Tuple[int, int, int],
-    inlet_pressure_pa: float = 101325.0 + 1000.0,  # 1 kPa above ambient
-    outlet_pressure_pa: float = 101325.0  # Ambient
-) -> Dict[str, Any]:
-    """
-    Setup pressure boundary conditions for flow simulation.
-    
-    Uses Dirichlet boundary conditions:
-    - Inlet (z=0): Fixed pressure at inlet_pressure_pa
-    - Outlet (z=-1): Fixed pressure at outlet_pressure_pa
-    - Walls (x, y boundaries): Zero gradient (Neumann)
-    
-    Args:
-        shape: Grid dimensions (nx, ny, nz)
-        inlet_pressure_pa: Inlet pressure in Pa
-        outlet_pressure_pa: Outlet pressure in Pa
-        
-    Returns:
-        Dictionary with boundary condition information
-    """
-    return {
-        'inlet_pressure_pa': inlet_pressure_pa,
-        'outlet_pressure_pa': outlet_pressure_pa,
-        'pressure_drop_pa': inlet_pressure_pa - outlet_pressure_pa,
-        'bc_type': 'dirichlet_inlet_outlet',
-        'wall_bc': 'zero_gradient'
-    }
 
 
 def get_matched_boundary_conditions(

@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from stage3_geometry import channels3d, tpms3d, promote, validate
+from stage3_geometry import channels3d, tpms3d, validate
 from stage4_sim import (
     boundary_conditions as s4_bc,
     mesh_or_grid as s4_grid,
