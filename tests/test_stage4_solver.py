@@ -478,5 +478,153 @@ class TestTurbulentDarcyWeisbach:
         assert res['outer_residual'] > 0.0
 
 
+class TestWarmStartedSpdCg:
+    """Tests for interior SPD CG solver, warm-starting, fallback, and edge cases."""
+
+    @staticmethod
+    def _create_24_cube_channel():
+        """Create a 24^3 multi-channel volume (13,824 voxels > default direct_threshold)."""
+        n = 24
+        vol = np.zeros((n, n, n), dtype=np.uint8)
+        for j in range(2, n - 2, 6):
+            vol[4:n - 4, j:j + 3, :] = 1
+        # Inlet and outlet transverse headers
+        vol[4:n - 4, 2:n - 2, :3] = 1
+        vol[4:n - 4, 2:n - 2, n - 3:] = 1
+        return vol
+
+    @pytest.mark.parametrize("friction_model", ["laminar_darcy", "turbulent_dw"])
+    def test_spd_cg_matches_spsolve_on_24_cube(self, friction_model):
+        """SPD CG matches direct spsolve within 1e-5 relative pressure and flow-rate error on 24^3 grids."""
+        vol = self._create_24_cube_channel()
+        grid = mesh_or_grid.setup_simulation_grid(vol, voxel_size_mm=0.25)
+        bc = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=5000.0,
+            friction_model=friction_model,
+        )
+
+        res_direct = solver.run_flow_simulation(
+            grid, bc, solver_params={'direct_threshold': 10**9}
+        )
+        res_cg = solver.run_flow_simulation(
+            grid, bc, solver_params={'direct_threshold': 1000}
+        )
+
+        assert res_direct['converged'] is True
+        assert res_cg['converged'] is True
+        # Confirm CG path actually ran multiple inner iterations rather than direct spsolve
+        assert res_cg['iterations'] > res_direct['iterations']
+
+        p_direct = res_direct['pressure']
+        p_cg = res_cg['pressure']
+        p_rel = np.linalg.norm(p_cg - p_direct) / np.linalg.norm(p_direct)
+        assert p_rel < 1e-5
+
+        q_direct = res_direct['pumping_power_scaling']['scaled_flow_rate_m3_s']
+        q_cg = res_cg['pumping_power_scaling']['scaled_flow_rate_m3_s']
+        q_rel = abs(q_cg - q_direct) / abs(q_direct)
+        assert q_rel < 1e-5
+
+    @pytest.mark.parametrize("mode", ["fixed_pressure_drop", "equal_pumping_power"])
+    def test_warm_start_reduces_inner_iterations(self, monkeypatch, mode):
+        """Warm-started outer turbulent loops use fewer inner CG iterations than cold starts."""
+        vol = self._create_24_cube_channel()
+        grid = mesh_or_grid.setup_simulation_grid(vol, voxel_size_mm=0.25)
+        if mode == "equal_pumping_power":
+            bc = boundary_conditions.get_equal_pumping_power_boundary_conditions(
+                target_pumping_power_w=0.25,
+                friction_model="turbulent_dw",
+            )
+        else:
+            bc = boundary_conditions.get_matched_boundary_conditions(
+                reference_pressure_drop_pa=5000.0,
+                friction_model="turbulent_dw",
+            )
+
+        res_warm = solver.run_flow_simulation(grid, bc)
+        assert res_warm['converged'] is True
+        assert res_warm['outer_iterations'] > 1
+
+        orig_solve = solver.solve_pressure_field
+
+        def _cold_solve(*args, **kwargs):
+            kwargs['x0_pressure'] = None
+            return orig_solve(*args, **kwargs)
+
+        monkeypatch.setattr(solver, "solve_pressure_field", _cold_solve)
+        res_cold = solver.run_flow_simulation(grid, bc)
+        assert res_cold['converged'] is True
+
+        assert res_warm['iterations'] < res_cold['iterations']
+        np.testing.assert_allclose(res_warm['pressure'], res_cold['pressure'], rtol=1e-4)
+
+    @pytest.mark.parametrize("failure_mode", ["nonzero_info", "nonfinite"])
+    def test_cg_failure_falls_back_to_spsolve_with_exact_dirichlet(self, monkeypatch, failure_mode):
+        """When CG returns info != 0 or non-finite values, solve_pressure_field falls back to spsolve."""
+        shape = (12, 12, 12)  # 1,728 voxels > default direct_threshold=1000
+        vol = np.ones(shape, dtype=np.uint8)
+        grid = mesh_or_grid.setup_simulation_grid(vol, voxel_size_mm=0.25)
+        faces = mesh_or_grid.get_inlet_outlet_faces(shape)
+        inlet_mask = faces['inlet_mask']
+        outlet_mask = faces['outlet_mask']
+        perm = np.full(shape, 1e-8, dtype=np.float64)
+
+        A, rhs = solver.build_pressure_poisson_operator(
+            grid['fluid_mask'], perm, grid['voxel_size_mm'], inlet_mask, outlet_mask
+        )
+
+        inlet_p = 102325.0
+        outlet_p = 101325.0
+        ref = solver.solve_pressure_field(
+            A, rhs, inlet_mask, outlet_mask, inlet_p, outlet_p, shape, direct_threshold=10**9
+        )
+
+        def _failing_cg(A_ii, rhs_i, **kwargs):
+            if failure_mode == "nonzero_info":
+                return np.zeros_like(rhs_i), 1
+            bad = np.full_like(rhs_i, np.nan)
+            return bad, 0
+
+        monkeypatch.setattr(solver.splinalg, "cg", _failing_cg)
+        res = solver.solve_pressure_field(
+            A, rhs, inlet_mask, outlet_mask, inlet_p, outlet_p, shape, direct_threshold=1000
+        )
+
+        assert res['converged'] is True
+        assert res['iterations'] == 1
+        np.testing.assert_allclose(res['pressure'], ref['pressure'], rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(res['pressure'][inlet_mask], inlet_p)
+        np.testing.assert_array_equal(res['pressure'][outlet_mask], outlet_p)
+
+    def test_empty_interior_takes_direct_path_without_calling_cg(self, monkeypatch):
+        """Grids with nz <= 2 (zero interior voxels) bypass CG even when n_total > direct_threshold."""
+        shape = (40, 40, 2)  # 3,200 voxels > 1,000, all voxels are inlet or outlet
+        vol = np.ones(shape, dtype=np.uint8)
+        grid = mesh_or_grid.setup_simulation_grid(vol, voxel_size_mm=0.25)
+        faces = mesh_or_grid.get_inlet_outlet_faces(shape)
+        inlet_mask = faces['inlet_mask']
+        outlet_mask = faces['outlet_mask']
+        perm = np.full(shape, 1e-8, dtype=np.float64)
+
+        A, rhs = solver.build_pressure_poisson_operator(
+            grid['fluid_mask'], perm, grid['voxel_size_mm'], inlet_mask, outlet_mask
+        )
+
+        def _forbid_cg(*args, **kwargs):
+            raise AssertionError("splinalg.cg must not be called when interior is empty")
+
+        monkeypatch.setattr(solver.splinalg, "cg", _forbid_cg)
+        inlet_p = 102325.0
+        outlet_p = 101325.0
+        res = solver.solve_pressure_field(
+            A, rhs, inlet_mask, outlet_mask, inlet_p, outlet_p, shape, direct_threshold=1000
+        )
+
+        assert res['converged'] is True
+        assert res['iterations'] == 1
+        np.testing.assert_array_equal(res['pressure'][inlet_mask], inlet_p)
+        np.testing.assert_array_equal(res['pressure'][outlet_mask], outlet_p)
+
+
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])
