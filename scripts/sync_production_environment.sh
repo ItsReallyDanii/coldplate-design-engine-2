@@ -456,6 +456,76 @@ PY
   echo "OK: configured '${ENVIRONMENT}' environment on ${REPO} with required_reviewers, '${BRANCH}'-only deployment_branch_policy, and can_admins_bypass=false."
 }
 
+fetch_gh_api_or_404_default() {
+  local endpoint="$1"
+  local default_json="$2"
+  local stdout_buf=""
+  local stderr_buf=""
+  local stderr_file
+  local rc=0
+
+  stderr_file="$(mktemp)"
+  if stdout_buf="$(gh api "${endpoint}" 2>"${stderr_file}")"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  stderr_buf="$(cat "${stderr_file}")"
+  rm -f "${stderr_file}"
+
+  if [[ "${rc}" -eq 0 ]]; then
+    printf '%s\n' "${stdout_buf}"
+    return 0
+  fi
+
+  if python3 - "${stdout_buf}" "${stderr_buf}" <<'PY'
+import json
+import re
+import sys
+
+stdout_text = sys.argv[1]
+stderr_text = sys.argv[2]
+
+status_from_json = None
+message_from_json = None
+try:
+    payload = json.loads(stdout_text)
+    if isinstance(payload, dict):
+        if payload.get("status") is not None:
+            status_from_json = str(payload["status"]).strip()
+        if isinstance(payload.get("message"), str):
+            message_from_json = payload["message"].strip()
+except Exception:
+    pass
+
+if status_from_json is not None and status_from_json != "404":
+    sys.exit(1)
+
+if status_from_json == "404":
+    sys.exit(0)
+
+if re.search(r"\bHTTP\s+404\b", stderr_text):
+    sys.exit(0)
+
+if message_from_json == "Not Found" and not re.search(r"\bHTTP\s+[1-5]\d\d\b", stderr_text):
+    sys.exit(0)
+
+sys.exit(1)
+PY
+  then
+    printf '%s\n' "${default_json}"
+    return 0
+  fi
+
+  echo "Error: gh api '${endpoint}' failed with exit code ${rc}." >&2
+  if [[ -n "${stderr_buf}" ]]; then
+    printf '%s\n' "${stderr_buf}" >&2
+  elif [[ -n "${stdout_buf}" ]]; then
+    printf '%s\n' "${stdout_buf}" >&2
+  fi
+  return "${rc}"
+}
+
 check_live() {
   local live_env_json live_policies_json live_oidc_json
 
@@ -481,7 +551,7 @@ check_live() {
   else
     detect_repo
     # Endpoint returns 404 if custom_branch_policies is not yet enabled.
-    live_policies_json="$(gh api "repos/${REPO}/environments/${ENVIRONMENT}/deployment-branch-policies" 2>/dev/null || echo '{"total_count": 0, "branch_policies": []}')"
+    live_policies_json="$(fetch_gh_api_or_404_default "repos/${REPO}/environments/${ENVIRONMENT}/deployment-branch-policies" '{"total_count": 0, "branch_policies": []}')"
   fi
 
   if [[ -n "${LIVE_OIDC_FILE}" ]]; then
@@ -490,7 +560,7 @@ check_live() {
     live_oidc_json="{}"
   else
     detect_repo
-    live_oidc_json="$(gh api "repos/${REPO}/actions/oidc/customization/sub" 2>/dev/null || echo '{}')"
+    live_oidc_json="$(fetch_gh_api_or_404_default "repos/${REPO}/actions/oidc/customization/sub" '{}')"
   fi
 
   python3 - "${ENVIRONMENT}" "${BRANCH}" "${DEFAULT_OIDC_ISSUER}" "${DEFAULT_OIDC_AUDIENCE}" "${DEFAULT_OIDC_SUBJECT}" "${live_env_json}" "${live_policies_json}" "${live_oidc_json}" <<'PY'

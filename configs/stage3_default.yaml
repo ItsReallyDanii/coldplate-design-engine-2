@@ -23,3 +23,4 @@ require_connected: false  # Require single connected fluid region
 
 # Output
 output_dir: results/stage3_geometry
+stl_binary: true  # Export little-endian binary STL (set false for ASCII STL)
