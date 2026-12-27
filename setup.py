@@ -18,7 +18,7 @@ setup(
     ],
     extras_require={
         "dev": [
-            "pytest>=6.0",
+            "pytest>=7.0",
             "pytest-cov>=2.12",
             "ruff==0.17.6",
             "pre-commit==4.7.0",

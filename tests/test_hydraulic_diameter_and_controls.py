@@ -16,20 +16,13 @@ Verifies:
    ``geometry_type`` keys for ``uniform_channel`` and ``single_obstruction``.
 """
 
-import sys
-from pathlib import Path
-
 import numpy as np
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from stage4_sim import mesh_or_grid as s4_grid
 from stage5_thermal import boundary_conditions as s5_bc
 from stage5_thermal import coupling as s5_coupling
 from stage5_thermal import load_cases as s5_load
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _make_single_obstruction(nx: int, ny: int, nz: int) -> np.ndarray:
@@ -157,7 +150,7 @@ class TestComputeHydraulicDiameterOuterWalls:
             np.full(int(np.sum(fluid_mask)), vz_val),
             bc5,
             length_scale_m=expected_dh,
-            channel_length_m=vol.shape[2] * 0.0001,
+            channel_length_m=max(vol.shape[2] - 1, 1) * 0.0001,
         )
         assert np.allclose(h_field[fluid_mask], expected_h, rtol=1e-12)
 

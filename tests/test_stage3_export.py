@@ -2,14 +2,11 @@
 
 import os
 import struct
-import sys
 import time
 import warnings
 from unittest.mock import patch
 
 import numpy as np
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stage3_geometry import export
 

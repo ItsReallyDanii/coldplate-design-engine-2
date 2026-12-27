@@ -1,16 +1,20 @@
-"""Unit tests for shared src/common provenance and serialization utilities."""
+"""Unit tests for shared src/common provenance, serialization, and I/O utilities."""
 
 import json
 import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 
 import common
+from common.io import ensure_output_dir, save_json, save_text
 from common.provenance import get_git_sha, get_git_status
 from common.serialization import NumpyEncoder, to_json_safe
+from stage1_2d import io as stage1_io
 from stage1_2d import provenance as stage1_provenance
+from stage2_inverse import io as stage2_io
 from stage2_inverse import provenance as stage2_provenance
 from stage3_geometry import cli as stage3_cli
 from stage3_geometry import io as stage3_io
@@ -18,6 +22,7 @@ from stage3_geometry import provenance as stage3_provenance
 from stage4_sim import provenance as stage4_provenance
 from stage5_thermal import io as stage5_io
 from stage5_thermal import provenance as stage5_provenance
+from stage6_structural import io as stage6_io
 from stage6_structural import provenance as stage6_provenance
 
 
@@ -25,14 +30,27 @@ class TestCommonExports:
     """Verify top-level package exports and preserved stage symbol re-exports."""
 
     def test_top_level_common_exports(self):
+        assert common.ensure_output_dir is ensure_output_dir
+        assert common.save_json is save_json
+        assert common.save_text is save_text
         assert common.get_git_sha is get_git_sha
         assert common.get_git_status is get_git_status
         assert common.NumpyEncoder is NumpyEncoder
         assert common.to_json_safe is to_json_safe
+        for name in ("ensure_output_dir", "save_json", "save_text"):
+            assert name in common.__all__
 
     def test_stage3_preserves_numpy_encoder_symbols(self):
         assert stage3_io.NumpyEncoder is NumpyEncoder
         assert stage3_provenance.NumpyEncoder is NumpyEncoder
+
+    def test_stage_io_reexports(self):
+        assert stage1_io.ensure_output_dir is ensure_output_dir
+        assert stage2_io.ensure_output_dir is ensure_output_dir
+        assert stage2_io.save_json is save_json
+        assert stage2_io.save_text is save_text
+        assert stage3_io.ensure_output_dir is ensure_output_dir
+        assert stage3_io.save_text is save_text
 
 
 class TestCommonProvenance:
@@ -208,3 +226,127 @@ class TestCommonSerialization:
             (tmp_path / "cand_test" / "thermal_metrics.json").read_text()
         )
         assert saved_metrics == {"1": True, "val": 2.5}
+
+
+class TestCommonIO:
+    """Tests for common.io.ensure_output_dir, save_json, save_text, and stage wrappers."""
+
+    def test_ensure_output_dir_creates_nested_and_returns_path(self, tmp_path):
+        nested = tmp_path / "a" / "b" / "c"
+        result = ensure_output_dir(str(nested))
+        assert isinstance(result, Path)
+        assert result == nested
+        assert nested.is_dir()
+
+        # Idempotent on existing directory
+        again = ensure_output_dir(nested)
+        assert isinstance(again, Path)
+        assert again == nested
+
+    def test_save_json_default_encoding_creates_parent_and_logs(self, tmp_path, capsys):
+        filepath = tmp_path / "nested" / "data.json"
+        payload = {"key": "value", "count": 3}
+
+        save_json(payload, str(filepath))
+
+        assert filepath.exists()
+        assert json.loads(filepath.read_text()) == payload
+        captured = capsys.readouterr()
+        assert captured.out.strip() == f"Saved JSON to {filepath}"
+
+    def test_save_json_with_numpy_encoder_and_custom_log_label(self, tmp_path, capsys):
+        filepath = tmp_path / "sub" / "provenance.json"
+        payload = {
+            "count": np.int64(5),
+            "flag": np.bool_(True),
+            "vals": np.array([1.0, 2.5]),
+        }
+
+        save_json(payload, str(filepath), cls=NumpyEncoder, log_label="provenance")
+
+        assert json.loads(filepath.read_text()) == {
+            "count": 5,
+            "flag": True,
+            "vals": [1.0, 2.5],
+        }
+        captured = capsys.readouterr()
+        assert captured.out.strip() == f"Saved provenance to {filepath}"
+
+    def test_save_json_none_log_label_and_create_parent_false(self, tmp_path, capsys):
+        missing_parent_path = tmp_path / "does_not_exist" / "out.json"
+        with pytest.raises(FileNotFoundError):
+            save_json(
+                {"a": 1}, str(missing_parent_path), log_label=None, create_parent=False
+            )
+
+        filepath = tmp_path / "silent.json"
+        save_json({"a": 1}, str(filepath), log_label=None, create_parent=False)
+        assert json.loads(filepath.read_text()) == {"a": 1}
+        assert capsys.readouterr().out == ""
+
+    def test_save_json_and_save_text_bare_filenames(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.chdir(tmp_path)
+
+        save_json({"bare": True}, "bare.json")
+        save_text("hello bare", "bare.txt")
+
+        assert json.loads((tmp_path / "bare.json").read_text()) == {"bare": True}
+        assert (tmp_path / "bare.txt").read_text() == "hello bare"
+        out_lines = capsys.readouterr().out.strip().splitlines()
+        assert out_lines == ["Saved JSON to bare.json", "Saved text to bare.txt"]
+
+    def test_save_text_custom_and_none_log_labels_and_create_parent_false(
+        self, tmp_path, capsys
+    ):
+        filepath = tmp_path / "reports" / "summary.md"
+        save_text("# Report\n", str(filepath), log_label="report")
+        assert filepath.read_text() == "# Report\n"
+        assert capsys.readouterr().out.strip() == f"Saved report to {filepath}"
+
+        silent_path = tmp_path / "silent.txt"
+        save_text("quiet", str(silent_path), log_label=None, create_parent=False)
+        assert silent_path.read_text() == "quiet"
+        assert capsys.readouterr().out == ""
+
+        with pytest.raises(FileNotFoundError):
+            save_text("fail", str(tmp_path / "missing" / "f.txt"), create_parent=False)
+
+    def test_stage3_delegation_preserves_numpy_encoding_and_log_labels(
+        self, tmp_path, capsys
+    ):
+        io_path = tmp_path / "s3" / "meta.json"
+        stage3_io.save_json({"n": np.int32(7)}, str(io_path))
+        assert json.loads(io_path.read_text()) == {"n": 7}
+        assert capsys.readouterr().out.strip() == f"Saved JSON to {io_path}"
+
+        prov_path = tmp_path / "s3" / "prov.json"
+        stage3_provenance.save_provenance({"ok": np.bool_(True)}, str(prov_path))
+        assert json.loads(prov_path.read_text()) == {"ok": True}
+        assert capsys.readouterr().out.strip() == f"Saved provenance to {prov_path}"
+
+    def test_stage6_json_wrappers_equivalence(self, tmp_path, capsys):
+        comparison = {"best": "cand_01"}
+        summary = {"total_candidates": 2}
+        manifest = {"stage": "stage6_structural"}
+
+        stage6_io.save_comparison_summary(str(tmp_path), comparison)
+        stage6_io.save_stage6_summary(str(tmp_path), summary)
+        stage6_io.save_run_manifest(str(tmp_path), manifest)
+
+        assert capsys.readouterr().out == ""
+        assert (
+            json.loads((tmp_path / "structural_comparison.json").read_text())
+            == comparison
+        )
+        assert json.loads((tmp_path / "stage6_summary.json").read_text()) == summary
+        assert json.loads((tmp_path / "run_manifest.json").read_text()) == manifest
+
+        missing_dir = str(tmp_path / "nonexistent")
+        with pytest.raises(FileNotFoundError):
+            stage6_io.save_comparison_summary(missing_dir, comparison)
+        with pytest.raises(FileNotFoundError):
+            stage6_io.save_stage6_summary(missing_dir, summary)
+        with pytest.raises(FileNotFoundError):
+            stage6_io.save_run_manifest(missing_dir, manifest)

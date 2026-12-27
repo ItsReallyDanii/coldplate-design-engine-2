@@ -7,8 +7,6 @@ import sys
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
 from stage6_structural import compare as compare_module
 from stage6_structural import load_cases, manufacturability, material_models, screening
 
@@ -544,6 +542,12 @@ class TestStage6PathConfinement:
         cli_path = os.path.join(
             os.path.dirname(__file__), "..", "src", "stage6_structural", "cli.py"
         )
+        src_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src"))
+        env = os.environ.copy()
+        existing = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (
+            f"{src_path}{os.pathsep}{existing}" if existing else src_path
+        )
         proc = subprocess.run(
             [
                 sys.executable,
@@ -555,6 +559,7 @@ class TestStage6PathConfinement:
                 "--top-k",
                 "1",
             ],
+            env=env,
             capture_output=True,
             text=True,
             check=False,

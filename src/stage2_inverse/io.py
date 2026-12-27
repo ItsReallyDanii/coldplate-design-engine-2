@@ -7,8 +7,17 @@ import csv
 import json
 import os
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict, List
+
+from common.io import (
+    ensure_output_dir as ensure_output_dir,
+)
+from common.io import (
+    save_json as save_json,
+)
+from common.io import (
+    save_text as save_text,
+)
 
 
 def save_jsonl(results: List[Dict[str, Any]], filepath: str):
@@ -26,36 +35,6 @@ def save_jsonl(results: List[Dict[str, Any]], filepath: str):
             f.write("\n")
 
     print(f"Saved {len(results)} results to {filepath}")
-
-
-def save_json(data: Dict[str, Any], filepath: str):
-    """Save dictionary as JSON.
-
-    Args:
-        data: Dictionary to save
-        filepath: Output file path
-    """
-    os.makedirs(os.path.dirname(filepath), exist_ok=True)
-
-    with open(filepath, "w") as f:
-        json.dump(data, f, indent=2)
-
-    print(f"Saved JSON to {filepath}")
-
-
-def save_text(text: str, filepath: str):
-    """Save text to file.
-
-    Args:
-        text: Text content
-        filepath: Output file path
-    """
-    os.makedirs(os.path.dirname(filepath), exist_ok=True)
-
-    with open(filepath, "w") as f:
-        f.write(text)
-
-    print(f"Saved text to {filepath}")
 
 
 def save_best_candidates_csv(
@@ -192,12 +171,3 @@ def load_jsonl(filepath: str) -> List[Dict[str, Any]]:
             if line.strip():
                 results.append(json.loads(line))
     return results
-
-
-def ensure_output_dir(output_dir: str):
-    """Ensure output directory exists.
-
-    Args:
-        output_dir: Output directory path
-    """
-    Path(output_dir).mkdir(parents=True, exist_ok=True)

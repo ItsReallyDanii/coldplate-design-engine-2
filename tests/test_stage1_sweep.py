@@ -1,14 +1,10 @@
 """Tests for Stage 1 sweep runner."""
 
 import shutil
-import sys
 import tempfile
 from pathlib import Path
 
 import pytest
-
-# Add src to path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from stage1_2d.io import load_mask
 from stage1_2d.schemas import BaselineFamily, GridConfig, SweepConfig

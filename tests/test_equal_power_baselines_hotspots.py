@@ -4,14 +4,10 @@ serpentine U-turns, and locked shifting-hotspot splits.
 """
 
 import json
-import os
-import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stage3_geometry import channels3d, tpms3d, validate
 from stage4_sim import (

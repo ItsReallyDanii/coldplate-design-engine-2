@@ -6,7 +6,18 @@ import json
 import os
 from typing import Any, Dict
 
+from common.io import save_json as _common_save_json
 from common.path_safety import safe_child_dir
+
+
+def _save_output_json(
+    output_dir: str,
+    filename: str,
+    payload: Dict[str, Any],
+) -> None:
+    """Save a Stage 6 JSON payload into output_dir without logging or creating parents."""
+    filepath = os.path.join(output_dir, filename)
+    _common_save_json(payload, filepath, log_label=None, create_parent=False)
 
 
 def save_candidate_metrics(
@@ -37,10 +48,7 @@ def save_comparison_summary(output_dir: str, comparison: Dict[str, Any]) -> None
         output_dir: Output directory path
         comparison: Comparison summary dictionary
     """
-    filepath = os.path.join(output_dir, "structural_comparison.json")
-
-    with open(filepath, "w") as f:
-        json.dump(comparison, f, indent=2)
+    _save_output_json(output_dir, "structural_comparison.json", comparison)
 
 
 def save_comparison_markdown(output_dir: str, markdown_text: str) -> None:
@@ -65,10 +73,7 @@ def save_stage6_summary(output_dir: str, summary: Dict[str, Any]) -> None:
         output_dir: Output directory path
         summary: Summary dictionary
     """
-    filepath = os.path.join(output_dir, "stage6_summary.json")
-
-    with open(filepath, "w") as f:
-        json.dump(summary, f, indent=2)
+    _save_output_json(output_dir, "stage6_summary.json", summary)
 
 
 def save_run_manifest(output_dir: str, manifest: Dict[str, Any]) -> None:
@@ -79,7 +84,4 @@ def save_run_manifest(output_dir: str, manifest: Dict[str, Any]) -> None:
         output_dir: Output directory path
         manifest: Manifest dictionary
     """
-    filepath = os.path.join(output_dir, "run_manifest.json")
-
-    with open(filepath, "w") as f:
-        json.dump(manifest, f, indent=2)
+    _save_output_json(output_dir, "run_manifest.json", manifest)

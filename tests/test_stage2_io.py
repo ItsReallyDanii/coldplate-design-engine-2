@@ -2,10 +2,7 @@
 
 import json
 import os
-import sys
 import tempfile
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stage2_inverse import io
 from stage2_inverse.compare import compare_methods

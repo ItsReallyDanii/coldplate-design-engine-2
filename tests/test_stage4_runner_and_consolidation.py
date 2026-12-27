@@ -2,14 +2,11 @@
 
 import importlib.util
 import json
-import sys
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from stage4_cfd import cht_gate
 from stage4_sim import boundary_conditions as s4_bc

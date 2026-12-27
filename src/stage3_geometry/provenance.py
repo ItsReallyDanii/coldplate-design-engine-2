@@ -3,11 +3,10 @@
 Records full traceability from Stage 2 candidates through 3D geometry.
 """
 
-import json
-import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List
 
+from common.io import save_json as _common_save_json
 from common.serialization import NumpyEncoder
 
 
@@ -94,12 +93,7 @@ def save_provenance(provenance: Dict[str, Any], filepath: str):
         provenance: Provenance dictionary
         filepath: Output file path
     """
-    os.makedirs(os.path.dirname(filepath), exist_ok=True)
-
-    with open(filepath, "w") as f:
-        json.dump(provenance, f, indent=2, cls=NumpyEncoder)
-
-    print(f"Saved provenance to {filepath}")
+    _common_save_json(provenance, filepath, cls=NumpyEncoder, log_label="provenance")
 
 
 def create_summary_report(

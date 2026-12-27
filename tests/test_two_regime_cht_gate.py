@@ -6,13 +6,9 @@ exploratory heuristic tier isolation, and strict external Navier-Stokes CHT adap
 
 import csv
 import json
-import os
-import sys
 
 import numpy as np
 import pytest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stage4_cfd import cht_gate
 from stage4_sim import compare as stage4_compare
@@ -2241,3 +2237,96 @@ class TestWUnseenConsistencyValidation:
                 external_cht_json=str(ext_bad),
                 output_dir=str(tmp_path / "out_bad_cht"),
             )
+
+
+class TestConsolidatedChtChecks:
+    """Verify consolidated CHT registries, thresholds, finite-number delegation, and shared helpers."""
+
+    def test_supported_cht_registries_share_canonical_tuple_and_exports(self):
+        import stage4_cfd
+
+        assert cht_gate.SUPPORTED_CHT_GEOMETRIES is cht_gate.SUPPORTED_CHT_CANDIDATES
+        assert (
+            stage4_cfd.SUPPORTED_CHT_GEOMETRIES is stage4_cfd.SUPPORTED_CHT_CANDIDATES
+        )
+        assert stage4_cfd.SUPPORTED_CHT_CANDIDATES is cht_gate.SUPPORTED_CHT_CANDIDATES
+        assert "SUPPORTED_CHT_CANDIDATES" in stage4_cfd.__all__
+        assert "SUPPORTED_CHT_GEOMETRIES" in stage4_cfd.__all__
+        assert len(cht_gate.SUPPORTED_CHT_CANDIDATES) == 7
+        assert set(cht_gate.CHT_FALSIFICATION_CANDIDATES).issubset(
+            set(cht_gate.SUPPORTED_CHT_CANDIDATES)
+        )
+        assert len(cht_gate.CHT_FALSIFICATION_CANDIDATES) == 5
+
+    def test_low_and_mid_power_regimes_share_crossover_thresholds_tuple(self):
+        low_cfg = cht_gate.CHT_REGIME_CONFIGS["low_power_003w"]
+        mid_cfg = cht_gate.CHT_REGIME_CONFIGS["mid_power_015w"]
+        high_cfg = cht_gate.CHT_REGIME_CONFIGS["high_power_050w_plus"]
+
+        assert low_cfg["crossover_thresholds"] is mid_cfg["crossover_thresholds"]
+        assert len(low_cfg["crossover_thresholds"]) == 3
+        assert len(high_cfg["crossover_thresholds"]) == 4
+        assert high_cfg["crossover_thresholds"] is not low_cfg["crossover_thresholds"]
+
+    def test_cht_gate_removes_local_helpers_and_delegates_numpy_scalars(self):
+        assert not hasattr(cht_gate, "_is_finite_number")
+        assert not hasattr(cht_gate, "_is_tpms_candidate")
+
+        # NumPy floating scalar accepted via stage4_compare.is_finite_number
+        cfg = cht_gate.get_cht_regime_config(np.float64(0.15))
+        assert cfg["regime_id"] == "mid_power_015w"
+
+        # NumPy bool rejected via stage4_compare.is_finite_number
+        with pytest.raises(ValueError, match="finite positive number"):
+            cht_gate.get_cht_regime_config(np.bool_(True))
+
+        # NumPy scalar fields accepted in validate_external_cht_candidate
+        payload = make_valid_openfoam_cht_payload()
+        cand = dict(payload[1])
+        cand["provenance"] = dict(cand["provenance"])
+        cand["provenance"]["E_Nu"] = np.float64(3.2)
+        cand["provenance"]["E_f"] = np.float64(2.1)
+        cand["provenance"]["grid_independence_error_pct"] = np.float64(1.4)
+        validated = cht_gate.validate_external_cht_candidate(cand)
+        assert validated["E_Nu"] == pytest.approx(3.2)
+        assert validated["E_f"] == pytest.approx(2.1)
+        assert validated["crossover_evaluation"]["crossover_applicable"] is True
+
+    def test_cht_tolerance_reasons_identical_for_reference_and_non_reference(self):
+        payload = make_valid_openfoam_cht_payload()
+        # Both reference and non-reference exceed grid_independence_error_pct
+        bad_ref = dict(payload[0], evidence_tier=stage5_compare.EVIDENCE_TIER_CHT)
+        bad_ref["grid_independence_error_pct"] = 4.5
+
+        bad_tpms = dict(payload[1], evidence_tier=stage5_compare.EVIDENCE_TIER_CHT)
+        bad_tpms["grid_independence_error_pct"] = 4.5
+
+        res = stage5_compare.evaluate_two_regime_selection(
+            [bad_ref, bad_tpms],
+            reference_candidate_id="straight_ch_12_d50",
+        )
+        by_id = {f["candidate_id"]: f for f in res["surviving_finalists"]}
+        expected_reasons = [
+            "grid_independence_error_exceeds_limit (4.50% > 3.00%)",
+        ]
+        assert by_id["straight_ch_12_d50"]["gate_reasons"] == expected_reasons
+        assert by_id["diamond_p3_t00"]["gate_reasons"] == expected_reasons
+        assert by_id["straight_ch_12_d50"]["gate_status"] == "CHT_GATE_FAILED"
+        assert by_id["diamond_p3_t00"]["gate_status"] == "CHT_GATE_FAILED"
+
+        # Missing grid_independence_error_pct emits identical reason on both branches
+        miss_ref = dict(payload[0], evidence_tier=stage5_compare.EVIDENCE_TIER_CHT)
+        miss_ref["grid_independence_error_pct"] = None
+        miss_tpms = dict(payload[1], evidence_tier=stage5_compare.EVIDENCE_TIER_CHT)
+        miss_tpms["grid_independence_error_pct"] = None
+        res_miss = stage5_compare.evaluate_two_regime_selection(
+            [miss_ref, miss_tpms],
+            reference_candidate_id="straight_ch_12_d50",
+        )
+        by_id_miss = {f["candidate_id"]: f for f in res_miss["surviving_finalists"]}
+        assert by_id_miss["straight_ch_12_d50"]["gate_reasons"] == [
+            "missing_grid_independence_error_pct"
+        ]
+        assert by_id_miss["diamond_p3_t00"]["gate_reasons"] == [
+            "missing_grid_independence_error_pct"
+        ]

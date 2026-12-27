@@ -2,13 +2,9 @@
 
 import csv
 import json
-import os
-import sys
 
 import pytest
 import yaml
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stage2_inverse import cli
 from stage2_inverse import io as stage2_io

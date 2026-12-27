@@ -1,10 +1,5 @@
 """Tests for Stage 2 objectives and constraints."""
 
-import os
-import sys
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
 from stage1_2d.schemas import MetricCategory, MetricDefinition, MetricResult
 from stage2_inverse.objectives import (
     Constraint,

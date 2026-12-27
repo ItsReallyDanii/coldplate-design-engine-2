@@ -9,8 +9,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
 from common.path_safety import resolve_confined_path
 from stage4_sim import load_geometry
 
@@ -130,7 +128,7 @@ class TestGeometryLoading:
 
         # Create candidate directories and volume files
         rng = np.random.default_rng(42)
-        for prov in summary["provenance_records"]:
+        for _i, prov in enumerate(summary["provenance_records"]):
             candidate_dir = Path(prov["exports"]["raw"]).parent.parent
             candidate_dir.mkdir(parents=True, exist_ok=True)
             geometry_dir = candidate_dir / "geometry"
@@ -412,8 +410,15 @@ class TestPathConfinement:
         cli_path = os.path.join(
             os.path.dirname(__file__), "..", "src", "stage4_sim", "cli.py"
         )
+        src_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src"))
+        env = os.environ.copy()
+        existing = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (
+            f"{src_path}{os.pathsep}{existing}" if existing else src_path
+        )
         proc = subprocess.run(
             [sys.executable, cli_path, "run", str(stage3_dir), str(stage4_out)],
+            env=env,
             capture_output=True,
             text=True,
             check=False,

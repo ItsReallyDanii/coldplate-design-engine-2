@@ -86,10 +86,13 @@ Verify local Azure deploy workflow gating and print required `production` enviro
 ./scripts/sync_main_ruleset.sh --check --allow-unverified-auto-merge
 ```
 
+- `Ruleset Drift Audit` (`.github/workflows/ruleset-drift-audit.yml`) runs automatically on `pull_request` targeting `main` (running `--check-local`) and on `push` to `main` (running `--check --allow-unverified-auto-merge`) when `.github/rulesets/main.json`, `.github/workflows/ci.yml`, `.github/workflows/ruleset-drift-audit.yml`, or `scripts/sync_main_ruleset.sh` changes, in addition to its daily `schedule` and manual `workflow_dispatch` triggers.
+
 ## Azure Deployment and Production Environment
 
-- In `.github/workflows/main_coldplate-design-engine.yml`, the `build` job runs on every push to `main` and on `workflow_dispatch` to verify package imports, generate `SHA256SUMS.txt`, and attest build provenance.
+- In `.github/workflows/main_coldplate-design-engine.yml`, the read-only `test` job runs `python -m pytest tests/ -v --tb=short` on every push to `main` and on `workflow_dispatch`. The `build` job (`needs: test`) runs only after `pytest` passes to verify core package imports, generate `SHA256SUMS.txt`, attest build provenance, and upload the commit- and run-scoped `python-app-${{ github.sha }}-${{ github.run_id }}` artifact. All jobs (`test`, `build`, `deploy`) enforce explicit `timeout-minutes` limits.
 - The `deploy` job is gated and runs only on manual `workflow_dispatch` or when repository variable `AZURE_DEPLOY_ENABLED` equals `'true'`.
+- Daily scheduled drift audits run via `.github/workflows/production-environment-drift-audit.yml` (and manually via `workflow_dispatch`), executing `./scripts/sync_production_environment.sh --check --repo "${GITHUB_REPOSITORY}"` and printing repository admin remediation commands if live `production` protections drift.
 - Maintainers can audit live `production` environment protections (`required_reviewers`, `main`-only `deployment_branch_policy`, `can_admins_bypass: false`) and apply them using an authenticated `gh` CLI session:
 
 ```bash

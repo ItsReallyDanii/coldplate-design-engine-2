@@ -1,12 +1,8 @@
 """Tests for Stage 3 3D promotion."""
 
-import os
-import sys
 import time
 
 import numpy as np
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stage3_geometry import channels3d, promote, tpms3d
 

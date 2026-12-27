@@ -60,6 +60,42 @@ POWER_REGIME_DEFAULTS: Dict[str, Dict[str, Any]] = {
 }
 
 
+def is_tpms_candidate(candidate_id: str, family: Optional[str] = None) -> bool:
+    """Return True if candidate ID or family corresponds to a TPMS geometry."""
+    fam_str = str(family or "").lower()
+    cid_str = str(candidate_id or "").lower()
+    return "tpms" in fam_str or any(
+        tok in cid_str for tok in ("diamond", "gyroid", "primitive")
+    )
+
+
+def _check_cht_tolerances(
+    grid_err_val: Optional[float],
+    max_cht_grid_error_pct: float,
+    p_err_pct: Optional[float],
+    pumping_power_tolerance: float,
+) -> List[str]:
+    """Validate CHT grid-independence and pumping-power tolerances (fail-closed)."""
+    reasons: List[str] = []
+    if grid_err_val is None:
+        reasons.append("missing_grid_independence_error_pct")
+    elif not (
+        is_finite_number(grid_err_val)
+        and is_finite_number(max_cht_grid_error_pct)
+        and 0.0 <= grid_err_val <= max_cht_grid_error_pct
+    ):
+        reasons.append(
+            f"grid_independence_error_exceeds_limit ({grid_err_val:.2f}% > {max_cht_grid_error_pct:.2f}%)"
+        )
+    if not (
+        is_finite_number(p_err_pct)
+        and is_finite_number(pumping_power_tolerance)
+        and (p_err_pct / 100.0) <= pumping_power_tolerance
+    ):
+        reasons.append("pumping_power_tolerance_exceeded")
+    return reasons
+
+
 def select_power_regime_reference(target_pumping_power_w: float) -> Tuple[str, str]:
     """Return (power_regime_name, straight_channel_reference_id) for a target pumping power.
 
@@ -538,9 +574,7 @@ def evaluate_two_regime_selection(
             }
 
         is_reference = cid == resolved_reference_id
-        is_tpms = "tpms" in str(raw.get("family", "")).lower() or any(
-            tok in cid.lower() for tok in ("diamond", "gyroid", "primitive")
-        )
+        is_tpms = is_tpms_candidate(cid, raw.get("family"))
 
         # CHT CFD gate & manufacturing approval logic
         gate_reasons: List[str] = []
@@ -623,22 +657,14 @@ def evaluate_two_regime_selection(
             )
         elif is_reference:
             if evidence_tier == EVIDENCE_TIER_CHT:
-                if grid_err_val is None:
-                    gate_reasons.append("missing_grid_independence_error_pct")
-                elif not (
-                    is_finite_number(grid_err_val)
-                    and is_finite_number(max_cht_grid_error_pct)
-                    and 0.0 <= grid_err_val <= max_cht_grid_error_pct
-                ):
-                    gate_reasons.append(
-                        f"grid_independence_error_exceeds_limit ({grid_err_val:.2f}% > {max_cht_grid_error_pct:.2f}%)"
+                gate_reasons.extend(
+                    _check_cht_tolerances(
+                        grid_err_val=grid_err_val,
+                        max_cht_grid_error_pct=max_cht_grid_error_pct,
+                        p_err_pct=p_err_pct,
+                        pumping_power_tolerance=pumping_power_tolerance,
                     )
-                if not (
-                    is_finite_number(p_err_pct)
-                    and is_finite_number(pumping_power_tolerance)
-                    and (p_err_pct / 100.0) <= pumping_power_tolerance
-                ):
-                    gate_reasons.append("pumping_power_tolerance_exceeded")
+                )
                 requires_cht_gate = False
                 manufacturing_approved = len(gate_reasons) == 0
                 gate_status = (
@@ -702,22 +728,14 @@ def evaluate_two_regime_selection(
         else:
             # Calibrated Navier-Stokes CHT CFD tier (fail-closed compliance checks)
             requires_cht_gate = False
-            if grid_err_val is None:
-                gate_reasons.append("missing_grid_independence_error_pct")
-            elif not (
-                is_finite_number(grid_err_val)
-                and is_finite_number(max_cht_grid_error_pct)
-                and 0.0 <= grid_err_val <= max_cht_grid_error_pct
-            ):
-                gate_reasons.append(
-                    f"grid_independence_error_exceeds_limit ({grid_err_val:.2f}% > {max_cht_grid_error_pct:.2f}%)"
+            gate_reasons.extend(
+                _check_cht_tolerances(
+                    grid_err_val=grid_err_val,
+                    max_cht_grid_error_pct=max_cht_grid_error_pct,
+                    p_err_pct=p_err_pct,
+                    pumping_power_tolerance=pumping_power_tolerance,
                 )
-            if not (
-                is_finite_number(p_err_pct)
-                and is_finite_number(pumping_power_tolerance)
-                and (p_err_pct / 100.0) <= pumping_power_tolerance
-            ):
-                gate_reasons.append("pumping_power_tolerance_exceeded")
+            )
 
             if len(gate_reasons) > 0:
                 manufacturing_approved = False

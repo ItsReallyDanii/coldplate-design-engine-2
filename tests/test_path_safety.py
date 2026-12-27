@@ -1,14 +1,13 @@
 """Unit and CLI boundary tests for candidate ID allowlist and output path containment."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from common.path_safety import safe_child_dir, validate_candidate_id
 from stage4_sim import io as stage4_io
@@ -19,6 +18,14 @@ from stage6_structural import io as stage6_io
 from stage6_structural import load_cases as stage6_load
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _cli_env() -> dict[str, str]:
+    env = os.environ.copy()
+    src_path = str(REPO_ROOT / "src")
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{src_path}{os.pathsep}{existing}" if existing else src_path
+    return env
 
 
 class TestPathSafetyHelper:
@@ -274,6 +281,7 @@ class TestCLIBoundaryVerification:
                 str(stage4_out),
             ],
             cwd=str(REPO_ROOT),
+            env=_cli_env(),
             capture_output=True,
             text=True,
             check=False,
@@ -318,6 +326,7 @@ class TestCLIBoundaryVerification:
                 str(stage5_out),
             ],
             cwd=str(REPO_ROOT),
+            env=_cli_env(),
             capture_output=True,
             text=True,
             check=False,
@@ -359,6 +368,7 @@ class TestCLIBoundaryVerification:
                 str(stage6_out),
             ],
             cwd=str(REPO_ROOT),
+            env=_cli_env(),
             capture_output=True,
             text=True,
             check=False,

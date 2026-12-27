@@ -1,12 +1,7 @@
 """Tests for Stage 4 solver and simulation."""
 
-import os
-import sys
-
 import numpy as np
 import pytest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stage4_sim import boundary_conditions, mesh_or_grid, solver
 
@@ -695,6 +690,216 @@ class TestWarmStartedSpdCg:
         assert res["iterations"] == 1
         np.testing.assert_array_equal(res["pressure"][inlet_mask], inlet_p)
         np.testing.assert_array_equal(res["pressure"][outlet_mask], outlet_p)
+
+
+class TestReusableCsrInexactCgAndAnderson:
+    """Tests for reusable interior CSR updates, inexact CG polish, and Anderson(m=2)."""
+
+    @pytest.mark.parametrize("shape", [(8, 8, 8), (5, 7, 11), (9, 4, 6)])
+    def test_reusable_interior_csr_matches_full_operator_on_cubic_and_non_cubic_grids(
+        self, shape
+    ):
+        """_InteriorPoissonCSR matches build_pressure_poisson_operator + A[interior] to machine precision."""
+        rng = np.random.default_rng(42)
+        faces = mesh_or_grid.get_inlet_outlet_faces(shape)
+        inlet_mask = faces["inlet_mask"]
+        outlet_mask = faces["outlet_mask"]
+        fluid_mask = rng.random(shape) > 0.3
+        voxel_size_mm = 0.25
+        inlet_p = 106325.0
+        outlet_p = 101325.0
+        dp = inlet_p - outlet_p
+
+        op = solver._InteriorPoissonCSR(shape, voxel_size_mm, inlet_mask, outlet_mask)
+
+        # Verify multiple in-place updates including zero-permeability entries
+        for step in range(3):
+            perm = rng.uniform(1e-10, 1e-6, size=shape)
+            if step == 2:
+                perm[~fluid_mask] = 0.0
+            op.update(perm)
+
+            A_ref, rhs_ref = solver.build_pressure_poisson_operator(
+                fluid_mask, perm, voxel_size_mm, inlet_mask, outlet_mask
+            )
+            flat_inlet = inlet_mask.ravel()
+            flat_outlet = outlet_mask.ravel()
+            interior = ~(flat_inlet | flat_outlet)
+            p_bc_full = np.zeros(A_ref.shape[0], dtype=np.float64)
+            p_bc_full[flat_inlet] = dp
+            p_bc_full[flat_outlet] = 0.0
+
+            A_i_ref = A_ref[interior]
+            A_ii_ref = (-A_i_ref[:, interior]).tocsr()
+            rhs_i_ref = A_i_ref @ p_bc_full - rhs_ref[interior]
+
+            diff_mat = (op.A_ii - A_ii_ref).toarray()
+            np.testing.assert_allclose(diff_mat, 0.0, atol=1e-11, rtol=0.0)
+            np.testing.assert_allclose(
+                op.A_ii.toarray(), A_ii_ref.toarray(), rtol=1e-13, atol=1e-13
+            )
+            np.testing.assert_allclose(
+                op.diag, A_ii_ref.diagonal(), rtol=1e-13, atol=1e-13
+            )
+            np.testing.assert_allclose(
+                dp * op.rhs_unit, rhs_i_ref, rtol=1e-13, atol=1e-13
+            )
+
+    def test_anderson_accelerator_safeguard_fallbacks_and_acceleration(self):
+        """_AndersonAccelerator accelerates smooth maps and falls back to damped Picard on safeguards."""
+        omega = 0.5
+
+        # 1. Non-finite target falls back to damped Picard without poisoning history
+        aa = solver._AndersonAccelerator(m=2)
+        x0 = np.array([1.0, 2.0, 3.0])
+        g_bad = np.array([1.5, np.nan, 3.5])
+        x_next, used = aa.step(x0, g_bad, omega)
+        assert used is False
+        assert np.isnan(x_next[1])
+        assert x_next[0] == pytest.approx(1.25)
+
+        # 2. First finite step has empty difference history -> damped Picard
+        aa = solver._AndersonAccelerator(m=2)
+        g0 = np.array([0.0, 0.0, 0.0])
+        x1, used1 = aa.step(x0, g0, omega)
+        assert used1 is False
+        np.testing.assert_allclose(x1, x0 + omega * (g0 - x0))
+
+        # 3. Collinear/zero residual difference falls back to Picard
+        x2_col, used_col = aa.step(x0, g0, omega)
+        assert used_col is False
+        np.testing.assert_allclose(x2_col, x0 + omega * (g0 - x0))
+
+        # 4. Excessive extrapolated step size triggers step-size bound fallback to Picard
+        aa_bound = solver._AndersonAccelerator(m=2, max_step=0.5, rel_bound=2.0)
+        x_a = np.array([0.0, 0.0])
+        g_a = np.array([1.0, 1.0])
+        aa_bound.step(x_a, g_a, omega)
+        # Tiny df relative to dx forces huge gamma -> exceeds max_step / rel_bound
+        x_b = np.array([0.5, 0.5])
+        g_b = np.array([1.499, 1.499])
+        x_fb, used_fb = aa_bound.step(x_b, g_b, omega)
+        assert used_fb is False
+        np.testing.assert_allclose(x_fb, x_b + omega * (g_b - x_b))
+
+        # 5. Smooth contracting linear fixed-point map uses Anderson acceleration
+        aa_ok = solver._AndersonAccelerator(m=2)
+        x_cur = np.array([2.0, -3.0, 1.5])
+        used_any = False
+        for _ in range(5):
+            g_cur = 0.4 * x_cur + np.array([1.0, -0.5, 0.25])
+            x_cur, used = aa_ok.step(x_cur, g_cur, omega)
+            used_any = used_any or used
+        assert used_any is True
+        x_star = np.array([1.0, -0.5, 0.25]) / 0.6
+        np.testing.assert_allclose(x_cur, x_star, rtol=1e-10, atol=1e-10)
+
+    def test_inexact_cg_runs_final_full_tol_polish_on_convergence(self, monkeypatch):
+        """Converged multi-iteration turbulent CG solve runs a final warm-started polish at full tol."""
+        vol = TestWarmStartedSpdCg._create_24_cube_channel()
+        grid = mesh_or_grid.setup_simulation_grid(vol, voxel_size_mm=0.25)
+        bc = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=5000.0,
+            friction_model="turbulent_dw",
+        )
+
+        recorded_rtols = []
+        orig_cg = solver.splinalg.cg
+
+        def _spy_cg(*args, **kwargs):
+            recorded_rtols.append(float(kwargs.get("rtol", 0.0)))
+            return orig_cg(*args, **kwargs)
+
+        monkeypatch.setattr(solver.splinalg, "cg", _spy_cg)
+        tol = 1e-6
+        res = solver.run_flow_simulation(
+            grid, bc, solver_params={"tol": tol, "direct_threshold": 1000}
+        )
+
+        assert res["converged"] is True
+        assert res["outer_iterations"] > 1
+        # Intermediate solves used relaxed tolerances (> tol) bounded above by 1e-4
+        assert any(r > tol for r in recorded_rtols[:-1])
+        assert all(r <= 1e-4 + 1e-15 for r in recorded_rtols)
+        # Final solve (either converged step or polish) ran at exact full tol
+        assert recorded_rtols[-1] == pytest.approx(tol, rel=0.0, abs=1e-15)
+
+    def test_reusable_csr_skipped_for_laminar_small_and_empty_interior(
+        self, monkeypatch
+    ):
+        """Reusable CSR setup is skipped for laminar_darcy, small grids, and empty-interior grids."""
+
+        def _forbid_csr(*args, **kwargs):
+            raise AssertionError(
+                "_InteriorPoissonCSR must not be constructed on bypassed paths"
+            )
+
+        monkeypatch.setattr(solver, "_InteriorPoissonCSR", _forbid_csr)
+
+        # 1. Single-iteration laminar_darcy on large grid (> direct_threshold)
+        vol_big = np.ones((12, 12, 12), dtype=np.uint8)
+        grid_big = mesh_or_grid.setup_simulation_grid(vol_big, voxel_size_mm=0.25)
+        bc_lam = boundary_conditions.get_matched_boundary_conditions(
+            friction_model="laminar_darcy"
+        )
+        res_lam = solver.run_flow_simulation(
+            grid_big, bc_lam, solver_params={"direct_threshold": 1000}
+        )
+        assert res_lam["converged"] is True
+
+        # 2. Small grid (<= direct_threshold) under turbulent_dw
+        vol_small = np.ones((6, 6, 6), dtype=np.uint8)
+        grid_small = mesh_or_grid.setup_simulation_grid(vol_small, voxel_size_mm=0.5)
+        bc_turb = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=1000.0, friction_model="turbulent_dw"
+        )
+        res_small = solver.run_flow_simulation(
+            grid_small, bc_turb, solver_params={"direct_threshold": 1000}
+        )
+        assert res_small["converged"] is True
+
+        # 3. Empty interior (nz <= 2) even when n_total > direct_threshold
+        vol_thin = np.ones((35, 35, 2), dtype=np.uint8)
+        grid_thin = mesh_or_grid.setup_simulation_grid(vol_thin, voxel_size_mm=0.25)
+        res_thin = solver.run_flow_simulation(
+            grid_thin, bc_turb, solver_params={"direct_threshold": 1000}
+        )
+        assert res_thin["converged"] is True
+
+    def test_reusable_csr_cg_failure_falls_back_to_spsolve_with_exact_dirichlet(
+        self, monkeypatch
+    ):
+        """When CG fails inside _InteriorPoissonCSR.solve, it falls back to spsolve with exact Dirichlet BCs."""
+        shape = (12, 12, 12)
+        vol = np.ones(shape, dtype=np.uint8)
+        grid = mesh_or_grid.setup_simulation_grid(vol, voxel_size_mm=0.5)
+        bc = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=1000.0, friction_model="turbulent_dw"
+        )
+        faces = mesh_or_grid.get_inlet_outlet_faces(shape)
+
+        res_ref = solver.run_flow_simulation(
+            grid, bc, solver_params={"direct_threshold": 10**9}
+        )
+
+        def _failing_cg(A_ii, rhs_i, **kwargs):
+            return np.zeros_like(rhs_i), 1
+
+        monkeypatch.setattr(solver.splinalg, "cg", _failing_cg)
+        res_fb = solver.run_flow_simulation(
+            grid, bc, solver_params={"direct_threshold": 1000}
+        )
+
+        assert res_fb["converged"] is True
+        np.testing.assert_allclose(
+            res_fb["pressure"], res_ref["pressure"], rtol=1e-10, atol=1e-10
+        )
+        np.testing.assert_array_equal(
+            res_fb["pressure"][faces["inlet_mask"]], bc["inlet_pressure_pa"]
+        )
+        np.testing.assert_array_equal(
+            res_fb["pressure"][faces["outlet_mask"]], bc["outlet_pressure_pa"]
+        )
 
 
 if __name__ == "__main__":

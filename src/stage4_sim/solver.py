@@ -265,6 +265,399 @@ def solve_pressure_field(
     }
 
 
+_DEFAULT_SOLVE_PRESSURE_FIELD = solve_pressure_field
+
+
+class _InteriorPoissonCSR:
+    """
+    Reusable SPD interior CSR operator for multi-iteration turbulent solves.
+
+    Precomputes the invariant sparsity pattern and face-to-CSR index mappings
+    for the interior block ``A_ii = -A[interior, interior]`` and unit-dP
+    Dirichlet boundary coupling ``rhs_unit`` so each outer iteration updates
+    ``A_ii.data``, ``diag``, and ``rhs_unit`` in place without rebuilding COO
+    arrays or slicing CSR matrices.
+    """
+
+    def __init__(
+        self,
+        shape: Tuple[int, int, int],
+        voxel_size_mm: float,
+        inlet_mask: np.ndarray,
+        outlet_mask: np.ndarray,
+    ) -> None:
+        self.shape = tuple(int(s) for s in shape)
+        nx, ny, nz = self.shape
+        self.n_total = nx * ny * nz
+        dx = float(voxel_size_mm) / 1000.0
+        self.inv_dx2 = 1.0 / (dx * dx)
+
+        self.inlet_mask = np.asarray(inlet_mask, dtype=bool)
+        self.outlet_mask = np.asarray(outlet_mask, dtype=bool)
+        self.flat_inlet = self.inlet_mask.ravel()
+        self.flat_outlet = self.outlet_mask.ravel()
+        self.flat_bc = self.flat_inlet | self.flat_outlet
+        self.interior = ~self.flat_bc
+        self.n_int = int(np.sum(self.interior))
+
+        inlet_only_3d = (self.flat_inlet & ~self.flat_outlet).reshape(self.shape)
+        int_map = np.full(self.n_total, -1, dtype=np.int32)
+        int_map[self.interior] = np.arange(self.n_int, dtype=np.int32)
+        int_map_3d = int_map.reshape(self.shape)
+
+        # Assign unique 1-based slot IDs to every non-zero entry of A_ii
+        row_parts = [np.arange(self.n_int, dtype=np.int32)]
+        col_parts = [np.arange(self.n_int, dtype=np.int32)]
+        slot_parts = [np.arange(1, self.n_int + 1, dtype=np.int64)]
+        slot_cursor = self.n_int + 1
+
+        raw_axis_ops = []
+        for axis in (0, 1, 2):
+            if self.shape[axis] < 2:
+                continue
+            sl_lo = [slice(None)] * 3
+            sl_hi = [slice(None)] * 3
+            sl_lo[axis] = slice(0, -1)
+            sl_hi[axis] = slice(1, None)
+            sl_lo_t = tuple(sl_lo)
+            sl_hi_t = tuple(sl_hi)
+
+            u_map = int_map_3d[sl_lo_t].ravel()
+            v_map = int_map_3d[sl_hi_t].ravel()
+            inlet_lo = inlet_only_3d[sl_lo_t].ravel()
+            inlet_hi = inlet_only_3d[sl_hi_t].ravel()
+
+            ii_mask = (u_map >= 0) & (v_map >= 0)
+            ii_all = bool(np.all(ii_mask))
+            if ii_all:
+                ii_idx = None
+                ii_u = u_map
+                ii_v = v_map
+            else:
+                ii_idx = np.flatnonzero(ii_mask)
+                ii_u = u_map[ii_idx]
+                ii_v = v_map[ii_idx]
+
+            n_ii = int(ii_u.size)
+            if n_ii > 0:
+                lo_slot_start = slot_cursor
+                hi_slot_start = slot_cursor + n_ii
+                slot_cursor += 2 * n_ii
+                row_parts.append(ii_u)
+                col_parts.append(ii_v)
+                slot_parts.append(
+                    np.arange(lo_slot_start, hi_slot_start, dtype=np.int64)
+                )
+                row_parts.append(ii_v)
+                col_parts.append(ii_u)
+                slot_parts.append(np.arange(hi_slot_start, slot_cursor, dtype=np.int64))
+            else:
+                lo_slot_start = 0
+                hi_slot_start = 0
+
+            lo_bc_mask = (u_map >= 0) & (v_map < 0)
+            lo_bc_idx = np.flatnonzero(lo_bc_mask)
+            lo_bc_u = u_map[lo_bc_idx]
+            lo_inlet_idx = np.flatnonzero(lo_bc_mask & inlet_hi)
+            lo_inlet_u = u_map[lo_inlet_idx]
+
+            hi_bc_mask = (v_map >= 0) & (u_map < 0)
+            hi_bc_idx = np.flatnonzero(hi_bc_mask)
+            hi_bc_v = v_map[hi_bc_idx]
+            hi_inlet_idx = np.flatnonzero(hi_bc_mask & inlet_lo)
+            hi_inlet_v = v_map[hi_inlet_idx]
+
+            raw_axis_ops.append(
+                {
+                    "sl_lo": sl_lo_t,
+                    "sl_hi": sl_hi_t,
+                    "ii_all": ii_all,
+                    "ii_idx": ii_idx,
+                    "ii_u": ii_u,
+                    "ii_v": ii_v,
+                    "n_ii": n_ii,
+                    "lo_slot_start": lo_slot_start,
+                    "hi_slot_start": hi_slot_start,
+                    "lo_bc_idx": lo_bc_idx,
+                    "lo_bc_u": lo_bc_u,
+                    "lo_inlet_idx": lo_inlet_idx,
+                    "lo_inlet_u": lo_inlet_u,
+                    "hi_bc_idx": hi_bc_idx,
+                    "hi_bc_v": hi_bc_v,
+                    "hi_inlet_idx": hi_inlet_idx,
+                    "hi_inlet_v": hi_inlet_v,
+                }
+            )
+
+        total_slots = slot_cursor - 1
+        rows = np.concatenate(row_parts)
+        cols = np.concatenate(col_parts)
+        slots = np.concatenate(slot_parts)
+
+        csr_template = sparse.coo_matrix(
+            (slots, (rows, cols)), shape=(self.n_int, self.n_int)
+        ).tocsr()
+
+        slot_to_pos = np.empty(total_slots, dtype=np.int32)
+        slot_to_pos[csr_template.data - 1] = np.arange(total_slots, dtype=np.int32)
+
+        self.diag_pos = slot_to_pos[: self.n_int]
+        self._axis_ops = []
+        for op in raw_axis_ops:
+            n_ii = op["n_ii"]
+            if n_ii > 0:
+                s0 = op["lo_slot_start"] - 1
+                s1 = op["hi_slot_start"] - 1
+                op["ii_lo_pos"] = slot_to_pos[s0 : s0 + n_ii]
+                op["ii_hi_pos"] = slot_to_pos[s1 : s1 + n_ii]
+            else:
+                op["ii_lo_pos"] = np.empty(0, dtype=np.int32)
+                op["ii_hi_pos"] = np.empty(0, dtype=np.int32)
+            self._axis_ops.append(op)
+
+        self.A_ii = sparse.csr_matrix(
+            (
+                np.zeros(total_slots, dtype=np.float64),
+                csr_template.indices.copy(),
+                csr_template.indptr.copy(),
+            ),
+            shape=(self.n_int, self.n_int),
+        )
+        self.diag = np.zeros(self.n_int, dtype=np.float64)
+        self.rhs_unit = np.zeros(self.n_int, dtype=np.float64)
+        self._inv_diag = np.ones(self.n_int, dtype=np.float64)
+        self._M = splinalg.LinearOperator(
+            self.A_ii.shape, matvec=lambda x: self._inv_diag * x, dtype=np.float64
+        )
+
+    def update(self, permeability: np.ndarray) -> None:
+        """Update A_ii.data, diagonal, Jacobi preconditioner, and rhs_unit in place."""
+        perm = np.asarray(permeability, dtype=np.float64)
+        data = self.A_ii.data
+        diag = self.diag
+        rhs_unit = self.rhs_unit
+        diag.fill(0.0)
+        rhs_unit.fill(0.0)
+
+        inv_dx2 = self.inv_dx2
+        for op in self._axis_ops:
+            k_lo = perm[op["sl_lo"]]
+            k_hi = perm[op["sl_hi"]]
+            denom = k_lo + k_hi
+            k_face = np.where(
+                denom > 0.0,
+                (2.0 * k_lo * k_hi) / np.where(denom > 0.0, denom, 1.0),
+                0.0,
+            )
+            coeff = (k_face * inv_dx2).ravel()
+
+            if op["n_ii"] > 0:
+                c_ii = coeff if op["ii_all"] else coeff[op["ii_idx"]]
+                neg_c = -c_ii
+                data[op["ii_lo_pos"]] = neg_c
+                data[op["ii_hi_pos"]] = neg_c
+                diag[op["ii_u"]] += c_ii
+                diag[op["ii_v"]] += c_ii
+
+            if op["lo_bc_idx"].size > 0:
+                diag[op["lo_bc_u"]] += coeff[op["lo_bc_idx"]]
+            if op["lo_inlet_idx"].size > 0:
+                rhs_unit[op["lo_inlet_u"]] += coeff[op["lo_inlet_idx"]]
+            if op["hi_bc_idx"].size > 0:
+                diag[op["hi_bc_v"]] += coeff[op["hi_bc_idx"]]
+            if op["hi_inlet_idx"].size > 0:
+                rhs_unit[op["hi_inlet_v"]] += coeff[op["hi_inlet_idx"]]
+
+        data[self.diag_pos] = diag
+        np.divide(1.0, diag, out=self._inv_diag, where=diag > 1e-30)
+        self._inv_diag[diag <= 1e-30] = 1.0
+
+    def solve(
+        self,
+        inlet_pressure_pa: float,
+        outlet_pressure_pa: float,
+        tol: float,
+        max_iter: int,
+        x0_pressure: Optional[np.ndarray],
+        fluid_mask: np.ndarray,
+        permeability: np.ndarray,
+        voxel_size_mm: float,
+    ) -> Dict[str, Any]:
+        """Solve interior SPD system with warm-started Jacobi CG and spsolve fallback."""
+        start_time = time.time()
+        p_offset = outlet_pressure_pa
+        dp = inlet_pressure_pa - p_offset
+        rhs_i = dp * self.rhs_unit
+
+        iter_count = [0]
+
+        def _cb(_xk):
+            iter_count[0] += 1
+
+        x0_i: Optional[np.ndarray] = None
+        if x0_pressure is not None:
+            x0_arr = np.asarray(x0_pressure, dtype=np.float64).ravel()
+            if x0_arr.size == self.n_total and np.all(np.isfinite(x0_arr)):
+                x0_i = x0_arr[self.interior] - p_offset
+        if x0_i is None:
+            nz = self.shape[2]
+            z_lin = np.linspace(dp, 0.0, nz)
+            x0_full = np.broadcast_to(z_lin.reshape((1, 1, nz)), self.shape).ravel()
+            x0_i = x0_full[self.interior].copy()
+
+        try:
+            p_i, info = splinalg.cg(
+                self.A_ii,
+                rhs_i,
+                x0=x0_i,
+                rtol=tol,
+                atol=0.0,
+                maxiter=max_iter,
+                M=self._M,
+                callback=_cb,
+            )
+            if info == 0 and np.all(np.isfinite(p_i)):
+                p_flat = np.empty(self.n_total, dtype=np.float64)
+                p_flat[self.interior] = p_i + p_offset
+                p_flat[self.flat_inlet] = inlet_pressure_pa
+                p_flat[self.flat_outlet] = outlet_pressure_pa
+                converged = True
+                iterations = max(iter_count[0], 1)
+            else:
+                A_full, rhs_full = build_pressure_poisson_operator(
+                    fluid_mask,
+                    permeability,
+                    voxel_size_mm,
+                    self.inlet_mask,
+                    self.outlet_mask,
+                )
+                rhs_bc = rhs_full.copy()
+                rhs_bc[self.flat_inlet] = inlet_pressure_pa
+                rhs_bc[self.flat_outlet] = outlet_pressure_pa
+                p_flat = splinalg.spsolve(A_full, rhs_bc)
+                converged = True
+                iterations = 1
+        except (RuntimeError, ValueError, ArithmeticError, np.linalg.LinAlgError) as e:
+            raise RuntimeError(f"Solver failed: {e}") from e
+
+        solve_time = time.time() - start_time
+        return {
+            "pressure": p_flat.reshape(self.shape),
+            "converged": converged,
+            "iterations": iterations,
+            "solve_time_s": solve_time,
+            "tolerance": tol,
+        }
+
+
+class _AndersonAccelerator:
+    """
+    Safeguarded Type-II Anderson(m=2) accelerator in log-permeability space.
+
+    Falls back to the geometrically damped Picard step ``x + omega * (g - x)``
+    whenever the history is ill-conditioned, the extrapolated step is non-finite,
+    or the extrapolated step exceeds absolute or relative step-size bounds.
+    """
+
+    def __init__(
+        self,
+        m: int = 2,
+        max_step: float = 5.0,
+        rel_bound: float = 5.0,
+    ) -> None:
+        self.m = int(m)
+        self.max_step = float(max_step)
+        self.rel_bound = float(rel_bound)
+        self._x_prev: Optional[np.ndarray] = None
+        self._f_prev: Optional[np.ndarray] = None
+        self._dx_hist = []
+        self._df_hist = []
+
+    def step(
+        self,
+        x: np.ndarray,
+        g: np.ndarray,
+        omega: float,
+    ) -> Tuple[np.ndarray, bool]:
+        """Compute next iterate and return ``(x_next, used_anderson)``."""
+        f = g - x
+        x_picard = x + omega * f
+
+        if not (np.all(np.isfinite(x)) and np.all(np.isfinite(g))):
+            return x_picard, False
+
+        if self._x_prev is not None and self._f_prev is not None:
+            dx = x - self._x_prev
+            df = f - self._f_prev
+            if np.all(np.isfinite(dx)) and np.all(np.isfinite(df)):
+                self._dx_hist.append(dx)
+                self._df_hist.append(df)
+                if len(self._dx_hist) > self.m:
+                    self._dx_hist.pop(0)
+                    self._df_hist.pop(0)
+
+        self._x_prev = x.copy()
+        self._f_prev = f.copy()
+
+        mk = len(self._df_hist)
+        if mk == 0:
+            return x_picard, False
+
+        x_aa: Optional[np.ndarray] = None
+        if mk == 2:
+            df0, df1 = self._df_hist[0], self._df_hist[1]
+            dx0, dx1 = self._dx_hist[0], self._dx_hist[1]
+            g00 = float(np.dot(df0, df0))
+            g01 = float(np.dot(df0, df1))
+            g11 = float(np.dot(df1, df1))
+            det = g00 * g11 - g01 * g01
+            if (
+                np.isfinite(det)
+                and g00 > 1e-30
+                and g11 > 1e-30
+                and abs(det) > 1e-12 * g00 * g11
+            ):
+                b0 = float(np.dot(df0, f))
+                b1 = float(np.dot(df1, f))
+                gamma0 = (g11 * b0 - g01 * b1) / det
+                gamma1 = (g00 * b1 - g01 * b0) / det
+                if np.isfinite(gamma0) and np.isfinite(gamma1):
+                    x_aa = (
+                        x_picard
+                        - gamma0 * (dx0 + omega * df0)
+                        - gamma1 * (dx1 + omega * df1)
+                    )
+
+        if x_aa is None:
+            df_last = self._df_hist[-1]
+            dx_last = self._dx_hist[-1]
+            g_last = float(np.dot(df_last, df_last))
+            if g_last > 1e-30 and np.isfinite(g_last):
+                gamma = float(np.dot(df_last, f)) / g_last
+                if np.isfinite(gamma):
+                    x_aa = x_picard - gamma * (dx_last + omega * df_last)
+
+        if x_aa is None or not np.all(np.isfinite(x_aa)):
+            return x_picard, False
+
+        step_aa = x_aa - x
+        if float(np.max(np.abs(step_aa))) > self.max_step:
+            return x_picard, False
+
+        step_picard = omega * f
+        norm_picard = float(np.linalg.norm(step_picard))
+        norm_aa = float(np.linalg.norm(step_aa))
+        if norm_picard > 0.0 and norm_aa > self.rel_bound * norm_picard:
+            return x_picard, False
+
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            k_test = np.exp(x_aa)
+        if not (np.all(np.isfinite(k_test)) and np.all(k_test > 0.0)):
+            return x_picard, False
+
+        return x_aa, True
+
+
 def compute_velocity_field(
     pressure: np.ndarray,
     permeability: np.ndarray,
@@ -504,6 +897,35 @@ def run_flow_simulation(
         "vz": np.zeros(shape, dtype=np.float64),
     }
 
+    # Precompute reusable interior SPD CSR pattern only for multi-iteration turbulent CG solves
+    n_total = int(np.prod(shape))
+    interior_op: Optional[_InteriorPoissonCSR] = None
+    use_inexact_cg = False
+    if (
+        friction_model != "laminar_darcy"
+        and n_outer_cap > 1
+        and has_fluid
+        and n_total > direct_threshold
+    ):
+        flat_bc = (
+            np.asarray(inlet_mask, dtype=bool).ravel()
+            | np.asarray(outlet_mask, dtype=bool).ravel()
+        )
+        if bool(np.any(~flat_bc)):
+            use_inexact_cg = True
+            if solve_pressure_field is _DEFAULT_SOLVE_PRESSURE_FIELD:
+                interior_op = _InteriorPoissonCSR(
+                    shape, voxel_size_mm, inlet_mask, outlet_mask
+                )
+
+    anderson: Optional[_AndersonAccelerator] = (
+        _AndersonAccelerator(m=2)
+        if (friction_model != "laminar_darcy" and n_outer_cap > 1 and has_fluid)
+        else None
+    )
+    prev_outer_residual: Optional[float] = None
+    prev_inner_tol = max(tol, 1e-4)
+
     for outer_iter in range(1, n_outer_cap + 1):
         outer_iterations = outer_iter
 
@@ -521,23 +943,49 @@ def run_flow_simulation(
         if has_fluid:
             permeability[fluid_mask] = k_fluid_vals
 
-        A, rhs = build_pressure_poisson_operator(
-            fluid_mask, permeability, voxel_size_mm, inlet_mask, outlet_mask
-        )
+        # Adaptive inexact CG tolerance bounded above by 1e-4, floored at tol,
+        # and monotonically non-increasing to avoid stalling CG updates.
+        if use_inexact_cg:
+            if prev_outer_residual is None:
+                inner_tol = prev_inner_tol
+            else:
+                inner_tol = min(
+                    prev_inner_tol,
+                    max(tol, min(1e-4, 3e-4 * prev_outer_residual)),
+                )
+            prev_inner_tol = inner_tol
+        else:
+            inner_tol = tol
 
-        pressure_result = solve_pressure_field(
-            A,
-            rhs,
-            inlet_mask,
-            outlet_mask,
-            outlet_p + dp_current,
-            outlet_p,
-            shape,
-            tol=tol,
-            max_iter=max_iter,
-            x0_pressure=prev_pressure,
-            direct_threshold=direct_threshold,
-        )
+        if interior_op is not None:
+            interior_op.update(permeability)
+            pressure_result = interior_op.solve(
+                outlet_p + dp_current,
+                outlet_p,
+                tol=inner_tol,
+                max_iter=max_iter,
+                x0_pressure=prev_pressure,
+                fluid_mask=fluid_mask,
+                permeability=permeability,
+                voxel_size_mm=voxel_size_mm,
+            )
+        else:
+            A, rhs = build_pressure_poisson_operator(
+                fluid_mask, permeability, voxel_size_mm, inlet_mask, outlet_mask
+            )
+            pressure_result = solve_pressure_field(
+                A,
+                rhs,
+                inlet_mask,
+                outlet_mask,
+                outlet_p + dp_current,
+                outlet_p,
+                shape,
+                tol=inner_tol,
+                max_iter=max_iter,
+                x0_pressure=prev_pressure,
+                direct_threshold=direct_threshold,
+            )
         total_inner_iterations += int(pressure_result["iterations"])
         total_solve_time += float(pressure_result["solve_time_s"])
         inner_converged = bool(pressure_result["converged"])
@@ -601,16 +1049,70 @@ def run_flow_simulation(
                 np.abs(k_eff_target - k_fluid_vals) / np.maximum(k_fluid_vals, 1e-30)
             )
         )
+        prev_outer_residual = outer_residual
 
         if outer_residual <= outer_tol:
+            # Final warm-started CG polish at full tol if converged step was inexact
+            if inner_tol > tol:
+                if interior_op is not None:
+                    polish_result = interior_op.solve(
+                        outlet_p + dp_current,
+                        outlet_p,
+                        tol=tol,
+                        max_iter=max_iter,
+                        x0_pressure=pressure,
+                        fluid_mask=fluid_mask,
+                        permeability=permeability,
+                        voxel_size_mm=voxel_size_mm,
+                    )
+                else:
+                    polish_result = solve_pressure_field(
+                        A,
+                        rhs,
+                        inlet_mask,
+                        outlet_mask,
+                        outlet_p + dp_current,
+                        outlet_p,
+                        shape,
+                        tol=tol,
+                        max_iter=max_iter,
+                        x0_pressure=pressure,
+                        direct_threshold=direct_threshold,
+                    )
+                total_inner_iterations += int(polish_result["iterations"])
+                total_solve_time += float(polish_result["solve_time_s"])
+                inner_converged = bool(polish_result["converged"])
+                pressure = polish_result["pressure"]
+                velocity = compute_velocity_field(
+                    pressure, permeability, voxel_size_mm, mu
+                )
+                if use_equal_power:
+                    dp_polish = float(
+                        np.mean(pressure[inlet_mask]) - np.mean(pressure[outlet_mask])
+                    )
+                    q_polish = float(np.sum(np.abs(velocity["vz"][outlet_fluid])) * dA)
+                    p_polish = dp_polish * q_polish
+                    if p_polish > 0.0:
+                        polish_scale = float(np.sqrt(target_power / p_polish))
+                        pressure = outlet_p + polish_scale * (pressure - outlet_p)
+                        velocity = {
+                            "vx": velocity["vx"] * polish_scale,
+                            "vy": velocity["vy"] * polish_scale,
+                            "vz": velocity["vz"] * polish_scale,
+                        }
+                        dp_current = dp_polish * polish_scale
             outer_converged = True
             break
 
         if outer_iter < n_outer_cap:
-            # Geometrically damped fixed-point update (strictly positive & contracting)
+            # Safeguarded Anderson(m=2) in log-permeability space with Picard fallback
             log_k_old = np.log(np.maximum(k_fluid_vals, 1e-30))
             log_k_tgt = np.log(np.maximum(k_eff_target, 1e-30))
-            k_fluid_vals = np.exp((1.0 - omega) * log_k_old + omega * log_k_tgt)
+            if anderson is not None:
+                log_k_next, _ = anderson.step(log_k_old, log_k_tgt, omega)
+            else:
+                log_k_next = (1.0 - omega) * log_k_old + omega * log_k_tgt
+            k_fluid_vals = np.exp(log_k_next)
 
     # Final measured hydraulic quantities and Reynolds/friction diagnostics
     dp_final = float(np.mean(pressure[inlet_mask]) - np.mean(pressure[outlet_mask]))

@@ -37,16 +37,6 @@ class GridConfig:
     dx: float  # meters
     dy: float  # meters
 
-    @property
-    def width(self) -> float:
-        """Grid width in meters."""
-        return self.nx * self.dx
-
-    @property
-    def height(self) -> float:
-        """Grid height in meters."""
-        return self.ny * self.dy
-
 
 @dataclass
 class BaselineParams:
