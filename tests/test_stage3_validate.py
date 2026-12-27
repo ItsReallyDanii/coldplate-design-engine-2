@@ -1,6 +1,5 @@
 """Tests for Stage 3 validation."""
 
-import pytest
 import numpy as np
 import os
 import sys
@@ -15,8 +14,8 @@ class TestGeometryValidation:
     
     def create_test_volume(self, shape=(50, 50, 50), porosity=0.5):
         """Create a simple test volume."""
-        np.random.seed(42)
-        volume = (np.random.random(shape) < porosity).astype(np.uint8)
+        rng = np.random.default_rng(42)
+        volume = (rng.random(shape) < porosity).astype(np.uint8)
         return volume
     
     def create_connected_volume(self, shape=(50, 50, 50)):

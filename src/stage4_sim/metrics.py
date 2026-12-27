@@ -195,6 +195,34 @@ def compute_hydraulic_resistance(
     }
 
 
+def compute_pumping_power(
+    pressure_drop_pa: float,
+    flow_rate_m3_s: float
+) -> Dict[str, Any]:
+    """
+    Compute hydraulic pumping power from pressure drop and volumetric flow rate.
+
+    LABEL: SIMULATED
+
+    P_pump = ΔP * Q
+
+    Args:
+        pressure_drop_pa: Pressure drop (Pa)
+        flow_rate_m3_s: Volumetric flow rate (m^3/s)
+
+    Returns:
+        Dictionary with hydraulic pumping power in Watts
+    """
+    pumping_power_w = float(pressure_drop_pa) * float(flow_rate_m3_s)
+    return {
+        'pumping_power_w': float(pumping_power_w),
+        'pressure_drop_pa': float(pressure_drop_pa),
+        'flow_rate_m3_s': float(flow_rate_m3_s),
+        'label': 'SIMULATED',
+        'method': 'dp_times_q'
+    }
+
+
 def compute_geometric_metrics(
     grid: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -273,6 +301,12 @@ def compute_all_metrics(
         pressure_metrics['pressure_drop_pa'],
         flow_metrics['flow_rate_m3_s']
     )
+
+    # Hydraulic pumping power (SIMULATED)
+    pumping_power = compute_pumping_power(
+        pressure_metrics['pressure_drop_pa'],
+        flow_metrics['flow_rate_m3_s']
+    )
     
     # Geometric metrics (GEOMETRIC)
     geometric = compute_geometric_metrics(grid)
@@ -284,7 +318,8 @@ def compute_all_metrics(
             'flow_rate': flow_metrics,
             'velocity_statistics': velocity_stats,
             'flow_uniformity': uniformity,
-            'hydraulic_resistance': resistance
+            'hydraulic_resistance': resistance,
+            'pumping_power': pumping_power
         },
         'geometric_quantities': geometric,
         'proxy_quantities': {

@@ -18,7 +18,8 @@ from stage5_thermal import (
     metrics as metrics_module,
     compare as compare_module,
     io as io_module,
-    provenance as prov_module
+    provenance as prov_module,
+    hotspot_suite as hotspot_suite_module
 )
 
 
@@ -27,7 +28,9 @@ def run_thermal_validation(
     output_dir: str,
     top_k: Optional[int] = None,
     family_filter: Optional[str] = None,
-    mode: str = 'full'
+    mode: str = 'full',
+    heat_flux_mode: str = 'uniform',
+    heat_flux_w_m2: float = 1e6
 ) -> Dict[str, Any]:
     """
     Run thermal validation on Stage 4 candidates.
@@ -38,6 +41,8 @@ def run_thermal_validation(
         top_k: Number of top candidates to evaluate
         family_filter: Filter by family name
         mode: Execution mode
+        heat_flux_mode: 'uniform' (legacy scalar flux) or 'hotspot_suite' (locked dev + held_out splits)
+        heat_flux_w_m2: Base heat flux in W/m^2
         
     Returns:
         Summary dictionary
@@ -46,6 +51,7 @@ def run_thermal_validation(
     print(f"Stage 4 directory: {stage4_dir}")
     print(f"Output directory: {output_dir}")
     print(f"Mode: {mode}")
+    print(f"Heat flux mode: {heat_flux_mode} (base={heat_flux_w_m2:.2e} W/m²)")
     print()
     
     # Create output directory
@@ -64,7 +70,16 @@ def run_thermal_validation(
         return {'status': 'failed', 'reason': 'no_candidates'}
     
     # Get matched boundary conditions
-    bc = bc_module.get_matched_thermal_boundary_conditions()
+    suite_meta = (
+        hotspot_suite_module.get_suite_metadata(base_heat_flux_w_m2=heat_flux_w_m2)
+        if heat_flux_mode == 'hotspot_suite'
+        else None
+    )
+    bc = bc_module.get_matched_thermal_boundary_conditions(
+        heat_flux_w_m2=heat_flux_w_m2,
+        heatmap_suite_id=suite_meta['suite_id'] if suite_meta else None,
+        heatmap_suite_hash=suite_meta['suite_hash'] if suite_meta else None,
+    )
     
     # Solver parameters
     solver_params = {'tol': 1e-6}
@@ -100,25 +115,42 @@ def run_thermal_validation(
             
             print(f"  Peak temperature: {T_max:.2f} °C")
             print(f"  Thermal resistance: {R_th:.6f} K/W")
+
+            hotspot_eval = None
+            if heat_flux_mode == 'hotspot_suite':
+                hotspot_eval = coupling.run_hotspot_suite_evaluation(
+                    candidate, bc, solver_params, splits=('dev', 'held_out'),
+                    base_heat_flux_w_m2=heat_flux_w_m2,
+                )
+                for split_name, split_data in hotspot_eval['splits'].items():
+                    print(
+                        f"  Hotspot split [{split_name}]: W = {split_data['W_c']:.2f} °C "
+                        f"(worst map: {split_data['worst_map_id']})"
+                    )
             
             # Create provenance
             prov = prov_module.create_stage5_provenance(
-                candidate, bc, solver_params, thermal_result
+                candidate, bc, solver_params, thermal_result,
+                hotspot_evaluation=hotspot_eval
             )
             
             # Save results
             io_module.save_candidate_results(
-                output_dir, cand_id, thermal_result, cand_metrics, prov, bc
+                output_dir, cand_id, thermal_result, cand_metrics, prov, bc,
+                hotspot_evaluation=hotspot_eval
             )
             
             # Store for comparison
-            results.append({
+            entry = {
                 'candidate_id': cand_id,
                 'thermal_result': thermal_result,
                 'metrics': cand_metrics,
                 'provenance': prov,
                 'boundary_conditions': bc
-            })
+            }
+            if hotspot_eval is not None:
+                entry['hotspot_evaluation'] = hotspot_eval
+            results.append(entry)
             
             print()
             
@@ -198,6 +230,107 @@ def smoke_test():
         sys.exit(1)
 
 
+def run_two_regime_cli(
+    benchmark_path: Optional[str] = None,
+    output_dir: str = 'results/stage5_two_regime',
+    run_cht_gate: bool = False,
+    external_cht_json: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Run the two-regime fixed cold plate selection rule on a solver-generated
+    shifting-hotspot benchmark, optionally run the built-in exploratory
+    heuristic check (`--run-cht-gate`), and optionally ingest strictly validated
+    external Navier-Stokes CHT results (`--external-cht-json`) for Section B.
+    """
+    from stage4_cfd import cht_gate
+
+    os.makedirs(output_dir, exist_ok=True)
+    cmd_str = " ".join(sys.argv) if sys.argv else "python src/stage5_thermal/cli.py two-regime"
+
+    if benchmark_path:
+        benchmark = load_cases.load_shifting_hotspot_benchmark(benchmark_path)
+    else:
+        benchmark = load_cases.get_reference_18_candidate_benchmark()
+
+    darcy_decision = compare_module.evaluate_two_regime_selection(
+        benchmark["candidates"],
+        command=cmd_str,
+    )
+
+    heuristic_bundle = None
+    if run_cht_gate:
+        heuristic_bundle = cht_gate.run_matched_power_cht_gate_benchmark(command=cmd_str)
+
+    cht_decision = None
+    if external_cht_json:
+        with open(external_cht_json, "r") as f:
+            external_payload = json.load(
+                f, parse_constant=load_cases._reject_non_finite_json_constant
+            )
+        if isinstance(external_payload, dict):
+            external_candidates = external_payload.get("candidates", [])
+        elif isinstance(external_payload, list):
+            external_candidates = external_payload
+        else:
+            raise ValueError("External CHT JSON must contain a list of candidates or a dict with a 'candidates' key")
+        cht_decision = cht_gate.evaluate_external_cht_results(
+            external_candidates,
+            command=cmd_str,
+        )
+
+    # Exploratory heuristic results NEVER populate Section B (Section B remains NOT_EXECUTED
+    # unless strictly validated external Navier-Stokes CHT results are supplied)
+    report_md = compare_module.generate_two_regime_decision_report(
+        darcy_decision=darcy_decision,
+        cht_decision=cht_decision,
+        command=cmd_str,
+    )
+
+    report_path = os.path.join(output_dir, "two_regime_decision_report.md")
+    with open(report_path, "w") as f:
+        f.write(report_md)
+
+    darcy_json_path = os.path.join(output_dir, "darcy_two_regime_decision.json")
+    with open(darcy_json_path, "w") as f:
+        json.dump(darcy_decision, f, indent=2)
+
+    if heuristic_bundle is not None:
+        heuristic_json_path = os.path.join(output_dir, "exploratory_heuristic_check.json")
+        with open(heuristic_json_path, "w") as f:
+            json.dump(heuristic_bundle, f, indent=2)
+
+    if cht_decision is not None:
+        cht_json_path = os.path.join(output_dir, "cht_gate_verification.json")
+        with open(cht_json_path, "w") as f:
+            json.dump(cht_decision, f, indent=2)
+
+    print(f"=== Two-Regime Selection Complete ===")
+    print(f"Darcy Verdict: {darcy_decision['two_regime_verdict']}")
+    print(
+        f"Surviving Finalists: {[c['candidate_id'] for c in darcy_decision['surviving_finalists']]}"
+    )
+    print(f"Rejected Candidates: {darcy_decision['n_rejected']}")
+    if heuristic_bundle is not None:
+        print(
+            f"Exploratory Heuristic Check ({heuristic_bundle['evidence_tier']}, non-approving): "
+            f"{heuristic_bundle['decision']['two_regime_verdict']}"
+        )
+    if cht_decision is not None:
+        print(
+            f"Calibrated External CHT Gate Verdict ({cht_decision['evidence_tier']}): "
+            f"{cht_decision['two_regime_verdict']}"
+        )
+    print(f"Report saved to: {report_path}")
+
+    return {
+        "status": "success",
+        "darcy_decision": darcy_decision,
+        "heuristic_bundle": heuristic_bundle,
+        "cht_decision": cht_decision,
+        "report_path": report_path,
+    }
+
+
 def main():
     """Main CLI entry point."""
     parser = argparse.ArgumentParser(
@@ -218,6 +351,44 @@ def main():
                           help='Number of top candidates to evaluate')
     run_parser.add_argument('--family', default=None,
                           help='Filter by family name')
+    run_parser.add_argument(
+        '--heat-flux-mode',
+        choices=['uniform', 'hotspot_suite'],
+        default='uniform',
+        help='Heat flux mode: uniform (legacy scalar) or hotspot_suite (locked dev + held_out splits)'
+    )
+    run_parser.add_argument(
+        '--heat-flux',
+        type=float,
+        default=1e6,
+        help='Base bottom heat flux in W/m^2 (default: 1e6)'
+    )
+
+    # Two-regime shifting-hotspot comparison + optional heuristic check / external CHT ingestion
+    tr_parser = subparsers.add_parser(
+        'two-regime',
+        help='Run two-regime matched-power selection rule with optional exploratory heuristic check or external CHT ingestion',
+    )
+    tr_parser.add_argument(
+        '--benchmark',
+        default=None,
+        help='Path to solver-generated benchmark_shifting_hotspots.json or .csv',
+    )
+    tr_parser.add_argument(
+        '--output', '-o',
+        default='results/stage5_two_regime',
+        help='Output directory for decision JSON and Markdown report',
+    )
+    tr_parser.add_argument(
+        '--run-cht-gate',
+        action='store_true',
+        help='Run the built-in exploratory heuristic check (EXPLORATORY_HEURISTIC; does not grant manufacturing approval or populate Section B)',
+    )
+    tr_parser.add_argument(
+        '--external-cht-json',
+        default=None,
+        help='Path to external Navier-Stokes CHT results JSON (e.g. OpenFOAM chtMultiRegionFoam) with full provenance for strict Section B verification',
+    )
     
     args = parser.parse_args()
     
@@ -229,7 +400,17 @@ def main():
             args.output,
             args.top_k,
             args.family,
-            'full'
+            'full',
+            heat_flux_mode=args.heat_flux_mode,
+            heat_flux_w_m2=args.heat_flux,
+        )
+        sys.exit(0 if result['status'] == 'success' else 1)
+    elif args.command == 'two-regime':
+        result = run_two_regime_cli(
+            benchmark_path=args.benchmark,
+            output_dir=args.output,
+            run_cht_gate=args.run_cht_gate,
+            external_cht_json=args.external_cht_json,
         )
         sys.exit(0 if result['status'] == 'success' else 1)
     else:
