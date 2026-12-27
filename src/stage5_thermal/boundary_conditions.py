@@ -64,6 +64,9 @@ def get_matched_thermal_boundary_conditions(
     heatmap_suite_id: Optional[str] = None,
     heatmap_suite_hash: Optional[str] = None,
     heated_face: str = 'x_min',
+    baseplate_voxels: Optional[int] = None,
+    baseplate_thickness_mm: Optional[float] = None,
+    allow_fluid_on_heated_face: bool = False,
 ) -> Dict[str, Any]:
     """
     Get standard matched thermal boundary conditions for fair comparison.
@@ -110,11 +113,19 @@ def get_matched_thermal_boundary_conditions(
         'h_base_w_m2_k': 1000.0,  # Base heat transfer coefficient if flow not available
         'h_min_w_m2_k': H_MIN_W_M2_K,
         'h_max_w_m2_k': H_MAX_W_M2_K,
+
+        # Heated-face baseplate guard
+        'allow_fluid_on_heated_face': bool(allow_fluid_on_heated_face),
         
         # Label
         'bc_label': 'MATCHED_THERMAL_BC_V1',
         'description': 'Matched thermal boundary conditions for Stage 5'
     }
+
+    if baseplate_voxels is not None:
+        bc['baseplate_voxels'] = int(baseplate_voxels)
+    if baseplate_thickness_mm is not None:
+        bc['baseplate_thickness_mm'] = float(baseplate_thickness_mm)
 
     if heat_flux_map_w_m2 is not None:
         flux_arr = np.asarray(heat_flux_map_w_m2, dtype=np.float64)
@@ -315,6 +326,26 @@ def verify_matched_thermal_conditions(bc1: Dict[str, Any], bc2: Dict[str, Any]) 
     # Check heat map suite metadata if present on either candidate
     for key in ('heatmap_suite_id', 'heatmap_suite_hash'):
         if bc1.get(key) != bc2.get(key):
+            return False
+
+    # Check heated-face baseplate and legacy opt-in settings
+    if bc1.get('heated_face', 'x_min') != bc2.get('heated_face', 'x_min'):
+        return False
+    if bool(bc1.get('allow_fluid_on_heated_face', False)) != bool(bc2.get('allow_fluid_on_heated_face', False)):
+        return False
+    if bc1.get('baseplate_voxels') != bc2.get('baseplate_voxels'):
+        return False
+    bp_mm1 = bc1.get('baseplate_thickness_mm')
+    bp_mm2 = bc2.get('baseplate_thickness_mm')
+    if (bp_mm1 is None) != (bp_mm2 is None):
+        return False
+    if bp_mm1 is not None and bp_mm2 is not None:
+        try:
+            f1 = float(bp_mm1)
+            f2 = float(bp_mm2)
+        except (TypeError, ValueError):
+            return False
+        if not (math.isfinite(f1) and math.isfinite(f2)) or not math.isclose(f1, f2, rel_tol=0.01, abs_tol=1e-10):
             return False
     
     return True
