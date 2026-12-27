@@ -82,7 +82,12 @@ def save_candidate_results(
         'residual': thermal_result.get('residual', float('inf')),
         'solver': thermal_result.get('solver', 'unknown'),
         'matrix_shape': thermal_result.get('matrix_shape', None),
-        'matrix_nnz': thermal_result.get('matrix_nnz', None)
+        'matrix_nnz': thermal_result.get('matrix_nnz', None),
+        'heated_face_fluid_frac': thermal_result.get('heated_face_fluid_frac'),
+        'baseplate_voxels_prepended': thermal_result.get('baseplate_voxels_prepended', 0),
+        'baseplate_thickness_mm': thermal_result.get('baseplate_thickness_mm', 0.0),
+        'allow_fluid_on_heated_face': thermal_result.get('allow_fluid_on_heated_face', False),
+        'boundary_warning': thermal_result.get('boundary_warning'),
     }
     
     solver_path = os.path.join(cand_dir, 'solver_info.json')

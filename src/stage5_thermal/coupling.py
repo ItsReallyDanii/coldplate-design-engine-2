@@ -95,14 +95,25 @@ def compute_convective_field(
     return h_field
 
 
+def _strip_baseplate_bc_keys(boundary_conditions: dict[str, Any] | None) -> dict[str, Any]:
+    """Return a shallow copy of BCs with baseplate prepend keys cleared to avoid double-padding."""
+    bc_copy = dict(boundary_conditions or {})
+    bc_copy.pop('baseplate_voxels', None)
+    bc_copy.pop('baseplate_thickness_mm', None)
+    return bc_copy
+
+
 def _prepare_coupled_thermal_fields(
     candidate: dict[str, Any],
     boundary_conditions: dict[str, Any],
 ) -> tuple[np.ndarray, dict[str, np.ndarray], float, np.ndarray, np.ndarray | None]:
     """
-    Extract candidate geometry/velocity fields and construct conductivity and
-    optional flow-informed convective coefficient fields.
+    Extract candidate geometry/velocity fields, construct conductivity and
+    optional flow-informed convective coefficient fields on the core fluid mask,
+    and optionally prepend uniform solid baseplate layers on heated_face.
     """
+    from . import solver as thermal_solver
+
     volume = candidate['geometry']
     velocity = candidate['velocity']
     voxel_size_mm = candidate['grid_info']['voxel_size_mm']
@@ -111,11 +122,22 @@ def _prepare_coupled_thermal_fields(
     k_fluid = boundary_conditions.get('k_fluid_w_m_k', 0.6)
     k_field = prepare_thermal_conductivity_field(volume, k_solid, k_fluid)
 
+    # Compute flow-informed h_field on the unpadded core geometry so D_h and h
+    # estimates are completely unaffected by baseplate prepending.
     h_field = None
     if boundary_conditions.get('use_flow_informed_h', True):
         h_field = compute_convective_field(
             velocity, volume, voxel_size_mm, boundary_conditions
         )
+
+    volume, k_field, h_field, velocity, _, _ = thermal_solver.prepend_solid_baseplate(
+        volume=volume,
+        voxel_size_mm=voxel_size_mm,
+        thermal_conductivity=k_field,
+        convective_coefficient=h_field,
+        velocity=velocity,
+        boundary_conditions=boundary_conditions,
+    )
 
     return volume, velocity, voxel_size_mm, k_field, h_field
 
@@ -143,24 +165,36 @@ def run_coupled_thermal_simulation(
     
     if solver_params is None:
         solver_params = {}
-    
+
+    voxel_size_mm_in = candidate['grid_info']['voxel_size_mm']
+    bp_voxels = thermal_solver.resolve_baseplate_voxels(boundary_conditions, voxel_size_mm_in)
+    bp_thickness_mm = float(bp_voxels * float(voxel_size_mm_in))
+
     volume, velocity, voxel_size_mm, k_field, h_field = _prepare_coupled_thermal_fields(
         candidate, boundary_conditions
     )
-    
+
+    # Baseplate layers (if any) were already prepended by _prepare_coupled_thermal_fields
+    solver_bc = _strip_baseplate_bc_keys(boundary_conditions)
+
     # Solve coupled 3D advection-conduction thermal field
     thermal_result = thermal_solver.solve_thermal_field(
         volume,
         k_field,
         voxel_size_mm,
-        boundary_conditions,
+        solver_bc,
         h_field,
         solver_params,
         velocity=velocity
     )
 
     thermal_result['h_field'] = h_field
-    
+    thermal_result['baseplate_voxels_prepended'] = bp_voxels
+    thermal_result['baseplate_thickness_mm'] = bp_thickness_mm
+    if bp_voxels > 0:
+        thermal_result['volume'] = volume
+        thermal_result['velocity'] = velocity
+
     return thermal_result
 
 
@@ -194,12 +228,25 @@ def run_hotspot_suite_evaluation(
     if solver_params is None:
         solver_params = {}
 
+    voxel_size_mm_in = candidate['grid_info']['voxel_size_mm']
+    bp_voxels = thermal_solver.resolve_baseplate_voxels(boundary_conditions, voxel_size_mm_in)
+    bp_thickness_mm = float(bp_voxels * float(voxel_size_mm_in))
+
     # Prepare geometry, velocity, k_field, and h_field once for all maps
     volume, velocity, voxel_size_mm, k_field, h_field = _prepare_coupled_thermal_fields(
         candidate, boundary_conditions
     )
     heated_face = (boundary_conditions or {}).get('heated_face', 'x_min')
     _, face_shape = thermal_solver._get_heated_face_slice(volume.shape, heated_face)
+
+    heated_face_fluid_frac, allow_fluid = thermal_solver.validate_heated_face_solid(
+        volume, boundary_conditions
+    )
+    boundary_warning = (
+        thermal_solver._format_non_physical_boundary_warning(heated_face, heated_face_fluid_frac)
+        if (allow_fluid and heated_face_fluid_frac > 0.0)
+        else None
+    )
 
     T_inlet = float(boundary_conditions.get('inlet_temperature_c', 25.0))
     if base_heat_flux_w_m2 is None:
@@ -221,11 +268,12 @@ def run_hotspot_suite_evaluation(
         for map_id, flux_map in suite['splits'][split_name].items():
             all_maps[map_id] = flux_map
 
+    solver_bc = _strip_baseplate_bc_keys(boundary_conditions)
     batch_results = thermal_solver.solve_thermal_fields_batch(
         volume=volume,
         thermal_conductivity=k_field,
         voxel_size_mm=voxel_size_mm,
-        boundary_conditions=boundary_conditions,
+        boundary_conditions=solver_bc,
         heat_flux_maps=all_maps,
         convective_coefficient=h_field,
         solver_params=solver_params,
@@ -280,5 +328,10 @@ def run_hotspot_suite_evaluation(
         'locked': True,
         'base_heat_flux_w_m2': float(base_heat_flux_w_m2),
         'inlet_temperature_c': T_inlet,
+        'heated_face_fluid_frac': heated_face_fluid_frac,
+        'baseplate_voxels_prepended': bp_voxels,
+        'baseplate_thickness_mm': bp_thickness_mm,
+        'allow_fluid_on_heated_face': allow_fluid,
+        'boundary_warning': boundary_warning,
         'splits': split_summaries,
     }

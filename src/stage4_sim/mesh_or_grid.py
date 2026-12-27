@@ -250,6 +250,80 @@ def classify_flow_regime(reynolds: float) -> str:
     return "turbulent"
 
 
+def summarize_flow_regime(
+    re_mean: float,
+    re_p95: float,
+    re_max: float,
+) -> dict[str, Any]:
+    """Summarize bulk/peak flow regimes and localized transition from Reynolds stats."""
+    re_mean_val = float(re_mean)
+    re_p95_val = float(re_p95)
+    re_max_val = float(re_max)
+    bulk_flow_regime = classify_flow_regime(re_mean_val)
+    peak_flow_regime = classify_flow_regime(re_max_val)
+    localized_transition = bool(
+        re_mean_val <= RE_LAMINAR_MAX
+        and (re_p95_val > RE_LAMINAR_MAX or re_max_val > RE_LAMINAR_MAX)
+    )
+    return {
+        "flow_regime": bulk_flow_regime,
+        "bulk_flow_regime": bulk_flow_regime,
+        "peak_flow_regime": peak_flow_regime,
+        "localized_transition": localized_transition,
+    }
+
+
+def compute_reynolds_diagnostics(
+    velocity: dict[str, np.ndarray],
+    fluid_mask: np.ndarray,
+    d_h: float,
+    rho: float,
+    mu: float,
+) -> dict[str, Any]:
+    """
+    Compute fluid-voxel Reynolds numbers, summary statistics, and flow-regime summary.
+
+    Args:
+        velocity: Dictionary with 'vx', 'vy', 'vz' 3D velocity arrays (m/s)
+        fluid_mask: Boolean mask (True=fluid, False=solid)
+        d_h: Hydraulic diameter (m)
+        rho: Fluid density (kg/m^3)
+        mu: Dynamic viscosity (Pa*s)
+
+    Returns:
+        Dictionary containing:
+        - ``re_fluid``: 1D float64 numpy array of fluid-voxel Reynolds numbers
+          (empty when ``fluid_mask`` has no fluid voxels)
+        - ``re_mean``, ``re_p95``, ``re_max``: scalar float statistics (0.0 if no fluid)
+        - ``flow_regime``, ``bulk_flow_regime``, ``peak_flow_regime``,
+          ``localized_transition``
+    """
+    mask = np.asarray(fluid_mask, dtype=bool)
+    if np.any(mask):
+        vx_f = velocity["vx"][mask]
+        vy_f = velocity["vy"][mask]
+        vz_f = velocity["vz"][mask]
+        v_mag_f = np.sqrt(vx_f * vx_f + vy_f * vy_f + vz_f * vz_f)
+        re_fluid = (float(rho) * v_mag_f * float(d_h)) / float(mu)
+        re_mean = float(np.mean(re_fluid))
+        re_p95 = float(np.percentile(re_fluid, 95))
+        re_max = float(np.max(re_fluid))
+    else:
+        re_fluid = np.empty(0, dtype=np.float64)
+        re_mean = 0.0
+        re_p95 = 0.0
+        re_max = 0.0
+
+    regime_summary = summarize_flow_regime(re_mean, re_p95, re_max)
+    return {
+        "re_fluid": re_fluid,
+        "re_mean": re_mean,
+        "re_p95": re_p95,
+        "re_max": re_max,
+        **regime_summary,
+    }
+
+
 def compute_effective_turbulent_permeability(
     k_lam: float | np.ndarray,
     reynolds: float | np.ndarray,

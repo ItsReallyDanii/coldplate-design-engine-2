@@ -601,32 +601,24 @@ def run_flow_simulation(
     q_final = float(np.sum(np.abs(velocity['vz'][outlet_fluid])) * dA)
     p_final = dp_final * q_final
 
-    if has_fluid:
-        vx_f = velocity['vx'][fluid_mask]
-        vy_f = velocity['vy'][fluid_mask]
-        vz_f = velocity['vz'][fluid_mask]
-        v_mag_f = np.sqrt(vx_f * vx_f + vy_f * vy_f + vz_f * vz_f)
-        re_fluid = (rho * v_mag_f * d_h) / mu
-        re_mean = float(np.mean(re_fluid))
-        re_p95 = float(np.percentile(re_fluid, 95))
-        re_max = float(np.max(re_fluid))
-        if friction_model == 'laminar_darcy':
-            f_eff_over_f_lam = 1.0
-        else:
-            f_eff_over_f_lam = float(np.mean(k_lam / np.maximum(k_fluid_vals, 1e-30)))
-    else:
-        re_mean = 0.0
-        re_p95 = 0.0
-        re_max = 0.0
-        f_eff_over_f_lam = 1.0
-
-    bulk_flow_regime = mesh_or_grid.classify_flow_regime(re_mean)
-    peak_flow_regime = mesh_or_grid.classify_flow_regime(re_max)
-    localized_transition = bool(
-        re_mean <= mesh_or_grid.RE_LAMINAR_MAX
-        and (re_p95 > mesh_or_grid.RE_LAMINAR_MAX or re_max > mesh_or_grid.RE_LAMINAR_MAX)
+    re_diag = mesh_or_grid.compute_reynolds_diagnostics(
+        velocity=velocity,
+        fluid_mask=fluid_mask,
+        d_h=d_h,
+        rho=rho,
+        mu=mu,
     )
-    flow_regime = bulk_flow_regime
+    re_mean = re_diag['re_mean']
+    re_p95 = re_diag['re_p95']
+    re_max = re_diag['re_max']
+    bulk_flow_regime = re_diag['bulk_flow_regime']
+    peak_flow_regime = re_diag['peak_flow_regime']
+    localized_transition = re_diag['localized_transition']
+    flow_regime = re_diag['flow_regime']
+    if has_fluid and friction_model != 'laminar_darcy':
+        f_eff_over_f_lam = float(np.mean(k_lam / np.maximum(k_fluid_vals, 1e-30)))
+    else:
+        f_eff_over_f_lam = 1.0
     converged = bool(inner_converged and outer_converged)
     if converged:
         convergence_status = 'converged'
