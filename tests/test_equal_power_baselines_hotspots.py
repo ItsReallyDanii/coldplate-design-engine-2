@@ -506,9 +506,11 @@ class TestHotspotSuiteAndStage5FourFamilies:
         k_field = s5_coupling.prepare_thermal_conductivity_field(vol, 200.0, 0.6)
         h_field = np.where(vol.astype(bool), 5000.0, 0.0)
 
-        bc_scalar = s5_bc.get_matched_thermal_boundary_conditions(heat_flux_w_m2=1e6)
+        bc_scalar = s5_bc.get_matched_thermal_boundary_conditions(
+            heat_flux_w_m2=1e6, baseplate_voxels=2
+        )
         bc_2d_uniform = s5_bc.get_matched_thermal_boundary_conditions(
-            heat_flux_map_w_m2=np.full((10, 10), 1e6)
+            heat_flux_map_w_m2=np.full((10, 10), 1e6), baseplate_voxels=2
         )
 
         res_scalar = s5_solver.solve_thermal_field(vol, k_field, 0.1, bc_scalar, h_field)
@@ -520,7 +522,9 @@ class TestHotspotSuiteAndStage5FourFamilies:
         hotspot_map = np.full((10, 10), 0.2e6)
         hotspot_map[7:10, 7:10] = 8.0e6
         hotspot_map *= 1e6 / float(np.mean(hotspot_map))
-        bc_hot = s5_bc.get_matched_thermal_boundary_conditions(heat_flux_map_w_m2=hotspot_map)
+        bc_hot = s5_bc.get_matched_thermal_boundary_conditions(
+            heat_flux_map_w_m2=hotspot_map, baseplate_voxels=2
+        )
         res_hot = s5_solver.solve_thermal_field(vol, k_field, 0.1, bc_hot, h_field)
         assert np.max(res_hot["temperature"]) > np.max(res_scalar["temperature"])
 
@@ -583,6 +587,7 @@ class TestHotspotSuiteAndStage5FourFamilies:
             heat_flux_w_m2=1e6,
             heatmap_suite_id=suite_meta["suite_id"],
             heatmap_suite_hash=suite_meta["suite_hash"],
+            baseplate_voxels=2,
         )
 
         s4_results = []

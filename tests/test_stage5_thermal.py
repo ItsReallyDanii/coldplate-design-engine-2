@@ -280,7 +280,9 @@ class TestThermalSolver:
         nx, ny, nz = 6, 8, 10
         volume = np.ones((nx, ny, nz), dtype=np.uint8)
         k_field = np.full((nx, ny, nz), 200.0, dtype=float)
-        bc = bc_module.get_matched_thermal_boundary_conditions()
+        bc = bc_module.get_matched_thermal_boundary_conditions(
+            allow_fluid_on_heated_face=True
+        )
         bc['heated_face'] = 'x_min'
 
         result = thermal_solver.solve_thermal_field(
@@ -673,8 +675,8 @@ class TestIntegration:
         
         candidate = candidates[0]
         
-        # Get boundary conditions
-        bc = bc_module.get_matched_thermal_boundary_conditions()
+        # Get boundary conditions with solid baseplate prepended for raw TPMS core
+        bc = bc_module.get_matched_thermal_boundary_conditions(baseplate_voxels=2)
         
         # Run thermal simulation
         thermal_result = coupling.run_coupled_thermal_simulation(
@@ -682,7 +684,10 @@ class TestIntegration:
         )
         
         assert thermal_result['converged']
-        assert thermal_result['temperature'].shape == candidate['geometry'].shape
+        nx, ny, nz = candidate['geometry'].shape
+        assert thermal_result['temperature'].shape == (nx + 2, ny, nz)
+        assert thermal_result['heated_face_fluid_frac'] == 0.0
+        assert thermal_result['baseplate_voxels_prepended'] == 2
         
         # Compute metrics
         cand_metrics = metrics_module.compute_all_thermal_metrics(
