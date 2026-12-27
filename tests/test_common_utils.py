@@ -466,6 +466,7 @@ class TestCommonIO:
             "baseplate_thickness_mm": 0.5,
             "allow_fluid_on_heated_face": False,
             "boundary_warning": None,
+            "interfacial_area_scale": 1.0,
         }
         assert (cand_dir / "solver_info.json").read_text() == json.dumps(expected_solver_info, indent=2)
 

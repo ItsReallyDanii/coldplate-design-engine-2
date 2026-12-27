@@ -10,6 +10,7 @@ Loads:
 import os
 import csv
 import json
+import logging
 import numpy as np
 from pathlib import Path
 from typing import Dict, List, Any, Tuple, Optional
@@ -24,6 +25,8 @@ from ._pressure_cap import (
     build_infeasible_record,
     extract_stage4_pressure_cap_status,
 )
+
+logger = logging.getLogger(__name__)
 
 W_UNSEEN_CONSISTENCY_TOL_K = 1e-3
 
@@ -787,19 +790,22 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
     )
     raw_dh = sim_grid.get('hydraulic_diameter_m')
     raw_area_method = sim_grid.get('area_method')
+    raw_area_scale = sim_grid.get('interfacial_area_scale')
     normalized_area_method = (
         raw_area_method.strip().lower()
         if isinstance(raw_area_method, str) and raw_area_method.strip()
         else None
     )
 
+    fluid_mask = (volume == 1)
+    fallback_grid = None
     if is_finite_number(raw_dh) and float(raw_dh) > 0.0:
         hydraulic_diameter_m = float(raw_dh)
         if normalized_area_method is not None:
             area_method = normalized_area_method
         else:
             area_method, _ = stage4_grid.infer_geometry_calibration(
-                volume == 1, metadata
+                fluid_mask, metadata
             )
     else:
         fallback_grid = stage4_grid.setup_simulation_grid(
@@ -810,6 +816,27 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
         )
         hydraulic_diameter_m = float(fallback_grid['hydraulic_diameter_m'])
         area_method = fallback_grid['area_method']
+    if area_method == 'voxel' or stage4_grid._count_interior_solid_fluid_faces(fluid_mask) == 0:
+        interfacial_area_scale = 1.0
+    elif is_finite_number(raw_area_scale) and float(raw_area_scale) > 0.0:
+        interfacial_area_scale = float(min(float(raw_area_scale), 1.0))
+    else:
+        if fallback_grid is not None:
+            interfacial_area_scale = float(fallback_grid['interfacial_area_scale'])
+        else:
+            interfacial_area_scale = stage4_grid.compute_interfacial_area_scale(
+                fluid_mask,
+                voxel_size_mm=voxel_size_mm,
+                area_method=area_method,
+            )
+        logger.info(
+            "Stage 4 provenance for candidate '%s' omitted interfacial_area_scale; "
+            "computed fallback interfacial_area_scale=%.6f (area_method='%s')",
+            candidate_id,
+            interfacial_area_scale,
+            area_method,
+        )
+
     return {
         'candidate_id': candidate_id,
         'geometry': volume,
@@ -827,6 +854,7 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
             'porosity': metrics['geometric_quantities']['porosity'],
             'hydraulic_diameter_m': hydraulic_diameter_m,
             'area_method': area_method,
+            'interfacial_area_scale': interfacial_area_scale,
         }
     }
 

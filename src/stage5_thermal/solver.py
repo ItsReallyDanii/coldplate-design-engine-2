@@ -715,6 +715,27 @@ def _should_use_direct_solver(solver_method: str, n: int) -> bool:
     return (solver_method == 'direct') or (solver_method == 'auto' and n <= 2000)
 
 
+def _resolve_interfacial_area_scale(interfacial_area_scale: Optional[float]) -> float:
+    """Validate and clamp interfacial_area_scale to (0.0, 1.0]."""
+    if interfacial_area_scale is None:
+        return 1.0
+    if isinstance(interfacial_area_scale, (bool, np.bool_)):
+        raise ValueError(
+            f"interfacial_area_scale must be finite and in (0.0, 1.0], got {interfacial_area_scale!r}"
+        )
+    try:
+        scale = float(interfacial_area_scale)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"interfacial_area_scale must be finite and in (0.0, 1.0], got {interfacial_area_scale!r}"
+        ) from exc
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise ValueError(
+            f"interfacial_area_scale must be finite and in (0.0, 1.0], got {interfacial_area_scale!r}"
+        )
+    return float(min(scale, 1.0))
+
+
 def build_thermal_operator(
     volume: np.ndarray,
     voxel_size_mm: float,
@@ -722,7 +743,8 @@ def build_thermal_operator(
     convective_coefficient: Optional[np.ndarray] = None,
     boundary_conditions: Optional[Dict[str, Any]] = None,
     velocity: Optional[Dict[str, np.ndarray]] = None,
-    face_velocities: Optional[Dict[str, Any]] = None
+    face_velocities: Optional[Dict[str, Any]] = None,
+    interfacial_area_scale: float = 1.0,
 ) -> Tuple[sparse.csr_matrix, np.ndarray]:
     """
     Build sparse linear operator for coupled 3D steady-state advection-conduction.
@@ -735,7 +757,7 @@ def build_thermal_operator(
     - Fluid-fluid interfaces use fluid conduction k_f / dx^2 plus first-order
       upwind advection ρ c_p div(v T) on mass-conserving face velocities
     - Solid-fluid interfaces use series wall conduction + convective film
-      U_sf = 1 / (dx / (2 k_s) + 1 / h_f)
+      U_sf = 1 / (dx / (2 k_s) + 1 / h_f), scaled by interfacial_area_scale in (0, 1]
     - Fluid inlet (z=0) enforces T = T_inlet via convective inflow (or Dirichlet
       anchor when velocity is absent/zero)
     - Fluid outlet (z=-1) enforces zero-gradient convective outflow
@@ -749,12 +771,15 @@ def build_thermal_operator(
         boundary_conditions: BC dictionary
         velocity: Optional Stage 4 velocity vector field dict {'vx', 'vy', 'vz'}
         face_velocities: Optional precomputed conservative face velocities
+        interfacial_area_scale: Global smooth-to-voxel area scaling factor in (0.0, 1.0]
+            applied exclusively to solid-fluid convective face conductance
 
     Returns:
         (A, rhs) where A @ T_flat = rhs
         A: Sparse CSR matrix operator (C-order flat indexing)
         rhs: Right-hand side vector
     """
+    area_scale = _resolve_interfacial_area_scale(interfacial_area_scale)
     fluid = np.asarray(volume, dtype=bool)
     nx, ny, nz = fluid.shape
     n = nx * ny * nz
@@ -827,7 +852,7 @@ def build_thermal_operator(
                 valid_h = sf_mask & (h_fluid_face > 1e-12)
                 if np.any(valid_h):
                     u_sf = 1.0 / (dx / (2.0 * np.maximum(k_solid_face, 1e-12)) + 1.0 / np.maximum(h_fluid_face, 1e-12))
-                    G = np.where(valid_h, u_sf / dx, G)
+                    G = np.where(valid_h, (u_sf / dx) * area_scale, G)
 
         idx_lo = indices[sl_lo_t].ravel()
         idx_hi = indices[sl_hi_t].ravel()
@@ -1043,8 +1068,10 @@ def _prepare_thermal_solve_context(
     solver_params: Optional[Dict[str, Any]] = None,
     velocity: Optional[Dict[str, np.ndarray]] = None,
     zero_flux_base: bool = False,
+    interfacial_area_scale: float = 1.0,
 ) -> Dict[str, Any]:
     """Parse solver/BC defaults, apply baseplate prepending and validation, and assemble A, rhs."""
+    area_scale = _resolve_interfacial_area_scale(interfacial_area_scale)
     params = solver_params if solver_params is not None else {}
     tol = float(params.get('tol', 1e-6))
     max_iter = int(params.get('max_iter', 2000))
@@ -1089,6 +1116,7 @@ def _prepare_thermal_solve_context(
         fluid, voxel_size_mm, k_eff,
         h_eff, bc,
         velocity=velocity_eff, face_velocities=face_velocities,
+        interfacial_area_scale=area_scale,
     )
 
     return {
@@ -1106,6 +1134,7 @@ def _prepare_thermal_solve_context(
         'baseplate_thickness_mm': bp_thickness_mm,
         'allow_fluid_on_heated_face': allow_fluid,
         'boundary_warning': boundary_warning,
+        'interfacial_area_scale': area_scale,
         'operator_start_time': operator_start_time,
     }
 
@@ -1139,6 +1168,7 @@ def _build_thermal_result(
         'baseplate_thickness_mm': ctx['baseplate_thickness_mm'],
         'allow_fluid_on_heated_face': ctx['allow_fluid_on_heated_face'],
         'boundary_warning': ctx['boundary_warning'],
+        'interfacial_area_scale': ctx['interfacial_area_scale'],
     })
     return result
 
@@ -1150,7 +1180,8 @@ def solve_thermal_field(
     boundary_conditions: Dict[str, Any],
     convective_coefficient: Optional[np.ndarray] = None,
     solver_params: Optional[Dict[str, Any]] = None,
-    velocity: Optional[Dict[str, np.ndarray]] = None
+    velocity: Optional[Dict[str, np.ndarray]] = None,
+    interfacial_area_scale: float = 1.0,
 ) -> Dict[str, Any]:
     """
     Solve steady-state coupled 3D advection-conduction thermal field.
@@ -1163,6 +1194,7 @@ def solve_thermal_field(
         convective_coefficient: Convective coefficient field (W/m²·K) or None
         solver_params: Solver parameters (tol, max_iter, method: 'auto'|'direct'|'bicgstab'|'gmres')
         velocity: Optional Stage 4 velocity vector field dict {'vx', 'vy', 'vz'}
+        interfacial_area_scale: Global smooth-to-voxel area scaling factor in (0.0, 1.0]
         
     Returns:
         Dictionary with:
@@ -1173,6 +1205,7 @@ def solve_thermal_field(
         - solver: Solver method used
         - iterations: Iteration count
         - face_velocities: Conservative face velocity dict (or None)
+        - interfacial_area_scale: Applied smooth-to-voxel area scaling factor
     """
     ctx = _prepare_thermal_solve_context(
         volume=volume,
@@ -1183,6 +1216,7 @@ def solve_thermal_field(
         solver_params=solver_params,
         velocity=velocity,
         zero_flux_base=False,
+        interfacial_area_scale=interfacial_area_scale,
     )
     fluid = ctx['fluid']
     A = ctx['A']
@@ -1230,7 +1264,8 @@ def solve_thermal_fields_batch(
     heat_flux_maps: Dict[str, np.ndarray],
     convective_coefficient: Optional[np.ndarray] = None,
     solver_params: Optional[Dict[str, Any]] = None,
-    velocity: Optional[Dict[str, np.ndarray]] = None
+    velocity: Optional[Dict[str, np.ndarray]] = None,
+    interfacial_area_scale: float = 1.0,
 ) -> Dict[str, Dict[str, Any]]:
     """Solve steady-state thermal fields for multiple 2D heated-face heat flux maps.
 
@@ -1250,6 +1285,7 @@ def solve_thermal_fields_batch(
         solver_params=solver_params,
         velocity=velocity,
         zero_flux_base=True,
+        interfacial_area_scale=interfacial_area_scale,
     )
     fluid = ctx['fluid']
     nx, ny, nz = fluid.shape

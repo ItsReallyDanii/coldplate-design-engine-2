@@ -391,5 +391,6 @@ def compute_all_thermal_metrics(
             'baseplate_thickness_mm': thermal_result.get('baseplate_thickness_mm', 0.0),
             'allow_fluid_on_heated_face': thermal_result.get('allow_fluid_on_heated_face', False),
             'boundary_warning': thermal_result.get('boundary_warning'),
+            'interfacial_area_scale': thermal_result.get('interfacial_area_scale', 1.0),
         }
     }
