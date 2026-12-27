@@ -214,11 +214,12 @@ class TestStage5DirectStaggeredConsumption:
 
         monkeypatch.setattr(s5_solver, "compute_conservative_face_velocities", _forbid_projection)
 
-        # 1. Without prepended baseplate
-        fv_raw = s5_solver.resolve_face_velocities(fluid, res4["velocity"])
+        # 1. Without prepended baseplate (explicit strict tolerance)
+        fv_raw = s5_solver.resolve_face_velocities(fluid, res4["velocity"], tol=1e-10)
         assert fv_raw["max_divergence"] < 1e-10, (
             f"{candidate_id} ({target_power_w} W) raw max_div={fv_raw['max_divergence']:.3e}"
         )
+        assert "relative_divergence" in fv_raw and fv_raw["relative_divergence"] >= 0.0
 
         q5_in = float(np.sum(fv_raw["vz_in"]) * dA)
         q5_out = float(np.sum(fv_raw["vz_out"]) * dA)
@@ -245,7 +246,7 @@ class TestStage5DirectStaggeredConsumption:
             boundary_conditions={"heated_face": "x_min", "baseplate_voxels": 2},
         )
         assert n_bp == 2
-        fv_bp = s5_solver.resolve_face_velocities(vol_bp == 1, vel_bp)
+        fv_bp = s5_solver.resolve_face_velocities(vol_bp == 1, vel_bp, tol=1e-10)
         assert fv_bp["max_divergence"] < 1e-10
         assert float(np.min(fv_bp["vz_in"])) >= 0.0
         q5_bp = float(np.sum(fv_bp["vz_out"]) * dA)
@@ -289,7 +290,7 @@ class TestStage5DirectStaggeredConsumption:
         assert vel_pad["vz_in"].shape == (nx, ny)
         assert vel_pad["vz_out"].shape == (nx, ny)
 
-        fv = s5_solver.resolve_face_velocities(vol_pad == 1, vel_pad)
+        fv = s5_solver.resolve_face_velocities(vol_pad == 1, vel_pad, tol=1e-10)
         assert fv["max_divergence"] < 1e-10
         assert float(np.min(fv["vz_in"])) >= 0.0
 
@@ -413,3 +414,168 @@ class TestPersistenceRoundTripAndBackwardCompatibility:
             vel_cell_only, vol_small == 1, LOCKED_VOXEL_MM, bc5, hydraulic_diameter_m=grid["hydraulic_diameter_m"]
         )
         np.testing.assert_array_equal(h_full, h_cell)
+
+
+class TestScaleNormalizedAndAdaptiveCleanup:
+    """Verify scale-normalized divergence threshold, adaptive CG rtol, and 3D performance."""
+
+    @pytest.mark.parametrize("friction_model", ["laminar_darcy", "turbulent_dw"])
+    def test_well_converged_3d_gyroid_bypasses_neumann_cg_cleanup(self, friction_model, monkeypatch):
+        """Regression test: well-converged Stage 4 3D staggered faces must not trigger 1e-12 CG."""
+        import time
+        from stage3_geometry import tpms3d
+
+        vol, meta = tpms3d.generate_gyroid_3d({}, resolution=32)
+        grid = s4_grid.setup_simulation_grid(vol, voxel_size_mm=0.5, geometry_metadata=meta)
+        bc4 = s4_bc.get_matched_boundary_conditions(friction_model=friction_model)
+        res4 = s4_solver.run_flow_simulation(grid, bc4)
+        assert res4["converged"] is True
+
+        fluid = vol == 1
+        dx = 0.5 / 1000.0
+        dA = dx * dx
+        q4 = float(np.sum(np.abs(res4["velocity"]["vz"][:, :, -1][fluid[:, :, -1]])) * dA)
+        assert q4 > 0.0
+
+        # Fail immediately if Neumann CG cleanup or fallback projection is invoked
+        def _forbid_cleanup(*args, **kwargs):
+            raise AssertionError(
+                "resolve_face_velocities triggered _solve_neumann_interior_cleanup on "
+                "well-converged Stage 4 staggered faces!"
+            )
+
+        def _forbid_fallback(*args, **kwargs):
+            raise AssertionError("compute_conservative_face_velocities should be bypassed!")
+
+        monkeypatch.setattr(s5_solver, "_solve_neumann_interior_cleanup", _forbid_cleanup)
+        monkeypatch.setattr(s5_solver, "compute_conservative_face_velocities", _forbid_fallback)
+
+        t0 = time.perf_counter()
+        fv = s5_solver.resolve_face_velocities(fluid, res4["velocity"])
+        elapsed = time.perf_counter() - t0
+
+        assert elapsed < 0.1, f"Expected fast bypass (<0.1s), took {elapsed:.4f}s"
+        assert "relative_divergence" in fv
+        assert fv["relative_divergence"] <= s5_solver.DEFAULT_STAGGERED_REL_TOL
+        assert fv["max_divergence"] >= 0.0
+
+        q5_in = float(np.sum(fv["vz_in"]) * dA)
+        q5_out = float(np.sum(fv["vz_out"]) * dA)
+        assert abs(q5_in / q4 - 1.0) < 1e-6
+        assert abs(q5_out / q4 - 1.0) < 1e-6
+        assert float(np.min(fv["vz_in"])) >= 0.0
+
+        # Solid-fluid faces and disconnected pockets must remain exact zero
+        active = fv["active_fluid"]
+        fx_mask = active[:-1, :, :] & active[1:, :, :]
+        fy_mask = active[:, :-1, :] & active[:, 1:, :]
+        fz_mask = active[:, :, :-1] & active[:, :, 1:]
+        assert np.all(fv["vx_f"][~fx_mask] == 0.0)
+        assert np.all(fv["vy_f"][~fy_mask] == 0.0)
+        assert np.all(fv["vz_f"][~fz_mask] == 0.0)
+        assert np.all(fv["vz_in"][~active[:, :, 0]] == 0.0)
+        assert np.all(fv["vz_out"][~active[:, :, -1]] == 0.0)
+
+    def test_adaptive_cg_rtol_is_used_when_cleanup_triggers(self, monkeypatch):
+        """When cleanup runs, cg_rtol must adapt to target reduction instead of hard-coded 1e-12."""
+        from stage3_geometry import tpms3d
+
+        vol, meta = tpms3d.generate_gyroid_3d({}, resolution=32)
+        grid = s4_grid.setup_simulation_grid(vol, voxel_size_mm=0.5, geometry_metadata=meta)
+        bc4 = s4_bc.get_matched_boundary_conditions(friction_model="turbulent_dw")
+        res4 = s4_solver.run_flow_simulation(grid, bc4)
+        fluid = vol == 1
+
+        # Perturb interior faces slightly so relative divergence exceeds rel_tol=1e-4
+        vel_perturbed = {k: v.copy() for k, v in res4["velocity"].items()}
+        vel_perturbed["vz_f"] = vel_perturbed["vz_f"] * 1.005
+
+        captured_rtols = []
+        orig_solve = s5_solver._solve_projection_poisson
+
+        def _spy_solve(L, rhs_phi, active, direct_threshold, cg_rtol):
+            captured_rtols.append(cg_rtol)
+            return orig_solve(L, rhs_phi, active, direct_threshold, cg_rtol)
+
+        monkeypatch.setattr(s5_solver, "_solve_projection_poisson", _spy_solve)
+
+        # 1. Default rel_tol=1e-4 cleanup on perturbed field
+        fv_rel = s5_solver.resolve_face_velocities(fluid, vel_perturbed)
+        assert len(captured_rtols) == 1
+        assert captured_rtols[0] > 1e-12, f"Expected adaptive cg_rtol > 1e-12, got {captured_rtols[0]:.3e}"
+        assert fv_rel["relative_divergence"] <= s5_solver.DEFAULT_STAGGERED_REL_TOL
+
+        # 2. Explicit strict tol=1e-10 on original Stage 4 field
+        captured_rtols.clear()
+        fv_strict = s5_solver.resolve_face_velocities(fluid, res4["velocity"], tol=1e-10)
+        assert len(captured_rtols) == 1
+        assert captured_rtols[0] > 1e-12, f"Expected adaptive cg_rtol > 1e-12, got {captured_rtols[0]:.3e}"
+        assert fv_strict["max_divergence"] < 1e-10
+
+        dx = 0.5 / 1000.0
+        dA = dx * dx
+        q4 = float(np.sum(np.abs(res4["velocity"]["vz"][:, :, -1][fluid[:, :, -1]])) * dA)
+        q5_in = float(np.sum(fv_strict["vz_in"]) * dA)
+        q5_out = float(np.sum(fv_strict["vz_out"]) * dA)
+        assert abs(q5_in / q4 - 1.0) < 1e-6
+        assert abs(q5_out / q4 - 1.0) < 1e-6
+
+    def test_per_component_flux_balancing_active_when_cleanup_bypassed(self, monkeypatch):
+        """Even when Neumann cleanup is bypassed, component inlet/outlet flux mismatch is balanced."""
+        vol = np.zeros((6, 6, 8), dtype=bool)
+        vol[1:3, 1:3, :] = True
+        vz_val = 2.0
+        vel = {
+            "vx": np.zeros((6, 6, 8)),
+            "vy": np.zeros((6, 6, 8)),
+            "vz": np.where(vol, vz_val, 0.0),
+            "vx_f": np.zeros((5, 6, 8)),
+            "vy_f": np.zeros((6, 5, 8)),
+            "vz_f": np.where(vol[:, :, :-1] & vol[:, :, 1:], vz_val, 0.0),
+            # Tiny 1e-5 relative mismatch on inlet (below default rel_tol=1e-4)
+            "vz_in": np.where(vol[:, :, 0], vz_val * (1.0 - 1e-5), 0.0),
+            "vz_out": np.where(vol[:, :, -1], vz_val, 0.0),
+        }
+
+        def _forbid_cleanup(*args, **kwargs):
+            raise AssertionError("Cleanup should be bypassed for divergence below rel_tol!")
+
+        monkeypatch.setattr(s5_solver, "_solve_neumann_interior_cleanup", _forbid_cleanup)
+
+        fv = s5_solver.resolve_face_velocities(vol, vel)
+        assert float(np.sum(fv["vz_in"])) == pytest.approx(float(np.sum(fv["vz_out"])), rel=1e-12)
+        assert float(np.min(fv["vz_in"])) >= 0.0
+        assert fv["relative_divergence"] <= s5_solver.DEFAULT_STAGGERED_REL_TOL
+
+    def test_incompatible_component_fluxes_fall_back_and_return_relative_divergence(self, caplog):
+        """Incompatible inlet/outlet flux signs still fall back to compute_conservative_face_velocities."""
+        vol = np.zeros((6, 6, 8), dtype=bool)
+        vol[2:4, 2:4, :] = True
+        vel = {
+            "vx": np.zeros((6, 6, 8)),
+            "vy": np.zeros((6, 6, 8)),
+            "vz": np.where(vol, 1.0, 0.0),
+            "vx_f": np.zeros((5, 6, 8)),
+            "vy_f": np.zeros((6, 5, 8)),
+            "vz_f": np.where(vol[:, :, :-1] & vol[:, :, 1:], 1.0, 0.0),
+            "vz_in": np.where(vol[:, :, 0], -1.0, 0.0),  # opposite sign to outlet
+            "vz_out": np.where(vol[:, :, -1], 1.0, 0.0),
+        }
+
+        with caplog.at_level(logging.WARNING, logger="stage5_thermal.solver"):
+            fv = s5_solver.resolve_face_velocities(vol, vel)
+
+        assert fv["max_divergence"] < 1e-10
+        assert "relative_divergence" in fv and fv["relative_divergence"] < 1e-10
+        assert any("incompatible inlet/outlet" in r.message for r in caplog.records)
+
+    def test_invalid_tolerances_raise_value_error(self):
+        vol = np.ones((4, 4, 4), dtype=bool)
+        vel = {"vx": np.zeros((4, 4, 4)), "vy": np.zeros((4, 4, 4)), "vz": np.zeros((4, 4, 4))}
+        with pytest.raises(ValueError, match="tol"):
+            s5_solver.resolve_face_velocities(vol, vel, tol=-1e-5)
+        with pytest.raises(ValueError, match="rel_tol"):
+            s5_solver.resolve_face_velocities(vol, vel, rel_tol=-1e-4)
+        with pytest.raises(ValueError, match="rel_tol"):
+            s5_solver.resolve_face_velocities(vol, vel, rel_tol=float("nan"))
+
