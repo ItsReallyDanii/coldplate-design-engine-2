@@ -3,10 +3,9 @@ I/O functions for Stage 6 structural screening.
 """
 
 import os
-import json
 from typing import Dict, Any
 
-from common.io import save_json as _common_save_json
+from common.io import save_json as _common_save_json, save_text as _common_save_text
 from common.path_safety import safe_child_dir
 
 
@@ -37,9 +36,7 @@ def save_candidate_metrics(
     cand_dir.mkdir(parents=True, exist_ok=True)
     
     filepath = cand_dir / 'structural_metrics.json'
-    
-    with open(filepath, 'w') as f:
-        json.dump(metrics, f, indent=2)
+    _common_save_json(metrics, filepath, log_label=None, create_parent=False)
 
 
 def save_comparison_summary(
@@ -68,9 +65,7 @@ def save_comparison_markdown(
         markdown_text: Markdown formatted text
     """
     filepath = os.path.join(output_dir, 'structural_comparison_summary.md')
-    
-    with open(filepath, 'w') as f:
-        f.write(markdown_text)
+    _common_save_text(markdown_text, filepath, log_label=None, create_parent=False)
 
 
 def save_stage6_summary(
