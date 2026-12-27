@@ -469,25 +469,22 @@ def _compute_spreading_proxy(mask: np.ndarray) -> float:
     
     Based on spatial distribution of fluid regions across the domain.
     """
-    if mask.sum() == 0:
-        return 0.0
-    
-    # Compute center of mass for each row
     ny, nx = mask.shape
-    row_centers = []
-    
-    for i in range(ny):
-        row = mask[i, :]
-        if row.sum() > 0:
-            center = np.average(np.arange(nx), weights=row)
-            row_centers.append(center)
-    
-    if len(row_centers) == 0:
+    if ny == 0 or nx == 0:
         return 0.0
-    
+
+    row_sums = mask.sum(axis=1)
+    valid = row_sums > 0
+    if not np.any(valid):
+        return 0.0
+
+    # Compute center of mass for each active row
+    x_coords = np.arange(nx, dtype=np.float64)
+    row_centers = (mask[valid] @ x_coords) / row_sums[valid]
+
     # Low variance in row centers = good spreading
     spreading = 1.0 / (1.0 + np.std(row_centers) / nx)
-    
+
     return float(spreading)
 
 
