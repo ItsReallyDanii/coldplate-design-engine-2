@@ -10,8 +10,7 @@ Proxy metrics are clearly labeled with "_proxy" suffix and documented limitation
 
 import numpy as np
 from scipy import ndimage
-from scipy.spatial.distance import cdist
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 from .schemas import MetricDefinition, MetricResult, MetricCategory
 from .masks import (
     compute_porosity,
@@ -401,21 +400,6 @@ def _compute_tortuosity_proxy(mask: np.ndarray, inlet_side: str, outlet_side: st
     This is a crude approximation based on the straight-line distance
     versus the expected path length through the geometry.
     """
-    ny, nx = mask.shape
-    
-    # Straight-line distance between inlet and outlet centroids
-    if inlet_side == "left" and outlet_side == "right":
-        straight_distance = nx
-    elif inlet_side == "top" and outlet_side == "bottom":
-        straight_distance = ny
-    elif inlet_side == "right" and outlet_side == "left":
-        straight_distance = nx
-    elif inlet_side == "bottom" and outlet_side == "top":
-        straight_distance = ny
-    else:
-        # Diagonal or other
-        straight_distance = np.sqrt(nx**2 + ny**2)
-    
     # Very crude path length proxy: use number of fluid pixels along expected direction
     # This is a heuristic; real tortuosity needs streamline tracing
     porosity = mask.mean()

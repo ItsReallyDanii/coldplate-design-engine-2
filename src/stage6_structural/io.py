@@ -6,6 +6,8 @@ import os
 import json
 from typing import Dict, Any
 
+from common.path_safety import safe_child_dir
+
 
 def save_candidate_metrics(
     output_dir: str,
@@ -20,10 +22,10 @@ def save_candidate_metrics(
         candidate_id: Candidate identifier
         metrics: Metrics dictionary
     """
-    cand_dir = os.path.join(output_dir, candidate_id)
-    os.makedirs(cand_dir, exist_ok=True)
+    cand_dir = safe_child_dir(output_dir, candidate_id)
+    cand_dir.mkdir(parents=True, exist_ok=True)
     
-    filepath = os.path.join(cand_dir, 'structural_metrics.json')
+    filepath = cand_dir / 'structural_metrics.json'
     
     with open(filepath, 'w') as f:
         json.dump(metrics, f, indent=2)
