@@ -443,3 +443,18 @@ class TestOpenFOAMImporterAndGateMapping:
         bad_solver = dict(rec, provenance=dict(rec["provenance"], solver_name="darcy_chtMultiRegionSimpleFoam"))
         with pytest.raises(ValueError, match="disallowed non-NS solver_name"):
             cht_gate.validate_external_cht_candidate(bad_solver, target_pumping_power_w=0.15)
+
+    def test_all_supported_cht_candidates_have_protocol_feature_resolution_specs(self):
+        proto = openfoam_protocol.build_openfoam_cht_protocol(include_high_power_0p50w=True)
+        assert proto["candidates"] == list(cht_gate.CHT_FALSIFICATION_CANDIDATES)
+        for cid in cht_gate.SUPPORTED_CHT_GEOMETRIES:
+            for grid_level in ("coarse", "fine"):
+                spec = openfoam_protocol.generate_openfoam_case_spec(
+                    cid,
+                    0.15,
+                    "unseen_downstream_strip",
+                    grid_level=grid_level,
+                )
+                assert spec["candidate_id"] == cid
+                assert spec["feature_resolution"]["min_cells_per_feature"] >= openfoam_protocol.MIN_CELLS_PER_FEATURE
+

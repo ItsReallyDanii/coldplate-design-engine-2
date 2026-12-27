@@ -1313,9 +1313,66 @@ MIN_CELLS_PER_FEATURE: int = 4
 MIN_REFINEMENT_RATIO: float = 1.5
 
 _STRAIGHT_CHANNEL_SPECS: Dict[str, Dict[str, Any]] = {
-    "straight_ch_10_d50": {"n_channels": 10, "duty_cycle": 0.5},
-    "straight_ch_12_d50": {"n_channels": 12, "duty_cycle": 0.5},
-    "straight_ch_20_d50": {"n_channels": 20, "duty_cycle": 0.5},
+    "straight_ch_10_d50": {
+        "n_channels": 10,
+        "duty_cycle": 0.5,
+        "family": "straight_channel",
+        "require_integer_alignment": True,
+    },
+    "straight_ch_12_d50": {
+        "n_channels": 12,
+        "duty_cycle": 0.5,
+        "family": "straight_channel",
+        "require_integer_alignment": True,
+    },
+    "straight_ch_16_d50": {
+        "n_channels": 16,
+        "duty_cycle": 0.5,
+        "family": "straight_channel",
+        "require_integer_alignment": False,
+    },
+    "straight_ch_20_d50": {
+        "n_channels": 20,
+        "duty_cycle": 0.5,
+        "family": "straight_channel",
+        "require_integer_alignment": True,
+    },
+    "straight_ch_24_d50": {
+        "n_channels": 24,
+        "duty_cycle": 0.5,
+        "family": "straight_channel",
+        "require_integer_alignment": False,
+    },
+    "straight_ch_28_d50": {
+        "n_channels": 28,
+        "duty_cycle": 0.5,
+        "family": "straight_channel",
+        "require_integer_alignment": False,
+    },
+    "straight_ch_32_d50": {
+        "n_channels": 32,
+        "duty_cycle": 0.5,
+        "family": "straight_channel",
+        "require_integer_alignment": False,
+    },
+    "manifold_straight_ch_16_d50": {
+        "n_channels": 16,
+        "duty_cycle": 0.5,
+        "family": "manifold_straight_channel",
+        "require_integer_alignment": False,
+    },
+    "manifold_straight_ch_20_d50": {
+        "n_channels": 20,
+        "duty_cycle": 0.5,
+        "family": "manifold_straight_channel",
+        "require_integer_alignment": True,
+    },
+    "manifold_straight_ch_24_d50": {
+        "n_channels": 24,
+        "duty_cycle": 0.5,
+        "family": "manifold_straight_channel",
+        "require_integer_alignment": False,
+    },
 }
 
 _TPMS_PERIOD_SPECS: Dict[str, Dict[str, Any]] = {
@@ -1399,7 +1456,8 @@ def _inspect_candidate_resolution(
             math.isclose(cells_per_channel_y, round(cells_per_channel_y), rel_tol=1e-9, abs_tol=1e-9)
             and math.isclose(cells_per_fin_y, round(cells_per_fin_y), rel_tol=1e-9, abs_tol=1e-9)
         )
-        if not is_exact_integer:
+        require_int_align = bool(spec.get("require_integer_alignment", True))
+        if require_int_align and not is_exact_integer:
             raise ValueError(
                 f"Candidate '{candidate_id}' on {grid_label} {grid} violates integer channel "
                 f"alignment on axis 'y': ny={ny} across {n_channels} channels (50% duty cycle) "
@@ -1438,14 +1496,14 @@ def _inspect_candidate_resolution(
             "z": float(min(cells_per_baseplate_z, cells_per_fluid_z)),
         }
         return {
-            "family": "straight_channel",
+            "family": str(spec.get("family", "straight_channel")),
             "min_fluid_channel_mm": float(min(fluid_channel_y_mm, fluid_core_z_mm)),
             "min_solid_fin_mm": float(min(solid_fin_y_mm, baseplate_mm)),
             "cells_per_fluid_channel": float(cells_per_channel_y),
             "cells_per_solid_fin": float(cells_per_fin_y),
             "cells_per_feature_by_axis": cells_by_axis,
             "min_cells_per_feature": float(min(cells_by_axis.values())),
-            "integer_channel_aligned": True,
+            "integer_channel_aligned": bool(is_exact_integer),
         }
 
     if candidate_id in _TPMS_PERIOD_SPECS:
@@ -1838,6 +1896,41 @@ def build_openfoam_cht_protocol(
     }
 
 
+def _default_grid_for_candidate(candidate_id: str, grid_level: str) -> tuple[int, int, int]:
+    """Return the default coarse or fine uniform grid for a candidate, scaling up
+    along x/y when fine-pitch or integer-aligned channels require it."""
+    base = DEFAULT_FINE_CELLS if grid_level == "fine" else DEFAULT_COARSE_CELLS
+    if candidate_id not in _STRAIGHT_CHANNEL_SPECS:
+        return base
+    spec = _STRAIGHT_CHANNEL_SPECS[candidate_id]
+    half_periods = round(int(spec["n_channels"]) / float(spec["duty_cycle"]))
+    require_int_align = bool(spec.get("require_integer_alignment", True))
+    min_coarse_ny = MIN_CELLS_PER_FEATURE * half_periods
+
+    def _align_up(ny_val: int) -> int:
+        if not require_int_align or ny_val % half_periods == 0:
+            return ny_val
+        return math.ceil(ny_val / half_periods) * half_periods
+
+    if grid_level == "coarse":
+        ny = _align_up(max(base[1], min_coarse_ny))
+        if ny == base[1]:
+            return base
+        return (max(base[0], ny), ny, base[2])
+
+    coarse_ny = _align_up(max(DEFAULT_COARSE_CELLS[1], min_coarse_ny))
+    min_fine_ny = max(
+        min_coarse_ny,
+        math.ceil(coarse_ny * MIN_REFINEMENT_RATIO / half_periods) * half_periods
+        if coarse_ny > DEFAULT_COARSE_CELLS[1]
+        else base[1],
+    )
+    ny = _align_up(max(base[1], min_fine_ny))
+    if ny == base[1]:
+        return base
+    return (max(base[0], ny), ny, base[2])
+
+
 def generate_openfoam_case_spec(
     candidate_id: str,
     target_pumping_power_w: float,
@@ -1858,7 +1951,7 @@ def generate_openfoam_case_spec(
     selected_grid = (
         grid_cells
         if grid_cells is not None
-        else (DEFAULT_FINE_CELLS if grid_level == "fine" else DEFAULT_COARSE_CELLS)
+        else _default_grid_for_candidate(candidate_id, grid_level)
     )
     grid_info = validate_grid_for_candidates(
         selected_grid,
