@@ -4,33 +4,55 @@ Performs sanity checks on 3D geometry to assess mesh readiness.
 """
 
 import numpy as np
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 from scipy import ndimage
 
 
-def check_connectivity(volume: np.ndarray) -> Dict[str, Any]:
+def _largest_component_stats(labeled: np.ndarray, num_components: int) -> Tuple[int, float]:
+    """Compute largest component voxel count and fraction in one O(N) pass."""
+    if num_components <= 0:
+        return 0, 0
+
+    counts = np.bincount(labeled.ravel())[1:]
+    if counts.size == 0:
+        return 0, 0
+
+    total_voxels = int(counts.sum())
+    if total_voxels <= 0:
+        return 0, 0
+
+    largest_component_size = int(counts.max())
+    largest_component_fraction = largest_component_size / total_voxels
+    return largest_component_size, largest_component_fraction
+
+
+def check_connectivity(
+    volume: np.ndarray,
+    labeled_fluid: Optional[Tuple[np.ndarray, int]] = None,
+) -> Dict[str, Any]:
     """Check connectivity of fluid regions.
     
     Args:
         volume: 3D binary array (1=fluid, 0=solid)
+        labeled_fluid: Optional pre-computed (labeled, num_components) tuple
+            from scipy.ndimage.label(volume > 0)
         
     Returns:
         Dictionary with connectivity metrics
     """
     # Label connected components in fluid region
-    labeled, num_components = ndimage.label(volume)
-    
-    # Find largest component
-    if num_components > 0:
-        component_sizes = [np.sum(labeled == i) for i in range(1, num_components + 1)]
-        largest_component_size = max(component_sizes)
-        largest_component_fraction = largest_component_size / np.sum(volume)
+    if labeled_fluid is None:
+        labeled, num_components = ndimage.label(volume > 0)
     else:
-        largest_component_size = 0
-        largest_component_fraction = 0
-    
+        labeled, num_components = labeled_fluid
+
+    # Find largest component in O(N)
+    largest_component_size, largest_component_fraction = _largest_component_stats(
+        labeled, num_components
+    )
+
     return {
-        'num_fluid_components': num_components,
+        'num_fluid_components': int(num_components),
         'largest_component_size': largest_component_size,
         'largest_component_fraction': largest_component_fraction,
         'is_connected': num_components == 1,
@@ -52,17 +74,13 @@ def check_solid_connectivity(volume: np.ndarray) -> Dict[str, Any]:
     # Label connected components in solid region
     labeled, num_components = ndimage.label(solid_volume)
     
-    # Find largest component
-    if num_components > 0:
-        component_sizes = [np.sum(labeled == i) for i in range(1, num_components + 1)]
-        largest_component_size = max(component_sizes)
-        largest_component_fraction = largest_component_size / np.sum(solid_volume)
-    else:
-        largest_component_size = 0
-        largest_component_fraction = 0
+    # Find largest component in O(N)
+    largest_component_size, largest_component_fraction = _largest_component_stats(
+        labeled, num_components
+    )
     
     return {
-        'num_solid_components': num_components,
+        'num_solid_components': int(num_components),
         'largest_solid_component_size': largest_component_size,
         'largest_solid_component_fraction': largest_component_fraction,
         'solid_is_connected': num_components == 1,
@@ -130,24 +148,33 @@ def check_bounding_box(volume: np.ndarray, voxel_size: float = 0.25) -> Dict[str
     }
 
 
-def check_inlet_outlet_connectivity(volume: np.ndarray) -> Dict[str, Any]:
+def check_inlet_outlet_connectivity(
+    volume: np.ndarray,
+    labeled_fluid: Optional[Tuple[np.ndarray, int]] = None,
+) -> Dict[str, Any]:
     """Verify that inlet (axis-2 index 0) and outlet (axis-2 index -1) faces
     are connected through a continuous fluid path.
 
     Args:
         volume: 3D binary array (1=fluid, 0=solid)
+        labeled_fluid: Optional pre-computed (labeled, num_components) tuple
+            from scipy.ndimage.label(volume > 0)
 
     Returns:
         Dictionary with inlet/outlet connectivity metrics
     """
-    fluid = (volume > 0)
-    inlet_fluid = int(np.sum(fluid[:, :, 0]))
-    outlet_fluid = int(np.sum(fluid[:, :, -1]))
+    if labeled_fluid is None:
+        labeled, num_components = ndimage.label(volume > 0)
+    else:
+        labeled, num_components = labeled_fluid
 
-    labeled, num_components = ndimage.label(fluid)
+    inlet_slice = labeled[:, :, 0]
+    outlet_slice = labeled[:, :, -1]
+    inlet_fluid = int(np.count_nonzero(inlet_slice))
+    outlet_fluid = int(np.count_nonzero(outlet_slice))
 
-    inlet_labels = set(np.unique(labeled[:, :, 0])) - {0}
-    outlet_labels = set(np.unique(labeled[:, :, -1])) - {0}
+    inlet_labels = set(np.unique(inlet_slice)) - {0}
+    outlet_labels = set(np.unique(outlet_slice)) - {0}
     shared_labels = inlet_labels & outlet_labels
 
     inlet_outlet_connected = len(shared_labels) > 0
@@ -195,15 +222,18 @@ def validate_geometry(
     if results['porosity'] <= 0 or results['porosity'] >= 1:
         errors.append(f"Invalid porosity: {results['porosity']}")
     
+    # Label fluid once and reuse across connectivity checks
+    labeled_fluid = ndimage.label(volume > 0)
+
     # Check connectivity
-    connectivity = check_connectivity(volume)
+    connectivity = check_connectivity(volume, labeled_fluid=labeled_fluid)
     results['connectivity'] = connectivity
     
     if require_connected and not connectivity['is_connected']:
         errors.append(f"Fluid region not connected ({connectivity['num_fluid_components']} components)")
 
     # Check inlet-to-outlet connectivity
-    io_connectivity = check_inlet_outlet_connectivity(volume)
+    io_connectivity = check_inlet_outlet_connectivity(volume, labeled_fluid=labeled_fluid)
     results['inlet_outlet_connectivity'] = io_connectivity
 
     if require_inlet_outlet_connected and not io_connectivity['is_single_continuous_path']:
