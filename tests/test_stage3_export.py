@@ -1,10 +1,8 @@
 """Tests for Stage 3 export functionality."""
 
-import pytest
 import numpy as np
 import os
 import sys
-import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 

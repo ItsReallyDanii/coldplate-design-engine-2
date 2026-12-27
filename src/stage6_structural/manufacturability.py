@@ -10,7 +10,7 @@ Implements geometry-based manufacturability screening including:
 """
 
 import numpy as np
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any
 from scipy import ndimage
 
 
