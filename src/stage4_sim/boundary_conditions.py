@@ -5,6 +5,8 @@ Boundary conditions for Stage 4 flow simulation.
 import numpy as np
 from typing import Dict, Any, Tuple, Optional
 
+from .compare import DEFAULT_MAX_PRESSURE_DROP_PA
+
 
 def apply_pressure_boundary_conditions(
     shape: Tuple[int, int, int],
@@ -40,7 +42,8 @@ def get_matched_boundary_conditions(
     mode: str = 'fixed_pressure_drop',
     target_pumping_power_w: Optional[float] = None,
     reference_pressure_drop_pa: float = 1000.0,
-    outlet_pressure_pa: float = 101325.0
+    outlet_pressure_pa: float = 101325.0,
+    max_pressure_drop_pa: Optional[float] = DEFAULT_MAX_PRESSURE_DROP_PA,
 ) -> Dict[str, Any]:
     """
     Get matched boundary conditions for fair comparison across candidates.
@@ -58,6 +61,8 @@ def get_matched_boundary_conditions(
             for 'equal_pumping_power' mode; defaults to 1.0 W if omitted in that mode)
         reference_pressure_drop_pa: Reference pressure drop in Pa for linear solve
         outlet_pressure_pa: Outlet reference pressure in Pa
+        max_pressure_drop_pa: Maximum allowable pressure drop ceiling in Pa for
+            'equal_pumping_power' mode (default: 30000.0 Pa; pass None to disable cap)
 
     Returns:
         Dictionary with matched boundary conditions
@@ -72,6 +77,14 @@ def get_matched_boundary_conditions(
         raise ValueError(
             f"reference_pressure_drop_pa must be positive, got {reference_pressure_drop_pa}"
         )
+
+    validated_max_dp: Optional[float] = None
+    if max_pressure_drop_pa is not None:
+        validated_max_dp = float(max_pressure_drop_pa)
+        if validated_max_dp <= 0:
+            raise ValueError(
+                f"max_pressure_drop_pa must be positive, got {validated_max_dp}"
+            )
 
     bc: Dict[str, Any] = {
         'inlet_pressure_pa': outlet_pressure_pa + reference_pressure_drop_pa,
@@ -92,6 +105,7 @@ def get_matched_boundary_conditions(
                 f"target_pumping_power_w must be positive, got {power_w}"
             )
         bc['target_pumping_power_w'] = power_w
+        bc['max_pressure_drop_pa'] = validated_max_dp
 
     return bc
 
@@ -99,7 +113,8 @@ def get_matched_boundary_conditions(
 def get_equal_pumping_power_boundary_conditions(
     target_pumping_power_w: float = 1.0,
     reference_pressure_drop_pa: float = 1000.0,
-    outlet_pressure_pa: float = 101325.0
+    outlet_pressure_pa: float = 101325.0,
+    max_pressure_drop_pa: Optional[float] = DEFAULT_MAX_PRESSURE_DROP_PA,
 ) -> Dict[str, Any]:
     """Convenience helper for equal-pumping-power matched boundary conditions."""
     return get_matched_boundary_conditions(
@@ -107,4 +122,5 @@ def get_equal_pumping_power_boundary_conditions(
         target_pumping_power_w=target_pumping_power_w,
         reference_pressure_drop_pa=reference_pressure_drop_pa,
         outlet_pressure_pa=outlet_pressure_pa,
+        max_pressure_drop_pa=max_pressure_drop_pa,
     )

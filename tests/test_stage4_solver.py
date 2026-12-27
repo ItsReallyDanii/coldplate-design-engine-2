@@ -180,6 +180,81 @@ class TestBoundaryConditions:
         
         assert abs(computed_dp - bc['pressure_drop_pa']) < 1e-6
 
+    def test_equal_power_default_max_pressure_drop(self):
+        """Equal-power BCs default to 30000.0 Pa max_pressure_drop_pa."""
+        bc1 = boundary_conditions.get_matched_boundary_conditions(
+            mode='equal_pumping_power',
+            target_pumping_power_w=1.0,
+        )
+        bc2 = boundary_conditions.get_equal_pumping_power_boundary_conditions(
+            target_pumping_power_w=1.0,
+        )
+
+        assert bc1['max_pressure_drop_pa'] == 30000.0
+        assert bc2['max_pressure_drop_pa'] == 30000.0
+
+        # Fixed-pressure-drop mode does not inject max_pressure_drop_pa
+        bc_fixed = boundary_conditions.get_matched_boundary_conditions()
+        assert 'max_pressure_drop_pa' not in bc_fixed
+
+    @pytest.mark.parametrize("invalid_cap", [0.0, -1.0, -30000.0])
+    def test_invalid_non_positive_max_pressure_drop_rejected(self, invalid_cap):
+        """Non-positive max_pressure_drop_pa values raise ValueError."""
+        with pytest.raises(ValueError, match="max_pressure_drop_pa must be positive"):
+            boundary_conditions.get_matched_boundary_conditions(
+                mode='equal_pumping_power',
+                target_pumping_power_w=1.0,
+                max_pressure_drop_pa=invalid_cap,
+            )
+        with pytest.raises(ValueError, match="max_pressure_drop_pa must be positive"):
+            boundary_conditions.get_equal_pumping_power_boundary_conditions(
+                target_pumping_power_w=1.0,
+                max_pressure_drop_pa=invalid_cap,
+            )
+
+    def test_max_pressure_drop_none_opt_out_and_legacy_bc(self):
+        """max_pressure_drop_pa=None and omitted legacy key disable cap enforcement."""
+        volume = np.zeros((10, 10, 20), dtype=np.uint8)
+        volume[2:8, 2:8, :] = 1
+        grid = mesh_or_grid.setup_simulation_grid(volume, voxel_size_mm=0.25)
+
+        bc_uncapped = boundary_conditions.get_equal_pumping_power_boundary_conditions(
+            target_pumping_power_w=0.1,
+            max_pressure_drop_pa=None,
+        )
+        assert bc_uncapped['max_pressure_drop_pa'] is None
+        res_uncapped = solver.run_flow_simulation(grid, bc_uncapped, solver_params={'tol': 1e-4, 'max_iter': 1000})
+        scaling_uncapped = res_uncapped['pumping_power_scaling']
+        assert scaling_uncapped['max_pressure_drop_pa'] is None
+        assert scaling_uncapped['exceeds_max_pressure_drop'] is False
+        assert scaling_uncapped['pressure_cap_feasible'] is True
+
+        # Legacy BC dictionary omitting max_pressure_drop_pa
+        legacy_bc = dict(bc_uncapped)
+        del legacy_bc['max_pressure_drop_pa']
+        res_legacy = solver.run_flow_simulation(grid, legacy_bc, solver_params={'tol': 1e-4, 'max_iter': 1000})
+        scaling_legacy = res_legacy['pumping_power_scaling']
+        assert scaling_legacy['max_pressure_drop_pa'] is None
+        assert scaling_legacy['exceeds_max_pressure_drop'] is False
+        assert scaling_legacy['pressure_cap_feasible'] is True
+
+    def test_low_resistance_straight_channel_is_pressure_cap_feasible(self):
+        """A low-resistance straight channel at moderate equal power is feasible under 30 kPa."""
+        volume = np.zeros((10, 10, 20), dtype=np.uint8)
+        volume[1:9, 1:9, :] = 1
+        grid = mesh_or_grid.setup_simulation_grid(volume, voxel_size_mm=0.25)
+
+        bc = boundary_conditions.get_equal_pumping_power_boundary_conditions(
+            target_pumping_power_w=0.15,
+        )
+        res = solver.run_flow_simulation(grid, bc, solver_params={'tol': 1e-4, 'max_iter': 1000})
+        scaling = res['pumping_power_scaling']
+
+        assert scaling['max_pressure_drop_pa'] == 30000.0
+        assert scaling['scaled_pressure_drop_pa'] <= 30000.0
+        assert scaling['exceeds_max_pressure_drop'] is False
+        assert scaling['pressure_cap_feasible'] is True
+
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])

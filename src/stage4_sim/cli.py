@@ -141,7 +141,8 @@ def run_full_simulation(
     output_dir: Path,
     top_k: int = None,
     bc_mode: str = 'fixed_pressure_drop',
-    target_pumping_power_w: float = None
+    target_pumping_power_w: float = None,
+    max_pressure_drop_pa: float = compare.DEFAULT_MAX_PRESSURE_DROP_PA,
 ):
     """
     Run full Stage 4 simulation on Stage 3 outputs.
@@ -152,6 +153,7 @@ def run_full_simulation(
         top_k: Number of top candidates to simulate (None = all)
         bc_mode: Boundary condition mode ('fixed_pressure_drop' or 'equal_pumping_power')
         target_pumping_power_w: Target hydraulic pumping power in Watts (for equal_pumping_power mode)
+        max_pressure_drop_pa: Maximum allowable pressure drop ceiling in Pa (for equal_pumping_power mode; None = uncapped)
     """
     print("=== Stage 4 Simulation ===\n")
     
@@ -177,11 +179,16 @@ def run_full_simulation(
     bc = boundary_conditions.get_matched_boundary_conditions(
         mode=bc_mode,
         target_pumping_power_w=target_pumping_power_w,
+        max_pressure_drop_pa=max_pressure_drop_pa,
     )
     print(f"Boundary conditions:")
     print(f"  Mode: {bc['bc_mode']}")
     if bc['bc_mode'] == 'equal_pumping_power':
         print(f"  Target pumping power: {bc['target_pumping_power_w']} W (reference ΔP: {bc['reference_pressure_drop_pa']} Pa)")
+        if bc.get('max_pressure_drop_pa') is not None:
+            print(f"  Max pressure drop cap: {bc['max_pressure_drop_pa']} Pa")
+        else:
+            print("  Max pressure drop cap: uncapped")
     else:
         print(f"  Pressure drop: {bc['pressure_drop_pa']} Pa")
     print(f"  Fluid: water (ρ={bc['fluid_density_kg_m3']} kg/m³, μ={bc['fluid_viscosity_pa_s']} Pa·s)")
@@ -218,6 +225,14 @@ def run_full_simulation(
         R = metric_results['simulated_quantities']['hydraulic_resistance']['hydraulic_resistance_pa_s_m3']
         P_pump = metric_results['simulated_quantities']['pumping_power']['pumping_power_w']
         print(f"  ΔP: {dp:.2f} Pa, Q: {Q:.4f} L/min, P_pump: {P_pump:.4f} W, R: {R:.2e} Pa·s/m³")
+
+        scaling = sim_result.get('pumping_power_scaling', {})
+        if scaling.get('exceeds_max_pressure_drop'):
+            cap_pa = scaling.get('max_pressure_drop_pa')
+            print(
+                f"  WARNING: Candidate {candidate_id} exceeds max pressure drop cap "
+                f"({dp:.2f} Pa > {cap_pa:.2f} Pa) [INFEASIBLE]"
+            )
         
         # Save results
         result = {
@@ -241,6 +256,7 @@ def run_full_simulation(
                 'top_k': top_k,
                 'bc_mode': bc['bc_mode'],
                 'target_pumping_power_w': bc.get('target_pumping_power_w'),
+                'max_pressure_drop_pa': bc.get('max_pressure_drop_pa'),
             }
         )
         provenance.save_provenance(prov, output_dir / candidate_id / "provenance.json")
@@ -270,7 +286,14 @@ def run_full_simulation(
     candidate_ids = [r['candidate_id'] for r in results]
     io.save_run_manifest(
         output_dir,
-        {'mode': 'full', 'top_k': top_k, 'stage3_dir': str(stage3_dir)},
+        {
+            'mode': 'full',
+            'top_k': top_k,
+            'stage3_dir': str(stage3_dir),
+            'bc_mode': bc['bc_mode'],
+            'target_pumping_power_w': bc.get('target_pumping_power_w'),
+            'max_pressure_drop_pa': bc.get('max_pressure_drop_pa'),
+        },
         candidate_ids,
         git_sha=provenance.get_git_sha()
     )
@@ -323,6 +346,15 @@ Examples:
         default=None,
         help='Target hydraulic pumping power in Watts (implies equal_pumping_power mode)'
     )
+    run_parser.add_argument(
+        '--max-pressure-drop',
+        type=float,
+        default=compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+        help=(
+            'Maximum allowable pressure drop ceiling in Pa for equal_pumping_power mode '
+            f'(default: {compare.DEFAULT_MAX_PRESSURE_DROP_PA})'
+        )
+    )
     
     args = parser.parse_args()
     
@@ -335,6 +367,7 @@ Examples:
             args.top_k,
             bc_mode=args.bc_mode,
             target_pumping_power_w=args.target_pumping_power,
+            max_pressure_drop_pa=args.max_pressure_drop,
         )
     else:
         parser.print_help()
