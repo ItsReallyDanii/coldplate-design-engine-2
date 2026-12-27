@@ -4,9 +4,31 @@ Fair comparison of Stage 4 simulation results across candidates.
 Ensures matched conditions and honest relative ranking.
 """
 
+import math
 import subprocess
 import numpy as np
 from typing import Any
+
+
+def is_finite_number(val: Any) -> bool:
+    """Return True iff val is a real number (not bool) and math.isfinite."""
+    if isinstance(val, (bool, np.bool_)):
+        return False
+    if isinstance(val, (int, float, np.integer, np.floating)):
+        return math.isfinite(float(val))
+    return False
+
+
+def _coerce_float(val: Any) -> float | None:
+    """Coerce a value to float, returning None if missing and NaN for bool/non-numeric."""
+    if val is None:
+        return None
+    if isinstance(val, (bool, np.bool_)):
+        return float("nan")
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return float("nan")
 
 
 # Locked matched-power and two-regime screening defaults
@@ -90,6 +112,7 @@ def _extract_hydraulic_record(result: dict[str, Any]) -> dict[str, Any]:
         dp_pa = sim_q.get("pressure_drop", {}).get("pressure_drop_pa")
     if dp_pa is None:
         dp_pa = flow_q.get("pressure_drop", {}).get("pressure_drop_pa")
+    dp_pa_f = _coerce_float(dp_pa)
 
     # Flow rate (m^3/s and LPM)
     q_m3_s = result.get("flow_rate_m3_s", result.get("Q_m3_s"))
@@ -103,19 +126,38 @@ def _extract_hydraulic_record(result: dict[str, Any]) -> dict[str, Any]:
     if q_lpm is None:
         q_lpm = flow_q.get("flow_rate", {}).get("flow_rate_lpm")
 
-    if q_m3_s is None and q_lpm is not None:
-        q_m3_s = float(q_lpm) / 60000.0
-    elif q_lpm is None and q_m3_s is not None:
-        q_lpm = float(q_m3_s) * 60000.0
+    q_m3_s_f = _coerce_float(q_m3_s)
+    q_lpm_f = _coerce_float(q_lpm)
+    if q_m3_s_f is None and q_lpm_f is not None:
+        q_m3_s_f = q_lpm_f / 60000.0
+    elif q_lpm_f is None and q_m3_s_f is not None:
+        q_lpm_f = q_m3_s_f * 60000.0
 
     # Wetted area (cm^2)
     wetted_area_cm2 = result.get("wetted_area_cm2")
     if wetted_area_cm2 is None:
         wetted_area_cm2 = geom_q.get("wetted_area_cm2")
+    wetted_area_f = _coerce_float(wetted_area_cm2)
 
-    p_pump_w = None
-    if dp_pa is not None and q_m3_s is not None:
-        p_pump_w = compute_pumping_power_w(float(dp_pa), flow_rate_m3_s=float(q_m3_s))
+    # Pumping power (W): preserve explicitly supplied non-finite pumping_power_w
+    raw_p_pump_w = result.get("pumping_power_w")
+    if raw_p_pump_w is None:
+        pp_sim = sim_q.get("pumping_power")
+        if isinstance(pp_sim, dict):
+            raw_p_pump_w = pp_sim.get("pumping_power_w")
+    if raw_p_pump_w is None:
+        pp_flow = flow_q.get("pumping_power")
+        if isinstance(pp_flow, dict):
+            raw_p_pump_w = pp_flow.get("pumping_power_w")
+    raw_p_pump_f = _coerce_float(raw_p_pump_w)
+
+    p_pump_w: float | None = None
+    if raw_p_pump_f is not None and not is_finite_number(raw_p_pump_f):
+        p_pump_w = raw_p_pump_f
+    elif dp_pa_f is not None and q_m3_s_f is not None:
+        p_pump_w = compute_pumping_power_w(dp_pa_f, flow_rate_m3_s=q_m3_s_f)
+    elif raw_p_pump_f is not None:
+        p_pump_w = raw_p_pump_f
 
     evidence_tier = (
         result.get("evidence_tier")
@@ -126,11 +168,11 @@ def _extract_hydraulic_record(result: dict[str, Any]) -> dict[str, Any]:
     return {
         "candidate_id": candidate_id,
         "family": result.get("family", "unknown"),
-        "pressure_drop_pa": float(dp_pa) if dp_pa is not None else None,
-        "flow_rate_m3_s": float(q_m3_s) if q_m3_s is not None else None,
-        "flow_rate_lpm": float(q_lpm) if q_lpm is not None else None,
+        "pressure_drop_pa": dp_pa_f,
+        "flow_rate_m3_s": q_m3_s_f,
+        "flow_rate_lpm": q_lpm_f,
         "pumping_power_w": p_pump_w,
-        "wetted_area_cm2": float(wetted_area_cm2) if wetted_area_cm2 is not None else None,
+        "wetted_area_cm2": wetted_area_f,
         "evidence_tier": evidence_tier,
     }
 
@@ -170,14 +212,29 @@ def verify_matched_pumping_power(
 
         if p_pump_w is None or dp_pa is None or q_lpm is None:
             cand_violations.append("missing_hydraulic_quantities")
+        elif not (is_finite_number(dp_pa) and is_finite_number(q_lpm) and is_finite_number(p_pump_w)):
+            non_finite_fields = [
+                name for name, val in (
+                    ("pressure_drop_pa", dp_pa),
+                    ("flow_rate_lpm", q_lpm),
+                    ("pumping_power_w", p_pump_w),
+                )
+                if not is_finite_number(val)
+            ]
+            cand_violations.append(
+                f"non_finite_hydraulic_quantities ({', '.join(non_finite_fields)})"
+            )
         else:
             rel_error = abs(p_pump_w - target_pumping_power_w) / max(target_pumping_power_w, 1e-12)
-            max_rel_error = max(max_rel_error, rel_error)
-            if rel_error > tolerance:
-                cand_violations.append(
-                    f"pumping_power_out_of_tolerance ({p_pump_w:.4f} W vs {target_pumping_power_w:.4f} W, err={rel_error*100:.2f}%)"
-                )
-            if dp_pa > max_pressure_drop_pa:
+            if not is_finite_number(rel_error):
+                cand_violations.append("non_finite_pumping_power_rel_error")
+            else:
+                max_rel_error = max(max_rel_error, rel_error)
+                if not (is_finite_number(tolerance) and rel_error <= tolerance):
+                    cand_violations.append(
+                        f"pumping_power_out_of_tolerance ({p_pump_w:.4f} W vs {target_pumping_power_w:.4f} W, err={rel_error*100:.2f}%)"
+                    )
+            if not (is_finite_number(max_pressure_drop_pa) and dp_pa <= max_pressure_drop_pa):
                 cand_violations.append(
                     f"exceeds_dp_max ({dp_pa:.2f} Pa > {max_pressure_drop_pa:.2f} Pa)"
                 )
@@ -191,8 +248,16 @@ def verify_matched_pumping_power(
             "flow_rate_lpm": q_lpm,
             "pumping_power_w": p_pump_w,
             "pumping_power_rel_error": rel_error,
-            "within_power_tolerance": (rel_error is not None and rel_error <= tolerance),
-            "within_dp_ceiling": (dp_pa is not None and dp_pa <= max_pressure_drop_pa),
+            "within_power_tolerance": (
+                is_finite_number(rel_error)
+                and is_finite_number(tolerance)
+                and (rel_error <= tolerance)
+            ),
+            "within_dp_ceiling": (
+                is_finite_number(dp_pa)
+                and is_finite_number(max_pressure_drop_pa)
+                and (dp_pa <= max_pressure_drop_pa)
+            ),
             "passed": len(cand_violations) == 0,
             "violations": cand_violations,
         })
@@ -263,6 +328,7 @@ def evaluate_two_regime_hydraulic_screen(
 
     surviving: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
+    has_non_finite = False
 
     for raw in results:
         rec = _extract_hydraulic_record(raw)
@@ -275,18 +341,24 @@ def evaluate_two_regime_hydraulic_screen(
 
         if dp_pa is None or q_lpm is None or p_pump_w is None:
             reasons.append("missing_hydraulic_quantities")
+        elif not (is_finite_number(dp_pa) and is_finite_number(q_lpm) and is_finite_number(p_pump_w)):
+            reasons.append("non_finite_hydraulic_quantities")
+            has_non_finite = True
         else:
             rel_err = abs(p_pump_w - target_pumping_power_w) / max(target_pumping_power_w, 1e-12)
-            if rel_err > pumping_power_tolerance:
+            if not (is_finite_number(rel_err) and is_finite_number(pumping_power_tolerance) and rel_err <= pumping_power_tolerance):
                 reasons.append("pumping_power_mismatch")
-            if dp_pa > max_pressure_drop_pa:
+            if not (is_finite_number(max_pressure_drop_pa) and dp_pa <= max_pressure_drop_pa):
                 reasons.append("exceeds_dp_max")
-            if q_lpm < min_flow_rate_lpm:
+            if not (is_finite_number(min_flow_rate_lpm) and q_lpm >= min_flow_rate_lpm):
                 reasons.append("flow_starvation")
 
         if wetted is None:
             reasons.append("missing_wetted_area")
-        elif wetted <= min_wetted_area_cm2:
+        elif not is_finite_number(wetted):
+            reasons.append("non_finite_wetted_area")
+            has_non_finite = True
+        elif not (is_finite_number(min_wetted_area_cm2) and wetted > min_wetted_area_cm2):
             reasons.append("low_wetted_area")
 
         entry = {
@@ -300,7 +372,7 @@ def evaluate_two_regime_hydraulic_screen(
             rejected.append(entry)
 
     # Sort surviving candidates by flow rate descending (higher hydraulic capacity first)
-    surviving.sort(key=lambda x: -(x["flow_rate_lpm"] or 0.0))
+    surviving.sort(key=lambda x: -(x["flow_rate_lpm"] if is_finite_number(x["flow_rate_lpm"]) else float("-inf")))
 
     return {
         "commit": commit or _get_git_commit(),
@@ -319,7 +391,7 @@ def evaluate_two_regime_hydraulic_screen(
         "n_rejected": len(rejected),
         "surviving_candidates": surviving,
         "rejected_candidates": rejected,
-        "verdict": "PASS" if len(surviving) > 0 and power_check["matched"] else "FAIL",
+        "verdict": "PASS" if len(surviving) > 0 and power_check["matched"] and not has_non_finite else "FAIL",
     }
 
 
@@ -395,7 +467,7 @@ def verify_matched_conditions(
 
     if modes[0] == 'equal_pumping_power':
         targets = [r['boundary_conditions'].get('target_pumping_power_w') for r in results]
-        if any(t is None for t in targets) or not all(
+        if any(t is None or not is_finite_number(t) for t in targets) or not all(
             abs(float(t) - float(targets[0])) <= pumping_power_rel_tol * max(abs(float(targets[0])), 1e-15)
             for t in targets
         ):

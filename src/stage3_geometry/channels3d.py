@@ -213,30 +213,37 @@ def generate_pin_fin_3d(
     nx_pins = int(params.get('nx_pins', 5))
     ny_pins = int(params.get('ny_pins', 5))
     
-    # Create 3D volume (start with all fluid)
-    volume = np.ones((nz, ny, nx), dtype=np.uint8)
+    # Create 2D cross-section mask (start with all fluid)
+    mask_2d = np.ones((ny, nx), dtype=np.uint8)
     
     # Calculate pin spacing
     x_pitch = nx / (nx_pins + 1)
     y_pitch = ny / (ny_pins + 1)
     radius_sq = (pin_diameter_px / 2.0) ** 2
     
-    # Place pins
+    # Place cylindrical pin cross-sections onto the 2D mask
     for i in range(nx_pins):
+        pin_x = int((i + 1) * x_pitch)
+        x0 = max(0, pin_x - pin_diameter_px)
+        x1 = min(nx, pin_x + pin_diameter_px)
+        if x0 >= x1:
+            continue
+        dx = np.arange(x0, x1) - pin_x
+        dx_sq = dx * dx
+
         for j in range(ny_pins):
-            pin_x = int((i + 1) * x_pitch)
             pin_y = int((j + 1) * y_pitch)
-            
-            # Create cylindrical pin (same cross-section through all Z)
-            for z in range(nz):
-                for y in range(max(0, pin_y - pin_diameter_px), 
-                              min(ny, pin_y + pin_diameter_px)):
-                    for x in range(max(0, pin_x - pin_diameter_px), 
-                                  min(nx, pin_x + pin_diameter_px)):
-                        dx = x - pin_x
-                        dy = y - pin_y
-                        if dx*dx + dy*dy <= radius_sq:
-                            volume[z, y, x] = 0  # Solid
+            y0 = max(0, pin_y - pin_diameter_px)
+            y1 = min(ny, pin_y + pin_diameter_px)
+            if y0 >= y1:
+                continue
+            dy = np.arange(y0, y1) - pin_y
+            dy_sq = dy * dy
+            circle = (dy_sq[:, None] + dx_sq[None, :]) <= radius_sq
+            mask_2d[y0:y1, x0:x1][circle] = 0  # Solid
+
+    # Broadcast 2D cross-section across all Z slices as a writable, contiguous 3D array
+    volume = np.broadcast_to(mask_2d[None, :, :], (nz, ny, nx)).copy()
     
     metadata = {
         'type': '3d_pin_fin',
