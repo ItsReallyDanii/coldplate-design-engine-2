@@ -1,7 +1,5 @@
 """Tests for Stage 2 sampler and optimization."""
 
-import pytest
-import numpy as np
 import sys
 import os
 
@@ -64,7 +62,7 @@ class TestRandomSearchSampler:
         objective = create_default_objective()
         
         sampler = RandomSearchSampler(search_space, objective, seed=42)
-        results = sampler.run(budget=5)
+        sampler.run(budget=5)
         
         best = sampler.get_best(k=3)
         
@@ -155,7 +153,7 @@ class TestGeneticOptimizer:
             population_size=3
         )
         
-        results = optimizer.run(budget=5)
+        optimizer.run(budget=5)
         best = optimizer.get_best(k=3)
         
         assert len(best) <= 3
@@ -189,7 +187,6 @@ class TestGeneticOptimizer:
         optimizer = GeneticOptimizer(search_space, objective, seed=42, population_size=5)
         
         individual = optimizer.create_individual()
-        original_params = individual["params"].copy()
         
         mutated = optimizer.mutate(individual)
         

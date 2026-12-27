@@ -1,11 +1,9 @@
 """Tests for Stage 3 export functionality."""
 
-import pytest
 import numpy as np
 import os
 import struct
 import sys
-import tempfile
 import time
 import warnings
 from unittest.mock import patch

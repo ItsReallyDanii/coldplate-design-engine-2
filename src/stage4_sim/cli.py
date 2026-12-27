@@ -14,6 +14,7 @@ import time
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from common.path_safety import safe_child_dir
 from stage4_sim import (
     load_geometry,
     mesh_or_grid,
@@ -101,7 +102,7 @@ def run_smoke_test():
             candidate_id, candidate, sim_result, metric_results,
             bc, grid, {'mode': 'smoke'}
         )
-        provenance.save_provenance(prov, output_dir / candidate_id / "provenance.json")
+        provenance.save_provenance(prov, safe_child_dir(output_dir, candidate_id) / "provenance.json")
         
         print()
     
@@ -243,7 +244,7 @@ def run_full_simulation(
                 'target_pumping_power_w': bc.get('target_pumping_power_w'),
             }
         )
-        provenance.save_provenance(prov, output_dir / candidate_id / "provenance.json")
+        provenance.save_provenance(prov, safe_child_dir(output_dir, candidate_id) / "provenance.json")
         
         print()
     
