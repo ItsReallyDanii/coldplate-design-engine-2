@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 
 from common.provenance import get_git_sha
+from ._pressure_cap import extract_candidate_pressure_cap_status
 
 
 def create_stage5_provenance(
@@ -29,51 +30,7 @@ def create_stage5_provenance(
         Provenance dictionary
     """
     solver_info = candidate.get('solver_info', {})
-    scaling = (
-        solver_info.get('pumping_power_scaling', {})
-        if isinstance(solver_info, dict)
-        else {}
-    )
-    if not isinstance(scaling, dict):
-        scaling = {}
-
-    max_dp_pa = candidate.get('max_pressure_drop_pa')
-    if max_dp_pa is None:
-        max_dp_pa = scaling.get('max_pressure_drop_pa')
-    if max_dp_pa is None:
-        max_dp_pa = (
-            candidate.get('metrics', {})
-            .get('simulated_quantities', {})
-            .get('pressure_drop', {})
-            .get('max_pressure_drop_pa')
-        )
-    if max_dp_pa is not None:
-        max_dp_pa = float(max_dp_pa)
-
-    raw_exceeds = candidate.get('exceeds_max_pressure_drop')
-    if raw_exceeds is None:
-        raw_exceeds = scaling.get('exceeds_max_pressure_drop')
-    if raw_exceeds is None:
-        raw_exceeds = (
-            candidate.get('metrics', {})
-            .get('simulated_quantities', {})
-            .get('pressure_drop', {})
-            .get('exceeds_max_pressure_drop')
-        )
-
-    raw_feasible = candidate.get('pressure_cap_feasible')
-    if raw_feasible is None:
-        raw_feasible = scaling.get('pressure_cap_feasible')
-    if raw_feasible is None:
-        raw_feasible = (
-            candidate.get('metrics', {})
-            .get('simulated_quantities', {})
-            .get('pressure_drop', {})
-            .get('pressure_cap_feasible')
-        )
-
-    exceeds_max_dp = bool((raw_exceeds is True) or (raw_feasible is False))
-    pressure_cap_feasible = not exceeds_max_dp
+    cap_status = extract_candidate_pressure_cap_status(candidate)
 
     record = {
         'timestamp': datetime.now(timezone.utc).isoformat(),
@@ -85,9 +42,9 @@ def create_stage5_provenance(
             'candidate_id': candidate['candidate_id'],
             'provenance': candidate.get('provenance', {}),
             'flow_converged': solver_info.get('converged', False) if isinstance(solver_info, dict) else False,
-            'max_pressure_drop_pa': max_dp_pa,
-            'exceeds_max_pressure_drop': exceeds_max_dp,
-            'pressure_cap_feasible': pressure_cap_feasible,
+            'max_pressure_drop_pa': cap_status['max_pressure_drop_pa'],
+            'exceeds_max_pressure_drop': cap_status['exceeds_max_pressure_drop'],
+            'pressure_cap_feasible': cap_status['pressure_cap_feasible'],
             'stage4_metrics': candidate.get('metrics', {})
         },
         'thermal_simulation': {

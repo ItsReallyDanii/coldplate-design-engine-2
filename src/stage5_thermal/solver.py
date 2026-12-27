@@ -79,6 +79,153 @@ def _single_thread_blas() -> Iterator[None]:
                 pass
 
 
+def _extract_active_fluid_masks(
+    fluid: np.ndarray,
+    require_through_flow: bool,
+) -> Tuple[np.ndarray, np.ndarray, set, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Extract 6-connected active fluid components and interior/boundary face masks.
+
+    When ``require_through_flow`` is True, selects only components connecting
+    both inlet (z=0) and outlet (z=-1) (intersection). When False, selects
+    components connected to either inlet or outlet (union).
+    """
+    nx, ny, nz = fluid.shape
+    structure = ndimage.generate_binary_structure(3, 1)  # 6-connected
+    labeled, n_comp = ndimage.label(fluid, structure=structure)
+    if n_comp > 0:
+        inlet_labels = set(np.unique(labeled[:, :, 0])) - {0}
+        outlet_labels = set(np.unique(labeled[:, :, -1])) - {0}
+        selected_labels = (
+            inlet_labels & outlet_labels if require_through_flow else inlet_labels | outlet_labels
+        )
+        if selected_labels:
+            active = np.isin(labeled, list(selected_labels))
+        else:
+            active = np.zeros_like(fluid, dtype=bool)
+    else:
+        selected_labels = set()
+        active = np.zeros_like(fluid, dtype=bool)
+
+    fx_mask = active[:-1, :, :] & active[1:, :, :] if nx > 1 else np.zeros((0, ny, nz), dtype=bool)
+    fy_mask = active[:, :-1, :] & active[:, 1:, :] if ny > 1 else np.zeros((nx, 0, nz), dtype=bool)
+    fz_mask = active[:, :, :-1] & active[:, :, 1:] if nz > 1 else np.zeros((nx, ny, 0), dtype=bool)
+    in_mask = active[:, :, 0]
+    out_mask = active[:, :, -1]
+
+    return active, labeled, selected_labels, fx_mask, fy_mask, fz_mask, in_mask, out_mask
+
+
+def _compute_face_divergence(
+    vx_f: np.ndarray,
+    vy_f: np.ndarray,
+    vz_f: np.ndarray,
+    vz_in: np.ndarray,
+    vz_out: np.ndarray,
+    shape: Tuple[int, int, int],
+) -> np.ndarray:
+    """Compute discrete finite-volume flux divergence on a 3D staggered grid."""
+    nx, ny, nz = shape
+    div = np.zeros(shape, dtype=np.float64)
+    if nx > 1:
+        div[:-1, :, :] += vx_f
+        div[1:, :, :] -= vx_f
+    if ny > 1:
+        div[:, :-1, :] += vy_f
+        div[:, 1:, :] -= vy_f
+    if nz > 1:
+        div[:, :, :-1] += vz_f
+        div[:, :, 1:] -= vz_f
+    div[:, :, 0] -= vz_in
+    div[:, :, -1] += vz_out
+    return div
+
+
+def _build_interior_graph_laplacian_triplets(
+    active: np.ndarray,
+    fx_mask: np.ndarray,
+    fy_mask: np.ndarray,
+    fz_mask: np.ndarray,
+) -> Tuple[np.ndarray, list, list, list, np.ndarray]:
+    """Build compact active-cell indexing and interior graph Laplacian off-diagonal triplets."""
+    nx, ny, nz = active.shape
+    n_active = int(np.sum(active))
+    active_id = np.full((nx, ny, nz), -1, dtype=np.int64)
+    active_id[active] = np.arange(n_active, dtype=np.int64)
+
+    row_parts: list = []
+    col_parts: list = []
+    val_parts: list = []
+    diag = np.zeros(n_active, dtype=np.float64)
+
+    face_pairs = []
+    if nx > 1:
+        face_pairs.append((fx_mask, active_id[:-1, :, :], active_id[1:, :, :]))
+    if ny > 1:
+        face_pairs.append((fy_mask, active_id[:, :-1, :], active_id[:, 1:, :]))
+    if nz > 1:
+        face_pairs.append((fz_mask, active_id[:, :, :-1], active_id[:, :, 1:]))
+
+    for mask_f, id_lo, id_hi in face_pairs:
+        if not np.any(mask_f):
+            continue
+        u = id_lo[mask_f]
+        v = id_hi[mask_f]
+        ones = np.ones_like(u, dtype=np.float64)
+        row_parts.extend([u, v])
+        col_parts.extend([v, u])
+        val_parts.extend([-ones, -ones])
+        np.add.at(diag, u, 1.0)
+        np.add.at(diag, v, 1.0)
+
+    return active_id, row_parts, col_parts, val_parts, diag
+
+
+def _solve_projection_poisson(
+    L: sparse.csr_matrix,
+    rhs_phi: np.ndarray,
+    active: np.ndarray,
+    direct_threshold: int,
+    cg_rtol: float,
+) -> np.ndarray:
+    """Solve an SPD fluid-only projection Poisson system and scatter onto the 3D grid."""
+    n_active = L.shape[0]
+    if n_active <= direct_threshold:
+        phi_active = splinalg.spsolve(L, rhs_phi)
+    else:
+        diag_l = L.diagonal()
+        inv_diag = np.where(diag_l > 1e-30, 1.0 / diag_l, 1.0)
+        M = splinalg.LinearOperator(L.shape, matvec=lambda x: inv_diag * x)
+        phi_active, info = splinalg.cg(
+            L, rhs_phi, rtol=cg_rtol, atol=0.0, maxiter=5000, M=M
+        )
+        if info != 0 or not np.all(np.isfinite(phi_active)):
+            phi_active = splinalg.spsolve(L, rhs_phi)
+
+    phi = np.zeros(active.shape, dtype=np.float64)
+    phi[active] = phi_active
+    return phi
+
+
+def _subtract_interior_face_gradient(
+    vx_f: np.ndarray,
+    vy_f: np.ndarray,
+    vz_f: np.ndarray,
+    phi: np.ndarray,
+    fx_mask: np.ndarray,
+    fy_mask: np.ndarray,
+    fz_mask: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Project interior fluid-fluid face velocities by subtracting grad(phi)."""
+    nx, ny, nz = phi.shape
+    if nx > 1:
+        vx_f = np.where(fx_mask, vx_f - (phi[1:, :, :] - phi[:-1, :, :]), 0.0)
+    if ny > 1:
+        vy_f = np.where(fy_mask, vy_f - (phi[:, 1:, :] - phi[:, :-1, :]), 0.0)
+    if nz > 1:
+        vz_f = np.where(fz_mask, vz_f - (phi[:, :, 1:] - phi[:, :, :-1]), 0.0)
+    return vx_f, vy_f, vz_f
+
+
 def compute_conservative_face_velocities(
     volume: np.ndarray,
     velocity: Dict[str, np.ndarray],
@@ -117,79 +264,25 @@ def compute_conservative_face_velocities(
     vz = np.asarray(velocity['vz'], dtype=np.float64)
 
     # Keep only fluid components connected to inlet (z=0) or outlet (z=-1)
-    structure = ndimage.generate_binary_structure(3, 1)  # 6-connected
-    labeled, n_comp = ndimage.label(fluid, structure=structure)
-    if n_comp > 0:
-        inlet_labels = set(np.unique(labeled[:, :, 0])) - {0}
-        outlet_labels = set(np.unique(labeled[:, :, -1])) - {0}
-        connected_labels = inlet_labels | outlet_labels
-        if connected_labels:
-            active = np.isin(labeled, list(connected_labels))
-        else:
-            active = np.zeros_like(fluid, dtype=bool)
-    else:
-        active = np.zeros_like(fluid, dtype=bool)
+    active, _, _, fx_mask, fy_mask, fz_mask, in_mask, out_mask = _extract_active_fluid_masks(
+        fluid, require_through_flow=False
+    )
 
-    # Interior fluid-fluid face masks and interpolated velocities
-    fx_mask = active[:-1, :, :] & active[1:, :, :] if nx > 1 else np.zeros((0, ny, nz), dtype=bool)
-    fy_mask = active[:, :-1, :] & active[:, 1:, :] if ny > 1 else np.zeros((nx, 0, nz), dtype=bool)
-    fz_mask = active[:, :, :-1] & active[:, :, 1:] if nz > 1 else np.zeros((nx, ny, 0), dtype=bool)
-
+    # Interior fluid-fluid face interpolated velocities
     vx_f = np.where(fx_mask, 0.5 * (vx[:-1, :, :] + vx[1:, :, :]), 0.0) if nx > 1 else np.zeros((0, ny, nz))
     vy_f = np.where(fy_mask, 0.5 * (vy[:, :-1, :] + vy[:, 1:, :]), 0.0) if ny > 1 else np.zeros((nx, 0, nz))
     vz_f = np.where(fz_mask, 0.5 * (vz[:, :, :-1] + vz[:, :, 1:]), 0.0) if nz > 1 else np.zeros((nx, ny, 0))
 
-    in_mask = active[:, :, 0]
-    out_mask = active[:, :, -1]
     vz_in = np.where(in_mask, vz[:, :, 0], 0.0)
     vz_out = np.where(out_mask, vz[:, :, -1], 0.0)
 
-    def _compute_div() -> np.ndarray:
-        div = np.zeros((nx, ny, nz), dtype=np.float64)
-        if nx > 1:
-            div[:-1, :, :] += vx_f
-            div[1:, :, :] -= vx_f
-        if ny > 1:
-            div[:, :-1, :] += vy_f
-            div[:, 1:, :] -= vy_f
-        if nz > 1:
-            div[:, :, :-1] += vz_f
-            div[:, :, 1:] -= vz_f
-        div[:, :, 0] -= vz_in
-        div[:, :, -1] += vz_out
-        return div
-
-    div0 = _compute_div()
+    div0 = _compute_face_divergence(vx_f, vy_f, vz_f, vz_in, vz_out, (nx, ny, nz))
     n_active = int(np.sum(active))
 
     if n_active > 0 and float(np.max(np.abs(div0[active]))) > 1e-12:
-        # Map active fluid cells to compact 0..n_active-1 indices
-        active_id = np.full((nx, ny, nz), -1, dtype=np.int64)
-        active_id[active] = np.arange(n_active, dtype=np.int64)
-
-        row_parts = []
-        col_parts = []
-        val_parts = []
-        diag = np.zeros(n_active, dtype=np.float64)
-
-        def _add_laplacian_faces(mask_f: np.ndarray, id_lo: np.ndarray, id_hi: np.ndarray) -> None:
-            if not np.any(mask_f):
-                return
-            u = id_lo[mask_f]
-            v = id_hi[mask_f]
-            ones = np.ones_like(u, dtype=np.float64)
-            row_parts.extend([u, v])
-            col_parts.extend([v, u])
-            val_parts.extend([-ones, -ones])
-            np.add.at(diag, u, 1.0)
-            np.add.at(diag, v, 1.0)
-
-        if nx > 1:
-            _add_laplacian_faces(fx_mask, active_id[:-1, :, :], active_id[1:, :, :])
-        if ny > 1:
-            _add_laplacian_faces(fy_mask, active_id[:, :-1, :], active_id[:, 1:, :])
-        if nz > 1:
-            _add_laplacian_faces(fz_mask, active_id[:, :, :-1], active_id[:, :, 1:])
+        active_id, row_parts, col_parts, val_parts, diag = _build_interior_graph_laplacian_triplets(
+            active, fx_mask, fy_mask, fz_mask
+        )
 
         # Inlet and outlet ghost Dirichlet phi=0 contributions
         if np.any(in_mask):
@@ -208,29 +301,18 @@ def compute_conservative_face_velocities(
         ).tocsr()
         rhs_phi = -div0[active]
 
-        if n_active <= direct_threshold:
-            phi_active = splinalg.spsolve(L, rhs_phi)
-        else:
-            inv_diag = np.where(diag > 1e-30, 1.0 / diag, 1.0)
-            M = splinalg.LinearOperator(L.shape, matvec=lambda x: inv_diag * x)
-            phi_active, info = splinalg.cg(L, rhs_phi, rtol=tol, atol=0.0, maxiter=5000, M=M)
-            if info != 0 or not np.all(np.isfinite(phi_active)):
-                phi_active = splinalg.spsolve(L, rhs_phi)
-
-        phi = np.zeros((nx, ny, nz), dtype=np.float64)
-        phi[active] = phi_active
+        phi = _solve_projection_poisson(
+            L, rhs_phi, active, direct_threshold=direct_threshold, cg_rtol=tol
+        )
 
         # Project face velocities: v' = v - grad(phi)
-        if nx > 1:
-            vx_f = np.where(fx_mask, vx_f - (phi[1:, :, :] - phi[:-1, :, :]), 0.0)
-        if ny > 1:
-            vy_f = np.where(fy_mask, vy_f - (phi[:, 1:, :] - phi[:, :-1, :]), 0.0)
-        if nz > 1:
-            vz_f = np.where(fz_mask, vz_f - (phi[:, :, 1:] - phi[:, :, :-1]), 0.0)
+        vx_f, vy_f, vz_f = _subtract_interior_face_gradient(
+            vx_f, vy_f, vz_f, phi, fx_mask, fy_mask, fz_mask
+        )
         vz_in = np.where(in_mask, vz_in - phi[:, :, 0], 0.0)
         vz_out = np.where(out_mask, vz_out + phi[:, :, -1], 0.0)
 
-    div_after = _compute_div()
+    div_after = _compute_face_divergence(vx_f, vy_f, vz_f, vz_in, vz_out, (nx, ny, nz))
     max_div = float(np.max(np.abs(div_after[active]))) if n_active > 0 else 0.0
 
     return {
@@ -242,31 +324,6 @@ def compute_conservative_face_velocities(
         'active_fluid': active,
         'max_divergence': max_div
     }
-
-
-def _compute_face_divergence(
-    vx_f: np.ndarray,
-    vy_f: np.ndarray,
-    vz_f: np.ndarray,
-    vz_in: np.ndarray,
-    vz_out: np.ndarray,
-    shape: Tuple[int, int, int],
-) -> np.ndarray:
-    """Compute discrete finite-volume flux divergence on a 3D staggered grid."""
-    nx, ny, nz = shape
-    div = np.zeros(shape, dtype=np.float64)
-    if nx > 1:
-        div[:-1, :, :] += vx_f
-        div[1:, :, :] -= vx_f
-    if ny > 1:
-        div[:, :-1, :] += vy_f
-        div[:, 1:, :] -= vy_f
-    if nz > 1:
-        div[:, :, :-1] += vz_f
-        div[:, :, 1:] -= vz_f
-    div[:, :, 0] -= vz_in
-    div[:, :, -1] += vz_out
-    return div
 
 
 def _solve_neumann_interior_cleanup(
@@ -286,34 +343,10 @@ def _solve_neumann_interior_cleanup(
     updating only interior fluid-fluid faces. One node per through-flow component
     is symmetrically pinned to zero so the graph Laplacian is strictly SPD.
     """
-    nx, ny, nz = active.shape
     n_active = int(np.sum(active))
-    active_id = np.full((nx, ny, nz), -1, dtype=np.int64)
-    active_id[active] = np.arange(n_active, dtype=np.int64)
-
-    row_parts = []
-    col_parts = []
-    val_parts = []
-    diag = np.zeros(n_active, dtype=np.float64)
-
-    def _add_laplacian_faces(mask_f: np.ndarray, id_lo: np.ndarray, id_hi: np.ndarray) -> None:
-        if not np.any(mask_f):
-            return
-        u = id_lo[mask_f]
-        v = id_hi[mask_f]
-        ones = np.ones_like(u, dtype=np.float64)
-        row_parts.extend([u, v])
-        col_parts.extend([v, u])
-        val_parts.extend([-ones, -ones])
-        np.add.at(diag, u, 1.0)
-        np.add.at(diag, v, 1.0)
-
-    if nx > 1:
-        _add_laplacian_faces(fx_mask, active_id[:-1, :, :], active_id[1:, :, :])
-    if ny > 1:
-        _add_laplacian_faces(fy_mask, active_id[:, :-1, :], active_id[:, 1:, :])
-    if nz > 1:
-        _add_laplacian_faces(fz_mask, active_id[:, :, :-1], active_id[:, :, 1:])
+    active_id, row_parts, col_parts, val_parts, diag = _build_interior_graph_laplacian_triplets(
+        active, fx_mask, fy_mask, fz_mask
+    )
 
     pin_ids = np.array(
         [int(active_id[labeled == lbl][0]) for lbl in sorted(through_labels)],
@@ -339,22 +372,9 @@ def _solve_neumann_interior_cleanup(
     rhs_phi = -div0[active]
     rhs_phi[pin_ids] = 0.0
 
-    if n_active <= direct_threshold:
-        phi_active = splinalg.spsolve(L, rhs_phi)
-    else:
-        diag_l = L.diagonal()
-        inv_diag = np.where(diag_l > 1e-30, 1.0 / diag_l, 1.0)
-        M = splinalg.LinearOperator(L.shape, matvec=lambda x: inv_diag * x)
-        cg_rtol = min(tol * 1e-2, 1e-12)
-        phi_active, info = splinalg.cg(
-            L, rhs_phi, rtol=cg_rtol, atol=0.0, maxiter=5000, M=M
-        )
-        if info != 0 or not np.all(np.isfinite(phi_active)):
-            phi_active = splinalg.spsolve(L, rhs_phi)
-
-    phi = np.zeros((nx, ny, nz), dtype=np.float64)
-    phi[active] = phi_active
-    return phi
+    return _solve_projection_poisson(
+        L, rhs_phi, active, direct_threshold=direct_threshold, cg_rtol=min(tol * 1e-2, 1e-12)
+    )
 
 
 def resolve_face_velocities(
@@ -424,25 +444,9 @@ def resolve_face_velocities(
         copied[key] = arr
 
     # Keep only 6-connected fluid components connecting inlet (z=0) to outlet (z=-1)
-    structure = ndimage.generate_binary_structure(3, 1)
-    labeled, n_comp = ndimage.label(fluid, structure=structure)
-    if n_comp > 0:
-        inlet_labels = set(np.unique(labeled[:, :, 0])) - {0}
-        outlet_labels = set(np.unique(labeled[:, :, -1])) - {0}
-        through_labels = inlet_labels & outlet_labels
-        if through_labels:
-            active = np.isin(labeled, list(through_labels))
-        else:
-            active = np.zeros_like(fluid, dtype=bool)
-    else:
-        through_labels = set()
-        active = np.zeros_like(fluid, dtype=bool)
-
-    fx_mask = active[:-1, :, :] & active[1:, :, :] if nx > 1 else np.zeros((0, ny, nz), dtype=bool)
-    fy_mask = active[:, :-1, :] & active[:, 1:, :] if ny > 1 else np.zeros((nx, 0, nz), dtype=bool)
-    fz_mask = active[:, :, :-1] & active[:, :, 1:] if nz > 1 else np.zeros((nx, ny, 0), dtype=bool)
-    in_mask = active[:, :, 0]
-    out_mask = active[:, :, -1]
+    active, labeled, through_labels, fx_mask, fy_mask, fz_mask, in_mask, out_mask = (
+        _extract_active_fluid_masks(fluid, require_through_flow=True)
+    )
 
     # Enforce zero normal velocity on all solid-fluid faces and disconnected pockets
     vx_f = np.where(fx_mask, copied['vx_f'], 0.0) if nx > 1 else copied['vx_f']
@@ -495,12 +499,9 @@ def resolve_face_velocities(
             tol=tol,
             direct_threshold=direct_threshold,
         )
-        if nx > 1:
-            vx_f = np.where(fx_mask, vx_f - (phi[1:, :, :] - phi[:-1, :, :]), 0.0)
-        if ny > 1:
-            vy_f = np.where(fy_mask, vy_f - (phi[:, 1:, :] - phi[:, :-1, :]), 0.0)
-        if nz > 1:
-            vz_f = np.where(fz_mask, vz_f - (phi[:, :, 1:] - phi[:, :, :-1]), 0.0)
+        vx_f, vy_f, vz_f = _subtract_interior_face_gradient(
+            vx_f, vy_f, vz_f, phi, fx_mask, fy_mask, fz_mask
+        )
 
         div_after = _compute_face_divergence(vx_f, vy_f, vz_f, vz_in, vz_out, (nx, ny, nz))
         max_div = float(np.max(np.abs(div_after[active])))
