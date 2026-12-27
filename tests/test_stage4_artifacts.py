@@ -6,7 +6,6 @@ unclamped convective heat transfer coefficients under calibrated Darcy flow.
 """
 
 import json
-import os
 import re
 import sys
 from pathlib import Path

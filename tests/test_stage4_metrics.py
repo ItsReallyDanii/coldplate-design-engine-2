@@ -7,7 +7,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from stage4_sim import mesh_or_grid, solver, boundary_conditions, metrics, compare
+from stage4_sim import mesh_or_grid, boundary_conditions, metrics, compare
 
 
 class TestMetrics:

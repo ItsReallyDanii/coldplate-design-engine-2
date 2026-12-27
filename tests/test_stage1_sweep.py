@@ -1,7 +1,6 @@
 """Tests for Stage 1 sweep runner."""
 
 import pytest
-import numpy as np
 import sys
 from pathlib import Path
 import tempfile
@@ -132,7 +131,7 @@ class TestSweepRunner:
     
     def test_sweep_saves_masks(self, minimal_sweep_config):
         """Test sweep saves mask files."""
-        results = run_sweep(minimal_sweep_config, verbose=False)
+        run_sweep(minimal_sweep_config, verbose=False)
         
         masks_dir = Path(minimal_sweep_config.output_dir) / "masks"
         assert masks_dir.exists()
@@ -206,7 +205,7 @@ class TestSweepRunner:
             num_samples_per_config=2  # Multiple samples
         )
         
-        results = run_sweep(config, verbose=False)
+        run_sweep(config, verbose=False)
         
         # Load masks and verify they're different
         masks_dir = Path(config.output_dir) / "masks"

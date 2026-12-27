@@ -7,7 +7,6 @@ mechanical load cases for structural screening.
 
 import os
 import json
-import numpy as np
 from typing import Dict, Any, List, Optional
 
 
@@ -182,30 +181,4 @@ def define_thermal_load_case(
         'description': 'Thermal expansion from temperature field',
         'label': 'ANALYTICAL',
         'method': 'simplified_thermal_strain'
-    }
-
-
-def define_combined_load_case(
-    pressure_load: Dict[str, Any],
-    thermal_load: Dict[str, Any]
-) -> Dict[str, Any]:
-    """
-    Define combined pressure + thermal load case.
-    
-    LABEL: ANALYTICAL (superposition approximation)
-    
-    Args:
-        pressure_load: Pressure load case
-        thermal_load: Thermal load case
-        
-    Returns:
-        Combined load case dictionary
-    """
-    return {
-        'type': 'combined_pressure_thermal',
-        'pressure_load': pressure_load,
-        'thermal_load': thermal_load,
-        'description': 'Combined pressure and thermal loading',
-        'label': 'ANALYTICAL',
-        'method': 'linear_superposition_approximation'
     }

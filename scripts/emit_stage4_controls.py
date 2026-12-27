@@ -42,8 +42,6 @@ from stage4_sim import (
     solver,
     boundary_conditions,
     metrics,
-    io,
-    provenance as prov_mod,
 )
 
 # Grid settings: identical to existing full-run candidates
