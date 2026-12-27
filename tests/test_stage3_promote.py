@@ -38,6 +38,33 @@ def _reference_pin_fin_3d_scalar(params, resolution):
     return volume
 
 
+def _reference_tpms_3d_meshgrid(params, height_mm, resolution, field_fn, geometry_type):
+    """Meshgrid reference implementation matching the original 3D TPMS logic."""
+    nx = ny = nz = resolution
+    threshold = params.get('threshold', 0.0)
+    wavelength_px = params.get('wavelength_px', 20.0)
+
+    x = np.linspace(0, 2 * np.pi * nx / wavelength_px, nx)
+    y = np.linspace(0, 2 * np.pi * ny / wavelength_px, ny)
+    z = np.linspace(0, 2 * np.pi * nz / wavelength_px, nz)
+    X, Y, Z = np.meshgrid(x, y, z, indexing='ij')
+
+    field = field_fn(X, Y, Z)
+    volume = (field > threshold).astype(np.uint8)
+    volume = np.transpose(volume, (2, 1, 0))
+
+    metadata = {
+        'type': geometry_type,
+        'threshold': threshold,
+        'wavelength_px': wavelength_px,
+        'porosity': float(np.mean(volume)),
+        'height_mm': height_mm,
+        'resolution': resolution,
+        'dimensions': {'nx': nx, 'ny': ny, 'nz': nz},
+    }
+    return volume, metadata
+
+
 class TestChannelPromotion:
     """Test 3D promotion for channel families."""
     
@@ -223,6 +250,83 @@ class TestTPMSPromotion:
         assert np.any(volume == 1)
         assert metadata['type'] == '3d_primitive_tpms'
         assert 'porosity' in metadata
+
+    def test_tpms_3d_matches_meshgrid_reference(self):
+        """Broadcasted 1D-trig TPMS generators match meshgrid reference bit-for-bit."""
+        generators = [
+            (
+                tpms3d.generate_gyroid_3d,
+                lambda X, Y, Z: (
+                    np.sin(X) * np.cos(Y)
+                    + np.sin(Y) * np.cos(Z)
+                    + np.sin(Z) * np.cos(X)
+                ),
+                '3d_gyroid_tpms',
+            ),
+            (
+                tpms3d.generate_diamond_3d,
+                lambda X, Y, Z: (
+                    np.sin(X) * np.sin(Y) * np.sin(Z)
+                    + np.sin(X) * np.cos(Y) * np.cos(Z)
+                    + np.cos(X) * np.sin(Y) * np.cos(Z)
+                    + np.cos(X) * np.cos(Y) * np.sin(Z)
+                ),
+                '3d_diamond_tpms',
+            ),
+            (
+                tpms3d.generate_primitive_3d,
+                lambda X, Y, Z: np.cos(X) + np.cos(Y) + np.cos(Z),
+                '3d_primitive_tpms',
+            ),
+        ]
+        cases = [
+            ({}, 2.0, 20),
+            ({'threshold': 0.0, 'wavelength_px': 20.0}, 2.0, 32),
+            ({'threshold': -0.15, 'wavelength_px': 15.5}, 2.5, 36),
+            ({'threshold': 0.35, 'wavelength_px': 11.75}, 1.5, 29),
+        ]
+        grid_config = {'nx': 100, 'ny': 100, 'dx': 0.0001, 'dy': 0.0001}
+
+        for gen_fn, ref_field_fn, geometry_type in generators:
+            for params, height_mm, resolution in cases:
+                expected_vol, expected_meta = _reference_tpms_3d_meshgrid(
+                    params, height_mm, resolution, ref_field_fn, geometry_type
+                )
+                volume, metadata = gen_fn(
+                    params, grid_config, height_mm=height_mm, resolution=resolution
+                )
+
+                assert volume.shape == (resolution, resolution, resolution)
+                assert volume.dtype == np.uint8
+                assert volume.flags.c_contiguous
+                assert volume.flags.writeable
+                assert np.array_equal(volume, expected_vol)
+                assert metadata == expected_meta
+
+    def test_tpms_3d_fast_on_100_cubed(self):
+        """Broadcasted 1D-trig TPMS generators run quickly on a 100^3 grid."""
+        params = {'threshold': -0.15, 'wavelength_px': 15.5}
+        grid_config = {'nx': 100, 'ny': 100, 'dx': 0.0001, 'dy': 0.0001}
+
+        for name, gen_fn in (
+            ('gyroid', tpms3d.generate_gyroid_3d),
+            ('diamond', tpms3d.generate_diamond_3d),
+            ('primitive', tpms3d.generate_primitive_3d),
+        ):
+            # Warm up once, then time
+            gen_fn(params, grid_config, resolution=100)
+
+            t0 = time.perf_counter()
+            volume, metadata = gen_fn(params, grid_config, resolution=100)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+            assert volume.shape == (100, 100, 100)
+            assert volume.dtype == np.uint8
+            assert volume.flags.c_contiguous
+            assert metadata['resolution'] == 100
+            assert elapsed_ms < 50.0, (
+                f"Expected {name} < 50 ms on 100^3 grid, took {elapsed_ms:.2f} ms"
+            )
 
 
 class TestCandidatePromotion:
