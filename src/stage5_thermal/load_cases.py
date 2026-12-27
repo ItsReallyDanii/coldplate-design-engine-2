@@ -10,7 +10,6 @@ Loads:
 import os
 import csv
 import json
-import math
 import numpy as np
 from pathlib import Path
 from typing import Dict, List, Any, Tuple, Optional
@@ -569,22 +568,20 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
     height_mm = metadata.get('height_mm', 2.0)
     resolution = int(metadata.get('resolution', 50))
     
-    grid_config = {}  # Not used by stage3_geometry generators
-    
     if 'diamond' in geom_type:
         # Diamond TPMS
         volume, _ = tpms3d.generate_diamond_3d(
-            params, grid_config, height_mm, resolution
+            params, height_mm, resolution
         )
     elif 'gyroid' in geom_type:
         # Gyroid TPMS
         volume, _ = tpms3d.generate_gyroid_3d(
-            params, grid_config, height_mm, resolution
+            params, height_mm, resolution
         )
     elif 'primitive' in geom_type:
         # Primitive TPMS
         volume, _ = tpms3d.generate_primitive_3d(
-            params, grid_config, height_mm, resolution
+            params, height_mm, resolution
         )
     elif 'uniform_channel' in geom_type:
         # Stage 4 G5 negative control: all-fluid duct
@@ -604,17 +601,17 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
     elif 'straight' in geom_type:
         # 3D straight channel baseline
         volume, _ = channels3d.generate_straight_channel_3d(
-            params, grid_config, height_mm, resolution
+            params, height_mm, resolution
         )
     elif 'serpentine' in geom_type:
         # 3D serpentine channel baseline
         volume, _ = channels3d.generate_serpentine_channel_3d(
-            params, grid_config, height_mm, resolution
+            params, height_mm, resolution
         )
     elif 'pin_fin' in geom_type or 'pinfin' in geom_type:
         # 3D pin-fin baseline
         volume, _ = channels3d.generate_pin_fin_3d(
-            params, grid_config, height_mm, resolution
+            params, height_mm, resolution
         )
     else:
         raise ValueError(f"Unsupported geometry type: {raw_type}")

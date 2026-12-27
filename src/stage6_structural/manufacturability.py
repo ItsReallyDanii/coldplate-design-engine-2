@@ -167,8 +167,7 @@ def check_unsupported_regions(
 
 
 def check_trapped_volumes(
-    volume: np.ndarray,
-    voxel_size_mm: float
+    volume: np.ndarray
 ) -> Dict[str, Any]:
     """
     Check for trapped internal volumes (cannot be reached for powder removal).
@@ -180,7 +179,6 @@ def check_trapped_volumes(
     
     Args:
         volume: Boolean volume array (True=fluid, False=solid)
-        voxel_size_mm: Voxel size in mm
         
     Returns:
         Trapped volume check results
@@ -243,7 +241,7 @@ def run_all_manufacturability_checks(
     wall_check = check_minimum_wall_thickness(volume, voxel_size_mm, min_wall_mm)
     feature_check = check_minimum_feature_size(volume, voxel_size_mm, min_feature_mm)
     unsupported_check = check_unsupported_regions(volume, voxel_size_mm, max_unsupported_mm)
-    trapped_check = check_trapped_volumes(volume, voxel_size_mm)
+    trapped_check = check_trapped_volumes(volume)
     
     # Aggregate pass/fail
     all_checks = [wall_check, feature_check, unsupported_check, trapped_check]

@@ -43,7 +43,6 @@ def _generate_tpms_3d(
 
 def generate_gyroid_3d(
     params: Dict[str, Any],
-    grid_config: Dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
@@ -59,7 +58,6 @@ def generate_gyroid_3d(
 
 def generate_diamond_3d(
     params: Dict[str, Any],
-    grid_config: Dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
@@ -80,7 +78,6 @@ def generate_diamond_3d(
 
 def generate_primitive_3d(
     params: Dict[str, Any],
-    grid_config: Dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
