@@ -4,7 +4,7 @@ import json
 import numpy as np
 import pandas as pd
 from pathlib import Path
-from typing import List, Dict, Any
+from typing import List
 from .schemas import EvaluationResult, SweepManifest
 
 
@@ -39,19 +39,6 @@ def save_evaluation_result(result: EvaluationResult, output_path: str) -> None:
     """
     with open(output_path, 'w') as f:
         json.dump(result.to_dict(), f, indent=2)
-
-
-def load_evaluation_result(input_path: str) -> Dict[str, Any]:
-    """Load evaluation result from JSON file.
-    
-    Args:
-        input_path: Input file path (.json)
-        
-    Returns:
-        Evaluation result dictionary
-    """
-    with open(input_path, 'r') as f:
-        return json.load(f)
 
 
 def save_metrics_csv(results: List[EvaluationResult], output_path: str) -> None:

@@ -23,34 +23,45 @@
     },
     "flow_rate_m3_s": {
       "values": [
-        7.6047070078216464e-06,
-        8.0534638131711e-06
+        4.461999792779009e-06,
+        4.701906824433484e-06
       ],
       "ranking": [
         1,
         0
       ],
       "best_candidate": "candidate_02_diamond_2d_s1045",
-      "best_value": 8.0534638131711e-06,
-      "worst_value": 7.6047070078216464e-06,
-      "mean": 7.829085410496373e-06,
-      "std": 2.2437840267472667e-07,
+      "best_value": 4.701906824433484e-06,
+      "worst_value": 4.461999792779009e-06,
+      "mean": 4.581953308606247e-06,
+      "std": 1.1995351582723753e-07,
       "label": "SIMULATED"
     },
     "hydraulic_resistance_pa_s_m3": {
       "values": [
-        131497505.29132457,
-        124170173.62945646
+        224114757.15851232,
+        212679671.74583185
       ],
       "ranking": [
         1,
         0
       ],
       "best_candidate": "candidate_02_diamond_2d_s1045",
-      "best_value": 124170173.62945646,
-      "worst_value": 131497505.29132457,
-      "mean": 127833839.46039051,
-      "std": 3663665.830934055,
+      "best_value": 212679671.74583185,
+      "worst_value": 224114757.15851232,
+      "mean": 218397214.4521721,
+      "std": 5717542.706340238,
+      "label": "SIMULATED"
+    },
+    "pumping_power_w": {
+      "values": [
+        0.0044619997927790095,
+        0.004701906824433485
+      ],
+      "min_value": 0.0044619997927790095,
+      "max_value": 0.004701906824433485,
+      "mean": 0.004581953308606247,
+      "std": 0.0001199535158272376,
       "label": "SIMULATED"
     },
     "porosity": {
@@ -66,6 +77,13 @@
   "matched_conditions": {
     "matched": true,
     "mismatches": [],
-    "verification": "PASS"
+    "verification": "PASS",
+    "bc_mode": "fixed_pressure_drop",
+    "pumping_power_rel_tol": 0.005,
+    "pumping_power_w_values": [
+      0.0044619997927790095,
+      0.004701906824433485
+    ],
+    "pumping_power_max_rel_diff": 0.05235911749774047
   }
 }
