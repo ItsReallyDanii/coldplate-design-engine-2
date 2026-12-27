@@ -272,7 +272,9 @@ def run_two_regime_cli(
     cht_decision = None
     if external_cht_json:
         with open(external_cht_json, "r") as f:
-            external_payload = json.load(f)
+            external_payload = json.load(
+                f, parse_constant=load_cases._reject_non_finite_json_constant
+            )
         if isinstance(external_payload, dict):
             external_candidates = external_payload.get("candidates", [])
         elif isinstance(external_payload, list):

@@ -4,11 +4,13 @@ Comparison framework for Stage 5 thermal validation.
 Compares candidates under matched thermal boundary conditions.
 """
 
+import math
 import subprocess
 import numpy as np
 from typing import Dict, List, Any, Optional, Tuple
 
 from stage4_sim import compare as stage4_compare
+from stage4_sim.compare import is_finite_number, _coerce_float
 from . import load_cases
 
 # Strictly separated evidence tiers
@@ -162,10 +164,17 @@ def verify_comparison_preconditions(
                 "Target pumping power mismatch: some candidates specify "
                 "target_pumping_power_w while others do not"
             )
+        elif any(not is_finite_number(t) for t in target_powers):
+            errors.append(
+                f"Non-finite target_pumping_power_w detected across candidates: {target_powers}"
+            )
         else:
             ref_target = target_powers[0]
             for r, tp in zip(results, target_powers):
-                if abs(tp - ref_target) > pumping_power_rel_tol * max(abs(ref_target), 1e-15):
+                if not (
+                    is_finite_number(pumping_power_rel_tol)
+                    and abs(tp - ref_target) <= pumping_power_rel_tol * max(abs(ref_target), 1e-15)
+                ):
                     errors.append(
                         f"Target pumping power mismatch: "
                         f"{results[0].get('candidate_id')}={ref_target} W vs "
@@ -175,10 +184,20 @@ def verify_comparison_preconditions(
 
             # Also verify measured pumping power matches target when present
             measured_powers = [_extract_measured_pumping_power(r) for r in results]
-            if all(p is not None for p in measured_powers):
+            if any(p is not None and not is_finite_number(p) for p in measured_powers):
+                for r, mp in zip(results, measured_powers):
+                    if mp is not None and not is_finite_number(mp):
+                        errors.append(
+                            f"Non-finite measured pumping power for {r.get('candidate_id')}: {mp!r}"
+                        )
+            elif all(p is not None for p in measured_powers):
                 for r, mp in zip(results, measured_powers):
                     rel_err = abs(mp - ref_target) / max(abs(ref_target), 1e-15)
-                    if rel_err > pumping_power_rel_tol:
+                    if not (
+                        is_finite_number(rel_err)
+                        and is_finite_number(pumping_power_rel_tol)
+                        and rel_err <= pumping_power_rel_tol
+                    ):
                         errors.append(
                             f"Measured pumping power out of tolerance for "
                             f"{r.get('candidate_id')}: {mp:.6f} W vs target {ref_target:.6f} W "
@@ -241,16 +260,33 @@ def verify_constant_benchmark_envelope(
         if not cond:
             continue
 
-        size = tuple(cond.get("size_mm", expected["size_mm"]))
-        if size != tuple(expected["size_mm"]):
-            mismatches.append(f"{cid}: size_mm={size} != {tuple(expected['size_mm'])}")
+        size_raw = cond.get("size_mm", expected["size_mm"])
+        expected_size = tuple(float(x) for x in expected["size_mm"])
+        if not isinstance(size_raw, (list, tuple)):
+            mismatches.append(f"{cid}: non-finite or invalid size_mm={size_raw!r} != {expected_size}")
+        else:
+            coerced_size = [_coerce_float(x) for x in size_raw]
+            if any(not is_finite_number(x) for x in coerced_size):
+                mismatches.append(f"{cid}: non-finite size_mm={size_raw!r}")
+            elif tuple(coerced_size) != expected_size:
+                mismatches.append(f"{cid}: size_mm={tuple(coerced_size)} != {expected_size}")
 
         for key in ("k_solid_w_m_k", "inlet_temperature_c", "total_heat_load_w", "pumping_power_w"):
             if key in cond and cond[key] is not None:
-                val = float(cond[key])
-                ref = float(expected[key])
-                if abs(val - ref) / max(abs(ref), 1e-12) > 0.02:
-                    mismatches.append(f"{cid}: {key}={val} != {ref}")
+                val = _coerce_float(cond[key])
+                ref = _coerce_float(expected[key])
+                if not (is_finite_number(val) and is_finite_number(ref)):
+                    mismatches.append(f"{cid}: non-finite {key}={cond[key]!r}")
+                else:
+                    rel_err = abs(val - ref) / max(abs(ref), 1e-12)
+                    if not (is_finite_number(rel_err) and rel_err <= 0.02):
+                        mismatches.append(f"{cid}: {key}={val} != {ref}")
+
+        for extra_key in ("max_pressure_drop_pa", "pumping_power_tolerance"):
+            if extra_key in cond and cond[extra_key] is not None:
+                val = _coerce_float(cond[extra_key])
+                if not is_finite_number(val):
+                    mismatches.append(f"{cid}: non-finite {extra_key}={cond[extra_key]!r}")
 
         fluid = cond.get("fluid")
         if fluid is not None and str(fluid).lower() != str(expected["fluid"]).lower():
@@ -349,10 +385,15 @@ def evaluate_two_regime_selection(
     surviving_ids = [c["candidate_id"] for c in hydraulic_screen["surviving_candidates"]]
 
     rejected_records = []
+    has_non_finite_rejected = False
     for rej in hydraulic_screen["rejected_candidates"]:
         raw = by_id[rej["candidate_id"]]
         per_map = load_cases.extract_per_map_temperatures(raw, required_maps=required_maps)
-        w_unseen = float(raw.get("W_unseen_k", max(per_map.values())))
+        w_unseen = _coerce_float(raw.get("W_unseen_k", max(per_map.values())))
+        reasons = list(rej["rejection_reasons"])
+        if not is_finite_number(w_unseen):
+            reasons.append("non_finite_W_unseen_k")
+            has_non_finite_rejected = True
         rejected_records.append({
             "candidate_id": rej["candidate_id"],
             "family": raw.get("family", "unknown"),
@@ -361,7 +402,7 @@ def evaluate_two_regime_selection(
             "flow_rate_lpm": rej["flow_rate_lpm"],
             "pumping_power_w": rej["pumping_power_w"],
             "wetted_area_cm2": rej["wetted_area_cm2"],
-            "rejection_reasons": list(rej["rejection_reasons"]),
+            "rejection_reasons": reasons,
             "evidence_tier": evidence_tier,
         })
 
@@ -381,9 +422,14 @@ def evaluate_two_regime_selection(
 
     ref_raw = by_id[resolved_reference_id]
     ref_per_map = load_cases.extract_per_map_temperatures(ref_raw, required_maps=required_maps)
-    ref_w_unseen = float(ref_raw.get("W_unseen_k", max(ref_per_map.values())))
+    ref_w_unseen = _coerce_float(ref_raw.get("W_unseen_k", max(ref_per_map.values())))
+    if not is_finite_number(ref_w_unseen):
+        raise ValueError(
+            f"Reference candidate '{resolved_reference_id}' has non-finite W_unseen_k: {ref_raw.get('W_unseen_k')!r}"
+        )
 
     finalist_comparisons: List[Dict[str, Any]] = []
+    has_non_finite_finalist = False
     global_worst_regression_k = 0.0
     global_worst_counterexample: Dict[str, Any] = {
         "candidate_id": resolved_reference_id,
@@ -395,7 +441,7 @@ def evaluate_two_regime_selection(
         raw = by_id[cid]
         hyd = stage4_compare._extract_hydraulic_record(raw)
         per_map = load_cases.extract_per_map_temperatures(raw, required_maps=required_maps)
-        w_unseen = float(raw.get("W_unseen_k", max(per_map.values())))
+        w_unseen = _coerce_float(raw.get("W_unseen_k", max(per_map.values())))
 
         # Preserve explicit peak temperature rise if provided; otherwise normalize from per_map
         if isinstance(raw.get("per_map_peak_temp_rise_k"), dict):
@@ -408,7 +454,11 @@ def evaluate_two_regime_selection(
                 per_map_rise_k = {m: round(per_map[m], 4) for m in required_maps}
 
         # Positive delta means candidate is cooler (better) than reference
-        margin_vs_ref_k = round(ref_w_unseen - w_unseen, 4)
+        margin_vs_ref_k = (
+            round(ref_w_unseen - w_unseen, 4)
+            if is_finite_number(w_unseen)
+            else float("nan")
+        )
         per_map_deltas_k = {
             m: round(ref_per_map[m] - per_map[m], 4) for m in required_maps
         }
@@ -419,7 +469,11 @@ def evaluate_two_regime_selection(
         best_delta_k = per_map_deltas_k[best_map]
         downstream_delta_k = per_map_deltas_k.get(DOWNSTREAM_STRIP_MAP, 0.0)
 
-        if cid != resolved_reference_id and worst_delta_k < global_worst_regression_k:
+        if (
+            cid != resolved_reference_id
+            and is_finite_number(worst_delta_k)
+            and worst_delta_k < global_worst_regression_k
+        ):
             global_worst_regression_k = worst_delta_k
             global_worst_counterexample = {
                 "candidate_id": cid,
@@ -436,28 +490,70 @@ def evaluate_two_regime_selection(
 
         # CHT CFD gate & manufacturing approval logic
         gate_reasons: List[str] = []
-        grid_err_pct = raw.get("grid_independence_error_pct")
-        p_err_pct = (
-            abs(hyd["pumping_power_w"] - target_pumping_power_w) / target_pumping_power_w * 100.0
-            if hyd["pumping_power_w"] is not None
-            else None
-        )
+        grid_err_raw = raw.get("grid_independence_error_pct")
+        grid_err_val = _coerce_float(grid_err_raw) if grid_err_raw is not None else None
+        if hyd["pumping_power_w"] is not None:
+            if is_finite_number(hyd["pumping_power_w"]) and is_finite_number(target_pumping_power_w):
+                p_err_pct: Optional[float] = (
+                    abs(hyd["pumping_power_w"] - target_pumping_power_w)
+                    / max(target_pumping_power_w, 1e-12)
+                    * 100.0
+                )
+            else:
+                p_err_pct = float("nan")
+        else:
+            p_err_pct = None
         per_map_keep_or_overturn: Dict[str, str] = {}
         darcy_ranking_decision: Optional[str] = None
 
-        if evidence_tier == EVIDENCE_TIER_HEURISTIC:
+        non_finite_reasons: List[str] = []
+        if not is_finite_number(w_unseen):
+            non_finite_reasons.append("non_finite_W_unseen_k")
+        if not is_finite_number(margin_vs_ref_k):
+            non_finite_reasons.append("non_finite_margin_vs_ref_k")
+        for m, delta_val in per_map_deltas_k.items():
+            if not is_finite_number(delta_val):
+                non_finite_reasons.append(f"non_finite_per_map_delta ({m})")
+        if not is_finite_number(downstream_delta_k):
+            non_finite_reasons.append("non_finite_downstream_delta_k")
+        if p_err_pct is not None and not is_finite_number(p_err_pct):
+            non_finite_reasons.append("non_finite_pumping_power_error_pct")
+        if grid_err_raw is not None and not is_finite_number(grid_err_val):
+            non_finite_reasons.append("non_finite_grid_independence_error_pct")
+
+        if non_finite_reasons:
+            has_non_finite_finalist = True
+            gate_reasons.extend(non_finite_reasons)
+            requires_cht_gate = (evidence_tier != EVIDENCE_TIER_CHT)
+            manufacturing_approved = False
+            gate_status = (
+                "CHT_GATE_FAILED"
+                if evidence_tier == EVIDENCE_TIER_CHT
+                else "NON_FINITE_METRIC_REJECTED"
+            )
+            if evidence_tier == EVIDENCE_TIER_CHT:
+                darcy_ranking_decision = "INCONCLUSIVE_GATE_FAILED"
+                per_map_keep_or_overturn = {m: "INCONCLUSIVE_GATE_FAILED" for m in required_maps}
+            workload_recommendation = (
+                "Rejected due to non-finite thermal, hydraulic, or convergence metrics."
+            )
+        elif evidence_tier == EVIDENCE_TIER_HEURISTIC:
             # Exploratory heuristic tier: fast local sanity check only; NEVER approves manufacturing
             requires_cht_gate = not is_reference
             manufacturing_approved = False
             gate_status = "EXPLORATORY_HEURISTIC_ONLY"
             gate_reasons.append("exploratory_heuristic_tier_cannot_approve_manufacturing")
-            if not is_reference and downstream_delta_k < 0.0:
+            if not is_reference and not (is_finite_number(downstream_delta_k) and downstream_delta_k >= 0.0):
                 gate_reasons.append(
                     f"downstream_strip_regression ({downstream_delta_k:+.2f} K on {DOWNSTREAM_STRIP_MAP})"
                 )
-            if grid_err_pct is not None and float(grid_err_pct) > max_cht_grid_error_pct:
+            if grid_err_val is not None and not (
+                is_finite_number(grid_err_val)
+                and is_finite_number(max_cht_grid_error_pct)
+                and grid_err_val <= max_cht_grid_error_pct
+            ):
                 gate_reasons.append(
-                    f"grid_independence_error_exceeds_limit ({float(grid_err_pct):.2f}% > {max_cht_grid_error_pct:.2f}%)"
+                    f"grid_independence_error_exceeds_limit ({grid_err_val:.2f}% > {max_cht_grid_error_pct:.2f}%)"
                 )
             workload_recommendation = (
                 "Exploratory heuristic sanity check only; submit converged external "
@@ -465,13 +561,21 @@ def evaluate_two_regime_selection(
             )
         elif is_reference:
             if evidence_tier == EVIDENCE_TIER_CHT:
-                if grid_err_pct is None:
+                if grid_err_val is None:
                     gate_reasons.append("missing_grid_independence_error_pct")
-                elif float(grid_err_pct) > max_cht_grid_error_pct:
+                elif not (
+                    is_finite_number(grid_err_val)
+                    and is_finite_number(max_cht_grid_error_pct)
+                    and 0.0 <= grid_err_val <= max_cht_grid_error_pct
+                ):
                     gate_reasons.append(
-                        f"grid_independence_error_exceeds_limit ({grid_err_pct:.2f}% > {max_cht_grid_error_pct:.2f}%)"
+                        f"grid_independence_error_exceeds_limit ({grid_err_val:.2f}% > {max_cht_grid_error_pct:.2f}%)"
                     )
-                if p_err_pct is None or (p_err_pct / 100.0) > pumping_power_tolerance:
+                if not (
+                    is_finite_number(p_err_pct)
+                    and is_finite_number(pumping_power_tolerance)
+                    and (p_err_pct / 100.0) <= pumping_power_tolerance
+                ):
                     gate_reasons.append("pumping_power_tolerance_exceeded")
                 requires_cht_gate = False
                 manufacturing_approved = len(gate_reasons) == 0
@@ -493,18 +597,25 @@ def evaluate_two_regime_selection(
                 f"equal-power baseline at {target_pumping_power_w:.2f} W (dP <= {max_pressure_drop_pa/1000.0:.0f} kPa)."
             )
         elif evidence_tier != EVIDENCE_TIER_CHT:
-            # Exploratory Darcy tier: enforce mandatory CHT gate
-            if margin_vs_ref_k < min_darcy_margin_k:
+            # Exploratory Darcy tier: enforce mandatory CHT gate (fail-closed compliance checks)
+            if not (
+                is_finite_number(margin_vs_ref_k)
+                and is_finite_number(min_darcy_margin_k)
+                and margin_vs_ref_k >= min_darcy_margin_k
+            ):
                 gate_reasons.append(
                     f"darcy_margin_below_5k ({margin_vs_ref_k:+.2f} K < {min_darcy_margin_k:.2f} K)"
                 )
-            if downstream_delta_k < 0.0:
+            if not (is_finite_number(downstream_delta_k) and downstream_delta_k >= 0.0):
                 gate_reasons.append(
                     f"downstream_strip_regression ({downstream_delta_k:+.2f} K on {DOWNSTREAM_STRIP_MAP})"
                 )
             # Never approve a TPMS design from Darcy screening alone when downstream strip regresses
             requires_cht_gate = len(gate_reasons) > 0
-            manufacturing_approved = not requires_cht_gate and not (is_tpms and downstream_delta_k < 0.0)
+            manufacturing_approved = (
+                not requires_cht_gate
+                and (not is_tpms or (is_finite_number(downstream_delta_k) and downstream_delta_k >= 0.0))
+            )
             gate_status = (
                 "ROUTED_TO_MANDATORY_CHT_GATE" if requires_cht_gate else "DARCY_ELIGIBLE"
             )
@@ -521,15 +632,23 @@ def evaluate_two_regime_selection(
                     else "Eligible based on screening margin."
                 )
         else:
-            # Calibrated Navier-Stokes CHT CFD tier
+            # Calibrated Navier-Stokes CHT CFD tier (fail-closed compliance checks)
             requires_cht_gate = False
-            if grid_err_pct is None:
+            if grid_err_val is None:
                 gate_reasons.append("missing_grid_independence_error_pct")
-            elif float(grid_err_pct) > max_cht_grid_error_pct:
+            elif not (
+                is_finite_number(grid_err_val)
+                and is_finite_number(max_cht_grid_error_pct)
+                and 0.0 <= grid_err_val <= max_cht_grid_error_pct
+            ):
                 gate_reasons.append(
-                    f"grid_independence_error_exceeds_limit ({grid_err_pct:.2f}% > {max_cht_grid_error_pct:.2f}%)"
+                    f"grid_independence_error_exceeds_limit ({grid_err_val:.2f}% > {max_cht_grid_error_pct:.2f}%)"
                 )
-            if p_err_pct is None or (p_err_pct / 100.0) > pumping_power_tolerance:
+            if not (
+                is_finite_number(p_err_pct)
+                and is_finite_number(pumping_power_tolerance)
+                and (p_err_pct / 100.0) <= pumping_power_tolerance
+            ):
                 gate_reasons.append("pumping_power_tolerance_exceeded")
 
             if len(gate_reasons) > 0:
@@ -537,7 +656,7 @@ def evaluate_two_regime_selection(
                 gate_status = "CHT_GATE_FAILED"
                 darcy_ranking_decision = "INCONCLUSIVE_GATE_FAILED"
                 per_map_keep_or_overturn = {m: "INCONCLUSIVE_GATE_FAILED" for m in required_maps}
-            elif downstream_delta_k < 0.0:
+            elif not (is_finite_number(downstream_delta_k) and downstream_delta_k >= 0.0):
                 manufacturing_approved = False
                 gate_status = "CHT_VERIFIED_REGIME_SPECIFIC_ONLY"
                 gate_reasons.append(
@@ -551,7 +670,7 @@ def evaluate_two_regime_selection(
                     for m in required_maps
                 }
             else:
-                manufacturing_approved = margin_vs_ref_k > 0.0
+                manufacturing_approved = bool(is_finite_number(margin_vs_ref_k) and margin_vs_ref_k > 0.0)
                 gate_status = "CHT_GATE_PASSED" if manufacturing_approved else "CHT_NO_IMPROVEMENT"
                 darcy_ranking_decision = (
                     "OVERTURN_DARCY_RANKING"
@@ -566,7 +685,7 @@ def evaluate_two_regime_selection(
             workload_recommendation = (
                 f"CHT-verified for edge/corner-dominated profiles; use {resolved_reference_id} "
                 "for downstream-strip workloads."
-                if downstream_delta_k < 0.0
+                if not (is_finite_number(downstream_delta_k) and downstream_delta_k >= 0.0)
                 else "CHT-verified across all six unseen maps."
             )
 
@@ -589,9 +708,9 @@ def evaluate_two_regime_selection(
             "flow_rate_lpm": hyd["flow_rate_lpm"],
             "pressure_drop_pa": hyd["pressure_drop_pa"],
             "pumping_power_w": hyd["pumping_power_w"],
-            "pumping_power_error_pct": round(p_err_pct, 4) if p_err_pct is not None else None,
+            "pumping_power_error_pct": round(p_err_pct, 4) if is_finite_number(p_err_pct) else None,
             "wetted_area_cm2": hyd["wetted_area_cm2"],
-            "grid_independence_error_pct": float(grid_err_pct) if grid_err_pct is not None else None,
+            "grid_independence_error_pct": grid_err_val if is_finite_number(grid_err_val) else None,
             "evidence_tier": evidence_tier,
             "requires_cht_gate": requires_cht_gate,
             "manufacturing_approved": manufacturing_approved,
@@ -601,10 +720,18 @@ def evaluate_two_regime_selection(
         })
 
     # Rank finalists by lowest W_unseen_k (best thermal worst-case first)
-    finalist_comparisons.sort(key=lambda x: x["W_unseen_k"])
+    finalist_comparisons.sort(
+        key=lambda x: x["W_unseen_k"] if is_finite_number(x["W_unseen_k"]) else float("inf")
+    )
 
     # Determine overall two-regime rule verdict
-    if not envelope_check["matched"] or not hydraulic_screen["matched_pumping_power"]["matched"]:
+    if (
+        not envelope_check["matched"]
+        or not hydraulic_screen["matched_pumping_power"]["matched"]
+        or hydraulic_screen["verdict"] != "PASS"
+        or has_non_finite_finalist
+        or has_non_finite_rejected
+    ):
         two_regime_verdict = "FAIL"
     elif len(finalist_comparisons) == 0:
         two_regime_verdict = "FAIL"

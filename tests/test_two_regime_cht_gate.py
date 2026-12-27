@@ -869,3 +869,273 @@ class TestTwoRegimeExternalCHTFalsification:
         )
         loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
         assert set(loaded["regimes"].keys()) == {"low_power_0p03w", "nominal_0p15w"}
+
+
+class TestFiniteNumericValidationTwoRegimeGates:
+    """Verify fail-closed rejection of NaN, +inf, and -inf across all two-regime gates."""
+
+    @pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf")])
+    def test_is_finite_number_rejects_non_finite_and_non_numeric(self, bad_val):
+        assert stage4_compare.is_finite_number(bad_val) is False
+        assert stage4_compare.is_finite_number(True) is False
+        assert stage4_compare.is_finite_number(False) is False
+        assert stage4_compare.is_finite_number(None) is False
+        assert stage4_compare.is_finite_number("NaN") is False
+        assert stage4_compare.is_finite_number(1.5) is True
+        assert stage4_compare.is_finite_number(0) is True
+
+    @pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf"), "NaN", "Infinity", "-Infinity"])
+    def test_extract_per_map_temperatures_rejects_non_finite(self, bad_val):
+        cand = {
+            "candidate_id": "gyroid_nan_test",
+            "per_map_temperatures_k": {
+                m: 85.0 for m in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES
+            },
+        }
+        cand["per_map_temperatures_k"]["unseen_downstream_strip"] = bad_val
+        with pytest.raises(ValueError, match="non-finite"):
+            load_cases.extract_per_map_temperatures(cand)
+
+    @pytest.mark.parametrize("bad_str", ["NaN", "Infinity", "-Infinity"])
+    @pytest.mark.parametrize(
+        "field_mutator",
+        [
+            lambda c, v: c.__setitem__("W_unseen_k", v),
+            lambda c, v: c.__setitem__("pressure_drop_pa", v),
+            lambda c, v: c.__setitem__("flow_rate_lpm", v),
+            lambda c, v: c.__setitem__("pumping_power_w", v),
+            lambda c, v: c.__setitem__("wetted_area_cm2", v),
+            lambda c, v: c["conditions"].__setitem__("k_solid_w_m_k", v),
+            lambda c, v: c["per_map_temperatures_k"].__setitem__("unseen_downstream_strip", v),
+        ],
+    )
+    def test_load_shifting_hotspot_benchmark_json_rejects_string_non_finite(
+        self, tmp_path, bad_str, field_mutator
+    ):
+        bench = make_synthetic_18_candidate_fixture(
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY
+        )
+        field_mutator(bench["candidates"][0], bad_str)
+        json_path = tmp_path / "bad_str_benchmark.json"
+        json_path.write_text(json.dumps(bench, indent=2))
+        with pytest.raises(ValueError, match="non-finite"):
+            load_cases.load_shifting_hotspot_benchmark(str(json_path))
+
+    @pytest.mark.parametrize("bad_token", ["NaN", "Infinity", "-Infinity"])
+    def test_load_shifting_hotspot_benchmark_json_rejects_bare_tokens(self, tmp_path, bad_token):
+        bench = make_synthetic_18_candidate_fixture(
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY
+        )
+        raw_text = json.dumps(bench).replace("89.48", bad_token, 1)
+        json_path = tmp_path / "bare_token_benchmark.json"
+        json_path.write_text(raw_text)
+        with pytest.raises(ValueError, match="Non-finite JSON"):
+            load_cases.load_shifting_hotspot_benchmark(str(json_path))
+
+    @pytest.mark.parametrize("bad_str", ["NaN", "inf", "-inf"])
+    @pytest.mark.parametrize(
+        "col",
+        ["W_unseen_k", "pressure_drop_pa", "flow_rate_lpm", "wetted_area_cm2", "unseen_downstream_strip"],
+    )
+    def test_load_shifting_hotspot_benchmark_csv_rejects_non_finite(self, tmp_path, bad_str, col):
+        bench = make_synthetic_18_candidate_fixture(
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY
+        )
+        c0 = bench["candidates"][0]
+        fieldnames = [
+            "candidate_id", "family", "W_unseen_k", "pressure_drop_pa",
+            "flow_rate_lpm", "wetted_area_cm2", "evidence_tier",
+            *load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES,
+        ]
+        row = {
+            "candidate_id": c0["candidate_id"],
+            "family": c0["family"],
+            "W_unseen_k": c0["W_unseen_k"],
+            "pressure_drop_pa": c0["pressure_drop_pa"],
+            "flow_rate_lpm": c0["flow_rate_lpm"],
+            "wetted_area_cm2": c0["wetted_area_cm2"],
+            "evidence_tier": c0["evidence_tier"],
+            **c0["per_map_temperatures_k"],
+        }
+        row[col] = bad_str
+        csv_path = tmp_path / "bad_benchmark.csv"
+        with open(csv_path, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerow(row)
+        with pytest.raises(ValueError, match="non-finite"):
+            load_cases.load_shifting_hotspot_benchmark(str(csv_path))
+
+    @pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf"), "NaN"])
+    @pytest.mark.parametrize("field", ["pressure_drop_pa", "flow_rate_lpm", "pumping_power_w"])
+    def test_verify_matched_pumping_power_rejects_non_finite(self, bad_val, field):
+        cand = {
+            "candidate_id": "gyroid_nan_test",
+            "pressure_drop_pa": 2065.09,
+            "flow_rate_lpm": 4.36,
+            "wetted_area_cm2": 13.80,
+        }
+        cand[field] = bad_val
+        check = stage4_compare.verify_matched_pumping_power([cand])
+        assert check["matched"] is False
+        assert check["verification"] == "FAIL"
+        assert len(check["violations"]) == 1
+        assert "non_finite" in check["violations"][0]
+        entry = check["per_candidate"][0]
+        assert entry["passed"] is False
+        assert entry["within_power_tolerance"] is False
+        if field == "pressure_drop_pa":
+            assert entry["within_dp_ceiling"] is False
+
+    @pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf"), "NaN"])
+    @pytest.mark.parametrize("field", ["pressure_drop_pa", "flow_rate_lpm", "pumping_power_w", "wetted_area_cm2"])
+    def test_evaluate_two_regime_hydraulic_screen_rejects_non_finite(self, bad_val, field):
+        valid_ref = {
+            "candidate_id": "straight_ch_12_d50",
+            "family": "straight_channel",
+            "pressure_drop_pa": 2065.09,
+            "flow_rate_lpm": 4.36,
+            "wetted_area_cm2": 13.80,
+            "evidence_tier": stage4_compare.EVIDENCE_TIER_DARCY,
+        }
+        bad_cand = {
+            "candidate_id": "gyroid_nan_test",
+            "family": "tpms_gyroid",
+            "pressure_drop_pa": 2814.12,
+            "flow_rate_lpm": 3.20,
+            "wetted_area_cm2": 13.94,
+            "evidence_tier": stage4_compare.EVIDENCE_TIER_DARCY,
+        }
+        bad_cand[field] = bad_val
+        screen = stage4_compare.evaluate_two_regime_hydraulic_screen([valid_ref, bad_cand])
+        assert screen["verdict"] == "FAIL"
+        surviving_ids = {c["candidate_id"] for c in screen["surviving_candidates"]}
+        assert "gyroid_nan_test" not in surviving_ids
+        rej = next(c for c in screen["rejected_candidates"] if c["candidate_id"] == "gyroid_nan_test")
+        assert rej["passed_hydraulic_screen"] is False
+        assert any("non_finite" in r for r in rej["rejection_reasons"])
+
+    @pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf"), "NaN"])
+    @pytest.mark.parametrize(
+        "field",
+        ["k_solid_w_m_k", "inlet_temperature_c", "total_heat_load_w", "pumping_power_w", "size_mm"],
+    )
+    def test_verify_constant_benchmark_envelope_rejects_non_finite(self, bad_val, field):
+        cond = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
+        if field == "size_mm":
+            cond["size_mm"] = (20.0, bad_val, 4.0)
+        else:
+            cond[field] = bad_val
+        res = stage5_compare.verify_constant_benchmark_envelope([
+            {"candidate_id": "gyroid_nan_test", "conditions": cond}
+        ])
+        assert res["matched"] is False
+        assert res["verification"] == "FAIL"
+        assert len(res["mismatches"]) >= 1
+        assert "non-finite" in res["mismatches"][0]
+
+    @pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf")])
+    def test_verify_comparison_preconditions_rejects_non_finite_pumping_powers(self, bad_val):
+        base_bc = {
+            "inlet_temperature_c": 25.0,
+            "k_solid_w_m_k": 385.0,
+            "k_fluid_w_m_k": 0.6,
+            "heat_flux_w_m2": 1e6,
+        }
+        c1 = {
+            "candidate_id": "cand_1",
+            "boundary_conditions": dict(base_bc),
+            "target_pumping_power_w": 0.15,
+            "metrics": {"flow_simulated_quantities": {"pumping_power": {"pumping_power_w": 0.15}}},
+        }
+        c2_bad_target = {
+            "candidate_id": "cand_2",
+            "boundary_conditions": dict(base_bc),
+            "target_pumping_power_w": bad_val,
+            "metrics": {"flow_simulated_quantities": {"pumping_power": {"pumping_power_w": 0.15}}},
+        }
+        check_target = stage5_compare.verify_comparison_preconditions([c1, c2_bad_target])
+        assert check_target["passed"] is False
+        assert any("Non-finite" in e for e in check_target["errors"])
+
+        c2_bad_measured = {
+            "candidate_id": "cand_2",
+            "boundary_conditions": dict(base_bc),
+            "target_pumping_power_w": 0.15,
+            "metrics": {"flow_simulated_quantities": {"pumping_power": {"pumping_power_w": bad_val}}},
+        }
+        check_measured = stage5_compare.verify_comparison_preconditions([c1, c2_bad_measured])
+        assert check_measured["passed"] is False
+        assert any("Non-finite" in e for e in check_measured["errors"])
+
+    @pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf")])
+    @pytest.mark.parametrize(
+        "tier",
+        [
+            stage5_compare.EVIDENCE_TIER_DARCY,
+            stage5_compare.EVIDENCE_TIER_HEURISTIC,
+            stage5_compare.EVIDENCE_TIER_CHT,
+        ],
+    )
+    def test_evaluate_two_regime_selection_rejects_non_finite_thermal_and_grid_metrics(
+        self, bad_val, tier
+    ):
+        bench = make_synthetic_18_candidate_fixture(evidence_tier=tier)
+        ref = dict(next(c for c in bench["candidates"] if c["candidate_id"] == "straight_ch_12_d50"))
+        cand = dict(next(c for c in bench["candidates"] if c["candidate_id"] == "diamond_p3_t00"))
+        ref["grid_independence_error_pct"] = 1.0
+        cand["grid_independence_error_pct"] = 1.0
+
+        # Non-finite W_unseen_k
+        cand_bad_w = dict(cand, candidate_id="gyroid_nan_test", W_unseen_k=bad_val)
+        decision_w = stage5_compare.evaluate_two_regime_selection([ref, cand_bad_w])
+        assert decision_w["two_regime_verdict"] == "FAIL"
+        finalist_w = {f["candidate_id"]: f for f in decision_w["surviving_finalists"]}.get("gyroid_nan_test")
+        assert finalist_w is None or finalist_w["manufacturing_approved"] is False
+
+        # Non-finite grid_independence_error_pct
+        cand_bad_grid = dict(cand, candidate_id="gyroid_nan_test", grid_independence_error_pct=bad_val)
+        decision_g = stage5_compare.evaluate_two_regime_selection([ref, cand_bad_grid])
+        assert decision_g["two_regime_verdict"] == "FAIL"
+        finalist_g = {f["candidate_id"]: f for f in decision_g["surviving_finalists"]}.get("gyroid_nan_test")
+        assert finalist_g is None or finalist_g["manufacturing_approved"] is False
+
+    def test_cli_two_regime_fails_closed_on_nan_benchmark_json(self, tmp_path):
+        bench = make_synthetic_18_candidate_fixture(
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY
+        )
+        ref = dict(next(c for c in bench["candidates"] if c["candidate_id"] == "straight_ch_12_d50"))
+        nan_cand = {
+            "candidate_id": "gyroid_nan_test",
+            "family": "tpms_gyroid",
+            "W_unseen_k": "NaN",
+            "pressure_drop_pa": "NaN",
+            "flow_rate_lpm": "NaN",
+            "wetted_area_cm2": "NaN",
+            "per_map_temperatures_k": {
+                m: "NaN" for m in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES
+            },
+            "evidence_tier": stage5_compare.EVIDENCE_TIER_DARCY,
+            "conditions": {
+                "size_mm": [20.0, 20.0, 4.0],
+                "k_solid_w_m_k": "NaN",
+                "fluid": "water",
+                "inlet_temperature_c": "NaN",
+                "total_heat_load_w": "NaN",
+                "pumping_power_w": "NaN",
+            },
+        }
+        payload = {
+            "benchmark_name": "nan_benchmark",
+            "evidence_tier": stage5_compare.EVIDENCE_TIER_DARCY,
+            "candidates": [ref, nan_cand],
+        }
+        nan_path = tmp_path / "nan_benchmark.json"
+        nan_path.write_text(json.dumps(payload, indent=2))
+        out_dir = tmp_path / "out_nan"
+
+        with pytest.raises(ValueError, match="non-finite"):
+            stage5_cli.run_two_regime_cli(
+                benchmark_path=str(nan_path),
+                output_dir=str(out_dir),
+            )
