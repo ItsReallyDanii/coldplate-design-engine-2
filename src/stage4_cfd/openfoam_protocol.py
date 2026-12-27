@@ -59,12 +59,14 @@ def build_openfoam_cht_protocol(
             "reference_candidate_id": str(cfg["reference_candidate_id"]),
             "candidates": list(candidates),
             "unseen_heat_maps": list(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+            "fresh_confirmation_heat_maps": list(load_cases.FRESH_CONFIRMATION_HEAT_MAP_NAMES),
             "n_simulations_per_grid": len(candidates) * len(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
             "n_simulations_two_grid": 2 * len(candidates) * len(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+            "n_simulations_with_fresh_two_grid": 2 * len(candidates) * len(load_cases.ALL_LOCKED_HEAT_MAP_NAMES),
         }
 
     return {
-        "protocol_version": "1.0.0",
+        "protocol_version": "1.1.0",
         "protocol_id": "openfoam_chtMultiRegionFoam_2regime_falsification",
         "solver": OPENFOAM_SOLVER,
         "evidence_tier": stage5_compare.EVIDENCE_TIER_CHT,
@@ -82,6 +84,11 @@ def build_openfoam_cht_protocol(
             "max_pressure_drop_pa": stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
             "pumping_power_tolerance": stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
             "max_grid_independence_error_pct": stage5_compare.DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT,
+        },
+        "tpms_drag_gate": {
+            "max_E_f": cht_gate.CHT_TPMS_MAX_DRAG_RATIO_EF,
+            "reference_candidate_id": stage5_compare.DEFAULT_REFERENCE_CANDIDATE,
+            "policy": "BLOCK_UNIFORM_TPMS_ABOVE_MAX_EF",
         },
         "regions": {
             "fluid": {
@@ -118,10 +125,14 @@ def build_openfoam_cht_protocol(
         },
         "candidates": list(candidates),
         "unseen_heat_maps": list(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+        "fresh_confirmation_heat_maps": list(load_cases.FRESH_CONFIRMATION_HEAT_MAP_NAMES),
         "regimes": regimes,
         "required_report_fields": [
             "per_map_peak_temp_rise_k",
             "W_reference_minus_candidate_k",
+            "W_fresh_k",
+            "E_f",
+            "drag_screen_verdict",
             "pumping_power_error_pct",
             "grid_independence_error_pct",
             "per_map_decisions",
@@ -139,8 +150,8 @@ def generate_openfoam_case_spec(
     """Generate a single-case OpenFOAM ``chtMultiRegionFoam`` run specification."""
     if candidate_id not in cht_gate.SUPPORTED_CHT_GEOMETRIES:
         raise ValueError(f"Unsupported candidate '{candidate_id}'")
-    if heat_map_name not in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES:
-        raise ValueError(f"Unsupported unseen heat map '{heat_map_name}'")
+    if heat_map_name not in load_cases.ALL_LOCKED_HEAT_MAP_NAMES:
+        raise ValueError(f"Unsupported heat map '{heat_map_name}'")
     if grid_level not in ("coarse", "fine"):
         raise ValueError(f"grid_level must be 'coarse' or 'fine', got '{grid_level}'")
 

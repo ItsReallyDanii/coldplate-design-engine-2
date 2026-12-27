@@ -10,7 +10,10 @@ two-grid (coarse vs fine) grid-independence error reporting.
 from .cht_gate import (
     CHT_FALSIFICATION_CANDIDATES,
     CHT_HIGH_POWER_BLOCK_THRESHOLD_W,
+    CHT_PRIMARY_CANDIDATES,
     CHT_REGIME_CONFIGS,
+    CHT_TPMS_MAX_DRAG_RATIO_EF,
+    PRIOR_MEASURED_TPMS_DRAG_RATIOS,
     SUPPORTED_CHT_CANDIDATES,
     SUPPORTED_CHT_GEOMETRIES,
     get_cht_regime_config,
@@ -33,8 +36,11 @@ from .openfoam_protocol import (
 __all__ = [
     "CHT_FALSIFICATION_CANDIDATES",
     "CHT_HIGH_POWER_BLOCK_THRESHOLD_W",
+    "CHT_PRIMARY_CANDIDATES",
     "CHT_REGIME_CONFIGS",
+    "CHT_TPMS_MAX_DRAG_RATIO_EF",
     "OPENFOAM_SOLVER",
+    "PRIOR_MEASURED_TPMS_DRAG_RATIOS",
     "SUPPORTED_CHT_CANDIDATES",
     "SUPPORTED_CHT_GEOMETRIES",
     "build_matched_power_geometry",
