@@ -130,6 +130,19 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+# Locked 2-regime 3D Navier-Stokes CHT falsification candidates
+CHT_FALSIFICATION_CANDIDATES: Tuple[str, ...] = (
+    "straight_ch_20_d50",
+    "straight_ch_10_d50",
+    "primitive_p4_t00",
+    "gyroid_p3_t00",
+    "diamond_p3_t00",
+)
+
+SUPPORTED_CHT_GEOMETRIES: Tuple[str, ...] = CHT_FALSIFICATION_CANDIDATES + (
+    "straight_ch_12_d50",
+)
+
 # Strict external Navier-Stokes CHT provenance & convergence guardrails
 EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL = 1e-4
 EXTERNAL_CHT_MAX_ENERGY_RESIDUAL = 1e-6
@@ -332,6 +345,8 @@ def _resolve_reference_candidate_id(
         return default_ref
     if stage5_compare.DEFAULT_REFERENCE_CANDIDATE in candidate_ids:
         return stage5_compare.DEFAULT_REFERENCE_CANDIDATE
+    if stage5_compare.LEGACY_REFERENCE_CANDIDATE in candidate_ids:
+        return stage5_compare.LEGACY_REFERENCE_CANDIDATE
     return default_ref
 
 
@@ -348,7 +363,7 @@ def build_matched_power_geometry(
 
     Supported candidate IDs:
     - `straight_ch_10_d50`: 10 parallel straight microchannels along x (50% duty cycle)
-    - `straight_ch_12_d50`: 12 parallel straight microchannels along x (50% duty cycle)
+    - `straight_ch_12_d50`: 12 parallel straight microchannels along x (50% duty cycle, legacy)
     - `straight_ch_20_d50`: 20 parallel straight microchannels along x (50% duty cycle)
     - `primitive_p4_t00`: 4-period Schwarz-Primitive TPMS (isovalue t=0.0)
     - `gyroid_p3_t00`: 3-period Schoen-Gyroid TPMS (isovalue t=0.0)
@@ -383,7 +398,8 @@ def build_matched_power_geometry(
         y = (np.arange(ny) + 0.5) * dy
         z = (np.arange(z_fluid_end - z_fluid_start) + 0.5) * dz
         xx, yy, zz = np.meshgrid(x, y, z, indexing="ij")
-        kz = 2.0 * np.pi * 1.0 / ((z_fluid_end - z_fluid_start) * dz)
+        z_span = (z_fluid_end - z_fluid_start) * dz
+        kz = 2.0 * np.pi * 1.0 / z_span
 
         if candidate_id == "diamond_p3_t00":
             kx = 2.0 * np.pi * 3.0 / lx
@@ -786,8 +802,9 @@ def run_matched_power_cht_gate_benchmark(
             "pumping_power_error_pct": round(p_err_pct, 6),
         }
 
-        cond = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
-        cond["pumping_power_w"] = float(target_pumping_power_w)
+        conditions = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
+        conditions["pumping_power_w"] = float(target_pumping_power_w)
+        conditions["max_pressure_drop_pa"] = float(max_pressure_drop_pa)
 
         cht_records.append({
             "candidate_id": cid,
@@ -803,7 +820,7 @@ def run_matched_power_cht_gate_benchmark(
             "grid_independence_error_pct": round(max_grid_err_pct, 4),
             "evidence_tier": stage5_compare.EVIDENCE_TIER_HEURISTIC,
             "solver_model": "1d_plug_flow_3d_advection_conduction_heuristic",
-            "conditions": cond,
+            "conditions": conditions,
         })
 
     decision = stage5_compare.evaluate_two_regime_selection(
@@ -827,6 +844,27 @@ def run_matched_power_cht_gate_benchmark(
         "pumping_power_check": decision["hydraulic_screen"]["matched_pumping_power"],
         "decision": decision,
     }
+
+
+def _infer_regime_pumping_power(
+    regime_label: Optional[str],
+    candidates: List[Dict[str, Any]],
+) -> float:
+    """Infer target pumping power (W) from regime label or candidate metadata."""
+    for c in candidates:
+        if c.get("target_pumping_power_w") is not None:
+            return float(c["target_pumping_power_w"])
+        cond = c.get("conditions", {})
+        if isinstance(cond, dict) and cond.get("pumping_power_w") is not None:
+            return float(cond["pumping_power_w"])
+
+    if regime_label:
+        lbl = str(regime_label).lower().replace("p", ".").replace("_", "")
+        for p_val in (0.03, 0.15, 0.50):
+            if f"{p_val:.2f}" in lbl:
+                return p_val
+
+    return stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W
 
 
 def _is_finite_number(val: Any) -> bool:
@@ -1026,39 +1064,76 @@ def validate_external_cht_candidate(
 
 
 def evaluate_external_cht_results(
-    cht_candidates: List[Dict[str, Any]],
-    command: Optional[str] = None,
-    commit: Optional[str] = None,
-    target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
+    cht_candidates: Union[List[Dict[str, Any]], Dict[str, List[Dict[str, Any]]]],
+    target_pumping_power_w: Optional[float] = None,
+    reference_candidate_id: Optional[str] = None,
     pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
     max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
     max_grid_independence_error_pct: float = EXTERNAL_CHT_MAX_GRID_INDEPENDENCE_ERROR_PCT,
+    max_cht_grid_error_pct: Optional[float] = None,
     max_continuity_residual: float = EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL,
     max_energy_residual: float = EXTERNAL_CHT_MAX_ENERGY_RESIDUAL,
     max_energy_balance_error_pct: float = EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT,
-    reference_candidate_id: Optional[str] = None,
     min_flow_rate_lpm: Optional[float] = None,
     allow_high_power_override: bool = False,
+    command: Optional[str] = None,
+    commit: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Validate externally run Navier-Stokes CHT CFD results (e.g. OpenFOAM
-    `chtMultiRegionFoam`) against the strict provenance schema, regime crossover
-    policy, and two-regime matched-power CHT gate.
+    Validate externally run 3D Navier-Stokes CHT CFD results (e.g. OpenFOAM
+    ``chtMultiRegionFoam``) against the strict provenance schema, regime crossover
+    policy, and two-regime matched-power CHT verification gate.
 
-    Runs the pre-CHT regime screen first: TPMS CHT escalation at `P_pump >= 0.50 W`
-    is blocked by default (without promoting to `CALIBRATED_NAVIER_STOKES_CHT`)
-    unless `allow_high_power_override=True`.
+    Runs the pre-CHT regime screen first: TPMS CHT escalation at ``P_pump >= 0.50 W``
+    is blocked by default (without promoting to ``CALIBRATED_NAVIER_STOKES_CHT``)
+    unless ``allow_high_power_override=True``.
 
-    This is the ONLY entry point permitted to assign `CALIBRATED_NAVIER_STOKES_CHT`,
+    This is the ONLY entry point permitted to assign ``CALIBRATED_NAVIER_STOKES_CHT``,
     and only after every candidate passes all provenance, convergence, energy
     balance, pumping-power, pressure-drop, E_Nu/E_f, and grid-independence checks.
+
+    Accepts either:
+    - A single-regime list of candidate records (e.g., all 5 CHT falsification
+      candidates at 0.03 W or 0.15 W), OR
+    - A 2-regime (or 3-regime with optional 0.50 W) dictionary mapping regime
+      names (e.g. ``{"low_power_0p03w": [...], "nominal_0p15w": [...]}``) to
+      candidate lists.
+
+    Strictly rejects any record tagged non-CHT (e.g. ``EXPLORATORY_DARCY`` or
+    ``EXPLORATORY_HEURISTIC``) to prevent tier mixing.
     """
+    resolved_grid_limit = (
+        float(max_cht_grid_error_pct)
+        if max_cht_grid_error_pct is not None
+        else float(max_grid_independence_error_pct)
+    )
+
+    if isinstance(cht_candidates, dict):
+        return evaluate_two_regime_external_cht_study(
+            cht_candidates,
+            pumping_power_tolerance=pumping_power_tolerance,
+            max_pressure_drop_pa=max_pressure_drop_pa,
+            max_cht_grid_error_pct=resolved_grid_limit,
+            max_continuity_residual=max_continuity_residual,
+            max_energy_residual=max_energy_residual,
+            max_energy_balance_error_pct=max_energy_balance_error_pct,
+            allow_high_power_override=allow_high_power_override,
+            command=command or "stage4_cfd.cht_gate.evaluate_external_cht_results",
+            commit=commit,
+        )
+
     if not cht_candidates:
         raise ValueError("At least one external CHT candidate record is required")
 
-    regime = get_cht_regime_config(target_pumping_power_w)
+    resolved_power = (
+        float(target_pumping_power_w)
+        if target_pumping_power_w is not None
+        else _infer_regime_pumping_power(None, cht_candidates)
+    )
+
+    regime = get_cht_regime_config(resolved_power)
     regime_screen = screen_cht_regime(
-        target_pumping_power_w=target_pumping_power_w,
+        target_pumping_power_w=resolved_power,
         candidates=cht_candidates,
         allow_high_power_override=allow_high_power_override,
     )
@@ -1085,24 +1160,36 @@ def evaluate_external_cht_results(
             "two_regime_verdict": "BLOCKED",
         }
 
-    normalized = []
+    normalized: List[Dict[str, Any]] = []
     for c in cht_candidates:
+        if isinstance(c, dict):
+            tier = c.get("evidence_tier")
+            if tier is not None and tier != stage5_compare.EVIDENCE_TIER_CHT:
+                raise ValueError(
+                    f"Cannot ingest non-CHT record '{c.get('candidate_id', 'unknown')}' "
+                    f"with evidence_tier='{tier}' into CALIBRATED_NAVIER_STOKES_CHT gate."
+                )
         validated = validate_external_cht_candidate(
             c,
-            target_pumping_power_w=target_pumping_power_w,
+            target_pumping_power_w=resolved_power,
             pumping_power_tolerance=pumping_power_tolerance,
             max_pressure_drop_pa=max_pressure_drop_pa,
-            max_grid_independence_error_pct=max_grid_independence_error_pct,
+            max_grid_independence_error_pct=resolved_grid_limit,
             max_continuity_residual=max_continuity_residual,
             max_energy_residual=max_energy_residual,
             max_energy_balance_error_pct=max_energy_balance_error_pct,
         )
         validated["evidence_tier"] = stage5_compare.EVIDENCE_TIER_CHT
+        if "conditions" not in validated or not validated["conditions"]:
+            cond = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
+            cond["pumping_power_w"] = resolved_power
+            cond["max_pressure_drop_pa"] = float(max_pressure_drop_pa)
+            validated["conditions"] = cond
         normalized.append(validated)
 
     resolved_ref = _resolve_reference_candidate_id(
         [c["candidate_id"] for c in normalized],
-        target_pumping_power_w=target_pumping_power_w,
+        target_pumping_power_w=resolved_power,
         explicit_reference_candidate_id=reference_candidate_id,
     )
     resolved_min_flow = (
@@ -1114,11 +1201,11 @@ def evaluate_external_cht_results(
     decision = stage5_compare.evaluate_two_regime_selection(
         normalized,
         reference_candidate_id=resolved_ref,
-        target_pumping_power_w=target_pumping_power_w,
+        target_pumping_power_w=resolved_power,
         pumping_power_tolerance=pumping_power_tolerance,
         max_pressure_drop_pa=max_pressure_drop_pa,
         min_flow_rate_lpm=resolved_min_flow,
-        max_cht_grid_error_pct=max_grid_independence_error_pct,
+        max_cht_grid_error_pct=resolved_grid_limit,
         command=command or "stage4_cfd.cht_gate.evaluate_external_cht_results",
         commit=commit,
     )
@@ -1159,3 +1246,101 @@ def evaluate_external_cht_results(
         "candidates": crossover_candidates,
     }
     return decision
+
+
+def evaluate_two_regime_external_cht_study(
+    regime_batches: Dict[str, List[Dict[str, Any]]],
+    pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
+    max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+    max_cht_grid_error_pct: float = stage5_compare.DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT,
+    max_continuity_residual: float = EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL,
+    max_energy_residual: float = EXTERNAL_CHT_MAX_ENERGY_RESIDUAL,
+    max_energy_balance_error_pct: float = EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT,
+    allow_high_power_override: bool = False,
+    command: Optional[str] = None,
+    commit: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Evaluate a multi-regime (0.03 W and 0.15 W, plus optional 0.50 W) external
+    3D Navier-Stokes CHT falsification study across all 6 locked unseen heat maps.
+
+    Returns per-regime decisions, envelope/pumping-power/grid-independence checks,
+    and per-map keep-or-overturn verdicts for every regime.
+    """
+    if not regime_batches:
+        raise ValueError("regime_batches must contain at least one pumping-power regime")
+
+    regime_decisions: Dict[str, Dict[str, Any]] = {}
+    regime_summaries: Dict[str, Dict[str, Any]] = {}
+    all_envelopes_passed = True
+    all_gates_passed = True
+
+    for regime_name, candidates in regime_batches.items():
+        inferred_power = _infer_regime_pumping_power(regime_name, candidates)
+        decision = evaluate_external_cht_results(
+            candidates,
+            target_pumping_power_w=inferred_power,
+            pumping_power_tolerance=pumping_power_tolerance,
+            max_pressure_drop_pa=max_pressure_drop_pa,
+            max_cht_grid_error_pct=max_cht_grid_error_pct,
+            max_continuity_residual=max_continuity_residual,
+            max_energy_residual=max_energy_residual,
+            max_energy_balance_error_pct=max_energy_balance_error_pct,
+            allow_high_power_override=allow_high_power_override,
+            command=command or "stage4_cfd.cht_gate.evaluate_two_regime_external_cht_study",
+            commit=commit,
+        )
+        regime_decisions[regime_name] = decision
+        if decision.get("status") == "BLOCKED":
+            all_gates_passed = False
+            regime_summaries[regime_name] = {
+                "power_regime": regime_name,
+                "target_pumping_power_w": inferred_power,
+                "reference_candidate_id": decision["reference_candidate_id"],
+                "selected_candidate_id": decision["reference_candidate_id"],
+                "cht_falsification_verdict": "BLOCKED",
+                "two_regime_verdict": "BLOCKED",
+                "envelope_passed": False,
+                "per_map_decisions": {},
+                "candidates_evaluated": [],
+            }
+            continue
+
+        env_ok = bool(decision["envelope_verification"]["matched"])
+        gate_ok = decision["two_regime_verdict"] != "FAIL"
+        all_envelopes_passed = all_envelopes_passed and env_ok
+        all_gates_passed = all_gates_passed and gate_ok
+
+        regime_summaries[regime_name] = {
+            "power_regime": decision["power_regime"],
+            "target_pumping_power_w": decision["target_pumping_power_w"],
+            "reference_candidate_id": decision["reference_candidate_id"],
+            "selected_candidate_id": decision["selected_candidate_id"],
+            "cht_falsification_verdict": decision["cht_falsification_verdict"],
+            "two_regime_verdict": decision["two_regime_verdict"],
+            "envelope_passed": env_ok,
+            "per_map_decisions": decision["per_map_decisions"],
+            "candidates_evaluated": [f["candidate_id"] for f in decision["surviving_finalists"]],
+        }
+
+    if not all_gates_passed or not all_envelopes_passed:
+        overall_verdict = "INCONCLUSIVE_GATE_FAILED"
+    elif any(
+        s["cht_falsification_verdict"] == "OVERTURN_DARCY_RANKING"
+        for s in regime_summaries.values()
+    ):
+        overall_verdict = "OVERTURN_DARCY_RANKING"
+    else:
+        overall_verdict = "KEEP_STRAIGHT_CHANNEL"
+
+    return {
+        "evidence_tier": stage5_compare.EVIDENCE_TIER_CHT,
+        "n_regimes": len(regime_decisions),
+        "regimes": regime_decisions,
+        "regime_summaries": regime_summaries,
+        "all_envelopes_passed": all_envelopes_passed,
+        "all_quality_gates_passed": all_gates_passed,
+        "overall_cht_falsification_verdict": overall_verdict,
+        "expected_candidates": list(CHT_FALSIFICATION_CANDIDATES),
+        "unseen_heat_maps": list(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+    }
