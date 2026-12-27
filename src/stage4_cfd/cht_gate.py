@@ -25,13 +25,14 @@ from stage5_thermal import load_cases, compare as stage5_compare
 
 
 # Locked copper + water physical properties at 25 C
-COPPER_K_W_M_K = 385.0
+_PHYSICAL_ENVELOPE = stage4_compare.LOCKED_PHYSICAL_ENVELOPE
+COPPER_K_W_M_K = _PHYSICAL_ENVELOPE["k_solid_w_m_k"]
 WATER_K_W_M_K = 0.607
 WATER_RHO_KG_M3 = 997.0
 WATER_CP_J_KG_K = 4180.0
 WATER_MU_PA_S = 0.00089
-INLET_TEMP_C = 25.0
-DOMAIN_SIZE_MM = (20.0, 20.0, 4.0)
+INLET_TEMP_C = _PHYSICAL_ENVELOPE["inlet_temperature_c"]
+DOMAIN_SIZE_MM = _PHYSICAL_ENVELOPE["size_mm"]
 
 # Strict external Navier-Stokes CHT provenance & convergence guardrails
 EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL = 1e-4
@@ -132,8 +133,8 @@ def build_matched_power_geometry(
 
 def _solve_matched_power_flow(
     geom: Dict[str, Any],
-    target_pumping_power_w: float = 0.15,
-    max_pressure_drop_pa: float = 30000.0,
+    target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
+    max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
 ) -> Dict[str, Any]:
     """
     Solve laminar flow distribution at matched pumping power P_pump = dP * Q = target_pumping_power_w.
@@ -355,12 +356,18 @@ def run_matched_power_cht_gate_benchmark(
 
         for m in map_names:
             q_fine = load_cases.generate_unseen_heat_map_flux(
-                m, nx=fine_grid[0], ny=fine_grid[1], total_heat_load_w=100.0
+                m,
+                nx=fine_grid[0],
+                ny=fine_grid[1],
+                total_heat_load_w=_PHYSICAL_ENVELOPE["total_heat_load_w"],
             )
             res_fine = solve_matched_power_cht_case(geom_fine, flow_fine, q_fine)
 
             q_coarse = load_cases.generate_unseen_heat_map_flux(
-                m, nx=coarse_grid[0], ny=coarse_grid[1], total_heat_load_w=100.0
+                m,
+                nx=coarse_grid[0],
+                ny=coarse_grid[1],
+                total_heat_load_w=_PHYSICAL_ENVELOPE["total_heat_load_w"],
             )
             res_coarse = solve_matched_power_cht_case(geom_coarse, flow_coarse, q_coarse)
 

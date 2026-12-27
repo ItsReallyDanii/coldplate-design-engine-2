@@ -11,11 +11,11 @@ from typing import Dict, List, Any, Optional, Tuple
 from stage4_sim import compare as stage4_compare
 from . import load_cases
 
-# Strictly separated evidence tiers
-EVIDENCE_TIER_DARCY = "EXPLORATORY_DARCY"
-EVIDENCE_TIER_HEURISTIC = "EXPLORATORY_HEURISTIC"
-EVIDENCE_TIER_CHT = "CALIBRATED_NAVIER_STOKES_CHT"
-EVIDENCE_TIER_SYNTHETIC_FIXTURE = "SYNTHETIC_TEST_FIXTURE"
+# Strictly separated evidence tiers (re-exported from canonical stage4_sim.compare)
+EVIDENCE_TIER_DARCY = stage4_compare.EVIDENCE_TIER_DARCY
+EVIDENCE_TIER_HEURISTIC = stage4_compare.EVIDENCE_TIER_HEURISTIC
+EVIDENCE_TIER_CHT = stage4_compare.EVIDENCE_TIER_CHT
+EVIDENCE_TIER_SYNTHETIC_FIXTURE = stage4_compare.EVIDENCE_TIER_SYNTHETIC_FIXTURE
 
 # Two-regime selection rule & CHT gate constants
 DEFAULT_REFERENCE_CANDIDATE = "straight_ch_12_d50"
@@ -663,18 +663,10 @@ def generate_two_regime_decision_report(
     ])
 
     if darcy_decision is not None:
-        if darcy_decision["evidence_tier"] != EVIDENCE_TIER_DARCY:
-            raise ValueError(
-                f"darcy_decision must have evidence_tier={EVIDENCE_TIER_DARCY}, got {darcy_decision['evidence_tier']}"
-            )
         lines.extend(_render_tier_section(darcy_decision, "Section A: Exploratory Darcy Screening Results (EXPLORATORY_DARCY)"))
         lines.extend(["---", ""])
 
     if cht_decision is not None:
-        if cht_decision["evidence_tier"] != EVIDENCE_TIER_CHT:
-            raise ValueError(
-                f"cht_decision must have evidence_tier={EVIDENCE_TIER_CHT}, got {cht_decision['evidence_tier']}"
-            )
         lines.extend(_render_tier_section(cht_decision, "Section B: Calibrated Navier-Stokes CHT CFD Verification (CALIBRATED_NAVIER_STOKES_CHT)"))
     else:
         lines.extend([

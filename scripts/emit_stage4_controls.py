@@ -26,11 +26,9 @@ Hard constraints:
 """
 
 import sys
-import json
-import time
-import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 
@@ -38,12 +36,9 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from stage4_sim import (
-    mesh_or_grid,
-    solver,
     boundary_conditions,
-    metrics,
-    io,
     provenance as prov_mod,
+    runner,
 )
 
 # Grid settings: identical to existing full-run candidates
@@ -54,13 +49,7 @@ TIMESTAMP = datetime.now(timezone.utc).isoformat()
 
 
 def get_git_sha():
-    try:
-        r = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
-        if r.returncode == 0:
-            return r.stdout.strip()
-    except Exception:
-        pass
-    return "unknown"
+    return prov_mod.get_git_sha()
 
 
 # ======================================================================
@@ -99,6 +88,72 @@ def make_single_obstruction(nx=50, ny=50, nz=50) -> np.ndarray:
 # Provenance builder (bridge-compatible fields)
 # ======================================================================
 
+def _build_control_candidate_data(
+    candidate_id: str,
+    geometry_type: str,
+    geometry_description: str,
+    volume: np.ndarray,
+) -> dict:
+    """Build synthetic stage3_source candidate_data with TopoBridge-required fields."""
+    nx, ny, nz = volume.shape
+    n_solid = int(np.sum(volume == 0))
+    n_fluid = int(np.sum(volume == 1))
+    total = nx * ny * nz
+    porosity = n_fluid / total
+
+    return {
+        "provenance": {
+            "timestamp": TIMESTAMP,
+            "stage": "stage4_control_geometry",
+            "schema_version": "1.0",
+            "stage2_source": {
+                "rank": None,
+                "family": geometry_type,      # e.g. "uniform_channel"
+                "seed": None,
+                "mask_id": candidate_id,
+                "total_score": None,
+                "is_valid": True,
+                "description": geometry_description,
+                "params": {
+                    "nx": nx,
+                    "ny": ny,
+                    "nz": nz,
+                    "n_solid": n_solid,
+                    "n_fluid": n_fluid,
+                    "porosity": round(porosity, 6),
+                },
+            },
+            "promotion": {
+                "volume_metadata": {
+                    "type": geometry_type,
+                    "porosity": round(porosity, 6),
+                    "height_mm": nz * VOXEL_SIZE_MM,
+                    "resolution": max(nx, ny, nz),
+                    "dimensions": {"nx": nx, "ny": ny, "nz": nz},
+                    "candidate_rank": None,
+                    "candidate_seed": None,
+                    "candidate_family": geometry_type,
+                },
+                "success": True,
+                "errors": [],
+            },
+            "validation": {
+                "porosity": round(porosity, 6),
+                "connectivity": {
+                    "num_fluid_components": 1,
+                    "note": "control geometry — connectivity not validated",
+                },
+            },
+        },
+        "metadata": {
+            "candidate_id": candidate_id,
+            "control": True,
+            "geometry_type": geometry_type,
+            "description": geometry_description,
+        },
+    }
+
+
 def build_control_provenance(
     candidate_id: str,
     geometry_type: str,
@@ -111,7 +166,8 @@ def build_control_provenance(
     git_sha: str,
 ) -> dict:
     """
-    Build a provenance.json record that is compatible with the bridge adapter.
+    Build a provenance.json record that is compatible with the bridge adapter
+    and includes canonical Stage 4 grid metadata (hydraulic_diameter_m, k_fluid_m2).
 
     The bridge adapter reads:
       - prov["git_sha"]
@@ -124,92 +180,25 @@ def build_control_provenance(
       - prov["simulation"]["boundary_conditions"]["flow_direction"]
       - prov["simulation"]["solver"]["converged"]
     """
-    nx, ny, nz = volume.shape
-    n_solid = int(np.sum(volume == 0))
-    n_fluid = int(np.sum(volume == 1))
-    total = nx * ny * nz
-    porosity = n_fluid / total
-
-    return {
-        "timestamp": TIMESTAMP,
-        "stage": "stage4_sim",
-        "schema_version": "1.0",
-        "candidate_id": candidate_id,
-        "git_sha": git_sha,
-        "control_type": geometry_type,   # extra field for bridge audits
-        "stage3_source": {
-            # Control geometries have no real Stage 3 predecessor.
-            # Bridge-required fields are filled with control metadata.
-            "provenance": {
-                "timestamp": TIMESTAMP,
-                "stage": "stage4_control_geometry",
-                "schema_version": "1.0",
-                "stage2_source": {
-                    "rank": None,
-                    "family": geometry_type,      # e.g. "uniform_channel"
-                    "seed": None,
-                    "mask_id": candidate_id,
-                    "total_score": None,
-                    "is_valid": True,
-                    "description": geometry_description,
-                    "params": {
-                        "nx": nx,
-                        "ny": ny,
-                        "nz": nz,
-                        "n_solid": n_solid,
-                        "n_fluid": n_fluid,
-                        "porosity": round(porosity, 6),
-                    }
-                },
-                "promotion": {
-                    "volume_metadata": {
-                        "type": geometry_type,
-                        "porosity": round(porosity, 6),
-                        "height_mm": nz * VOXEL_SIZE_MM,
-                        "resolution": max(nx, ny, nz),
-                        "dimensions": {"nx": nx, "ny": ny, "nz": nz},
-                        "candidate_rank": None,
-                        "candidate_seed": None,
-                        "candidate_family": geometry_type,
-                    },
-                    "success": True,
-                    "errors": [],
-                },
-                "validation": {
-                    "porosity": round(porosity, 6),
-                    "connectivity": {
-                        "num_fluid_components": 1,
-                        "note": "control geometry — connectivity not validated"
-                    }
-                }
-            },
-            "metadata": {
-                "candidate_id": candidate_id,
-                "control": True,
-                "geometry_type": geometry_type,
-                "description": geometry_description,
-            }
-        },
-        "simulation": {
-            "grid": {
-                "shape": list(grid["shape"]),
-                "voxel_size_mm": grid["voxel_size_mm"],
-                "domain_size_mm": list(grid["domain_size_mm"]),
-                "porosity": float(grid["porosity"]),
-            },
-            "boundary_conditions": bc,
-            "solver": {
-                "type": "pressure_poisson",
-                "method": "finite_difference",
-                "converged": sim_result["converged"],
-                "iterations": sim_result["iterations"],
-                "solve_time_s": sim_result["solve_time_s"],
-                "tolerance": sim_result["tolerance"],
-            },
-            "config": {"mode": "control", "geometry_type": geometry_type},
-        },
-        "metrics": metric_results,
-    }
+    candidate_data = _build_control_candidate_data(
+        candidate_id=candidate_id,
+        geometry_type=geometry_type,
+        geometry_description=geometry_description,
+        volume=volume,
+    )
+    prov = prov_mod.create_provenance_record(
+        candidate_id=candidate_id,
+        candidate_data=candidate_data,
+        simulation_result=sim_result,
+        metrics=metric_results,
+        boundary_conditions=bc,
+        grid=grid,
+        config={"mode": "control", "geometry_type": geometry_type},
+    )
+    prov["timestamp"] = TIMESTAMP
+    prov["git_sha"] = git_sha
+    prov["control_type"] = geometry_type
+    return prov
 
 
 # ======================================================================
@@ -222,77 +211,61 @@ def run_control(
     geometry_type: str,
     description: str,
     git_sha: str,
+    output_dir: Optional[Path] = None,
 ) -> dict:
     print(f"\n--- {name} ---")
     print(f"  Geometry: {description}")
     print(f"  Shape: {volume.shape}, porosity={volume.mean():.4f}")
 
-    # Grid
-    grid = mesh_or_grid.setup_simulation_grid(volume, voxel_size_mm=VOXEL_SIZE_MM)
-    print(f"  Grid: {grid['shape']}, porosity: {grid['porosity']:.4f}")
-
-    # Boundary conditions
+    target_dir = Path(output_dir) if output_dir is not None else OUTPUT_DIR
     bc = boundary_conditions.get_matched_boundary_conditions()
+    candidate_data = _build_control_candidate_data(
+        candidate_id=name,
+        geometry_type=geometry_type,
+        geometry_description=description,
+        volume=volume,
+    )
 
-    # Solve
     print("  Running solver...")
-    t0 = time.time()
-    sim_result = solver.run_flow_simulation(grid, bc)
-    elapsed = time.time() - t0
+    result = runner.simulate_and_save_candidate(
+        candidate_id=name,
+        volume=volume,
+        candidate_data=candidate_data,
+        boundary_conditions=bc,
+        output_dir=target_dir,
+        config={"mode": "control", "geometry_type": geometry_type},
+        voxel_size_mm=VOXEL_SIZE_MM,
+        verify_velocity=True,
+        extra_provenance_fields={"control_type": geometry_type},
+        git_sha=git_sha,
+        timestamp=TIMESTAMP,
+    )
 
+    grid = result["grid"]
+    sim_result = result["simulation_result"]
+    metric_results = result["metrics"]
+    elapsed = result["elapsed_s"]
+
+    print(f"  Grid: {grid['shape']}, porosity: {grid['porosity']:.4f}")
     if sim_result["converged"]:
         print(f"  ✓ Converged ({elapsed:.2f}s)")
     else:
         print(f"  ✗ Did not converge ({elapsed:.2f}s)")
 
-    # Metrics
-    metric_results = metrics.compute_all_metrics(sim_result, grid, bc)
     dp = metric_results["simulated_quantities"]["pressure_drop"]["pressure_drop_pa"]
     Q = metric_results["simulated_quantities"]["flow_rate"]["flow_rate_lpm"]
     print(f"  ΔP: {dp:.2f} Pa, Q: {Q:.4f} L/min")
 
-    # Output dir
-    out_dir = OUTPUT_DIR / name
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    # Save velocity_field.npz (same format as existing candidates)
-    vel = sim_result["velocity"]
-    vel_path = out_dir / "velocity_field.npz"
-    np.savez_compressed(str(vel_path), vx=vel["vx"], vy=vel["vy"], vz=vel["vz"])
-    print(f"  Saved: {vel_path}  shape={vel['vx'].shape}")
-
-    # Build and save provenance.json
-    prov_record = build_control_provenance(
-        candidate_id=name,
-        geometry_type=geometry_type,
-        geometry_description=description,
-        volume=volume,
-        grid=grid,
-        bc=bc,
-        sim_result=sim_result,
-        metric_results=metric_results,
-        git_sha=git_sha,
-    )
-    prov_path = out_dir / "provenance.json"
-    with open(prov_path, "w") as f:
-        json.dump(prov_record, f, indent=2)
+    vel_path = result["saved_paths"]["velocity_field"]
+    prov_path = result["saved_paths"]["provenance"]
+    print(f"  Saved: {vel_path}  shape={sim_result['velocity']['vx'].shape}")
     print(f"  Saved: {prov_path}")
-
-    # Verify both files exist
-    assert vel_path.exists(), f"MISSING: {vel_path}"
-    assert prov_path.exists(), f"MISSING: {prov_path}"
-
-    # Quick verification
-    vf = np.load(str(vel_path), allow_pickle=False)
-    assert "vx" in vf and "vy" in vf and "vz" in vf, "velocity_field.npz missing keys"
-    assert vf["vx"].shape == GRID_SHAPE, f"Shape mismatch: {vf['vx'].shape}"
-    assert not np.any(np.isnan(vf["vx"])), "NaN in vx"
 
     return {
         "name": name,
-        "vel_path": str(vel_path),
-        "prov_path": str(prov_path),
-        "shape": vf["vx"].shape,
+        "vel_path": vel_path,
+        "prov_path": prov_path,
+        "shape": tuple(grid["shape"]),
         "porosity": float(grid["porosity"]),
         "converged": sim_result["converged"],
         "pressure_drop_pa": dp,
