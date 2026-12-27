@@ -395,7 +395,7 @@ def run_flow_simulation(
     voxel_size_mm = float(grid['voxel_size_mm'])
     dx = voxel_size_mm / 1000.0
     dA = dx * dx
-    channel_length_m = float(shape[2]) * dx
+    channel_length_m = float(max(shape[2] - 1, 1)) * dx
 
     # Setup inlet/outlet
     faces = mesh_or_grid.get_inlet_outlet_faces(shape)
@@ -412,14 +412,21 @@ def run_flow_simulation(
             fluid_mask, voxel_size_mm=voxel_size_mm
         )
     )
+    poiseuille_number = float(
+        params.get(
+            'poiseuille_number',
+            grid.get('poiseuille_number', mesh_or_grid.DEFAULT_POISEUILLE_NUMBER),
+        )
+    )
 
     k_fluid_override = params.get('k_fluid')
     k_solid_override = params.get('k_solid')
-    k_lam = (
-        float(k_fluid_override)
-        if k_fluid_override is not None
-        else float((d_h ** 2) / 32.0)
-    )
+    if k_fluid_override is not None:
+        k_lam = float(k_fluid_override)
+    elif grid.get('k_fluid_m2') is not None and 'poiseuille_number' not in params:
+        k_lam = float(grid['k_fluid_m2'])
+    else:
+        k_lam = float(2.0 * (d_h ** 2) / poiseuille_number)
 
     inlet_p = float(boundary_conditions['inlet_pressure_pa'])
     outlet_p = float(boundary_conditions['outlet_pressure_pa'])
@@ -550,6 +557,7 @@ def run_flow_simulation(
             d_h=d_h,
             channel_length_m=channel_length_m,
             k_minor=k_minor,
+            poiseuille_number=poiseuille_number,
         )
 
         outer_residual = float(
@@ -578,6 +586,7 @@ def run_flow_simulation(
         v_mag_f = np.sqrt(vx_f * vx_f + vy_f * vy_f + vz_f * vz_f)
         re_fluid = (rho * v_mag_f * d_h) / mu
         re_mean = float(np.mean(re_fluid))
+        re_p95 = float(np.percentile(re_fluid, 95))
         re_max = float(np.max(re_fluid))
         if friction_model == 'laminar_darcy':
             f_eff_over_f_lam = 1.0
@@ -585,10 +594,17 @@ def run_flow_simulation(
             f_eff_over_f_lam = float(np.mean(k_lam / np.maximum(k_fluid_vals, 1e-30)))
     else:
         re_mean = 0.0
+        re_p95 = 0.0
         re_max = 0.0
         f_eff_over_f_lam = 1.0
 
-    flow_regime = mesh_or_grid.classify_flow_regime(re_mean)
+    bulk_flow_regime = mesh_or_grid.classify_flow_regime(re_mean)
+    peak_flow_regime = mesh_or_grid.classify_flow_regime(re_max)
+    localized_transition = bool(
+        re_mean <= mesh_or_grid.RE_LAMINAR_MAX
+        and (re_p95 > mesh_or_grid.RE_LAMINAR_MAX or re_max > mesh_or_grid.RE_LAMINAR_MAX)
+    )
+    flow_regime = bulk_flow_regime
     converged = bool(inner_converged and outer_converged)
     if converged:
         convergence_status = 'converged'
@@ -636,9 +652,14 @@ def run_flow_simulation(
 
     friction_diagnostics = {
         're_mean': re_mean,
+        're_p95': re_p95,
         're_max': re_max,
         'f_eff_over_f_lam': f_eff_over_f_lam,
         'flow_regime': flow_regime,
+        'bulk_flow_regime': bulk_flow_regime,
+        'peak_flow_regime': peak_flow_regime,
+        'localized_transition': localized_transition,
+        'poiseuille_number': float(poiseuille_number),
         'friction_model': friction_model,
         'k_minor': float(k_minor),
         'outer_iterations': int(outer_iterations),
