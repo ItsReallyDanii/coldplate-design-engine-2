@@ -6,7 +6,7 @@ import json
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 
 
 def get_git_sha() -> str:
@@ -69,7 +69,9 @@ def create_provenance_record(
                 'shape': grid['shape'],
                 'voxel_size_mm': grid['voxel_size_mm'],
                 'domain_size_mm': grid['domain_size_mm'],
-                'porosity': grid['porosity']
+                'porosity': grid['porosity'],
+                'hydraulic_diameter_m': grid.get('hydraulic_diameter_m'),
+                'k_fluid_m2': grid.get('k_fluid_m2')
             },
             'boundary_conditions': boundary_conditions,
             'pumping_power_scaling': simulation_result.get('pumping_power_scaling', {

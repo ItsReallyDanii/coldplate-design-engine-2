@@ -13,6 +13,7 @@ from .cht_gate import (
     build_matched_power_geometry,
     solve_matched_power_cht_case,
     run_matched_power_cht_gate_benchmark,
+    validate_external_cht_candidate,
     evaluate_external_cht_results,
     evaluate_two_regime_external_cht_study,
 )
@@ -34,5 +35,6 @@ __all__ = [
     "generate_openfoam_case_spec",
     "run_matched_power_cht_gate_benchmark",
     "solve_matched_power_cht_case",
+    "validate_external_cht_candidate",
     "write_openfoam_protocol_manifest",
 ]

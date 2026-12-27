@@ -1,9 +1,9 @@
 {
-  "timestamp": "2026-03-06T10:29:13.117154Z",
+  "timestamp": "2026-12-26T19:33:17.227918Z",
   "stage": "stage4_sim",
   "schema_version": "1.0",
   "candidate_id": "candidate_02_diamond_2d_s1045",
-  "git_sha": "617eb6ab06191e624373f98dea65542e0e460bb7",
+  "git_sha": "d2d72783ae337a17ff4fea70616195168ba219a5",
   "stage3_source": {
     "provenance": {
       "timestamp": "2026-03-06T10:18:28.245983+00:00",
@@ -127,7 +127,9 @@
         5.0,
         5.0
       ],
-      "porosity": 0.563976
+      "porosity": 0.563976,
+      "hydraulic_diameter_m": 0.000588026274632468,
+      "k_fluid_m2": 1.0805465614316833e-08
     },
     "boundary_conditions": {
       "inlet_pressure_pa": 102325.0,
@@ -142,8 +144,8 @@
       "type": "pressure_poisson",
       "method": "finite_difference",
       "converged": true,
-      "iterations": 1,
-      "solve_time_s": 133.57563257217407,
+      "iterations": 114,
+      "solve_time_s": 0.4795231819152832,
       "tolerance": 1e-06
     },
     "config": {
@@ -161,28 +163,28 @@
         "method": "pressure_poisson_solver"
       },
       "flow_rate": {
-        "flow_rate_m3_s": 0.001800408331125899,
-        "flow_rate_lpm": 108.02449986755394,
+        "flow_rate_m3_s": 1.8473657775070154e-05,
+        "flow_rate_lpm": 1.1084194665042093,
         "label": "SIMULATED",
         "method": "velocity_integration"
       },
       "velocity_statistics": {
-        "v_mean_m_s": 162.46747677558,
-        "v_max_m_s": 306.7849073948131,
-        "v_min_m_s": 1.7520156157665343,
-        "v_std_m_s": 40.68649068410323,
-        "vz_mean_m_s": 140.57367191211605,
+        "v_mean_m_s": 1.556900737055843,
+        "v_max_m_s": 3.3111886795594376,
+        "v_min_m_s": 1.4215461755140035e-06,
+        "v_std_m_s": 0.5052652488432888,
+        "vz_mean_m_s": 1.3103532243241973,
         "label": "SIMULATED",
         "method": "velocity_field_statistics"
       },
       "flow_uniformity": {
-        "coefficient_of_variation": 0.23617736756683477,
-        "maldistribution_factor": 1.887476049644459,
+        "coefficient_of_variation": 0.35921265539013386,
+        "maldistribution_factor": 2.314285985401943,
         "label": "SIMULATED",
         "method": "velocity_distribution_analysis"
       },
       "hydraulic_resistance": {
-        "hydraulic_resistance_pa_s_m3": 555429.556013353,
+        "hydraulic_resistance_pa_s_m3": 54131131.59157255,
         "label": "SIMULATED",
         "method": "resistance_from_dp_and_q"
       }
@@ -200,8 +202,8 @@
     },
     "solver_info": {
       "converged": true,
-      "iterations": 1,
-      "solve_time_s": 133.57563257217407
+      "iterations": 114,
+      "solve_time_s": 0.4795231819152832
     }
   }
 }

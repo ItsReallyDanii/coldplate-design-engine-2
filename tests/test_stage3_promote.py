@@ -1,6 +1,5 @@
 """Tests for Stage 3 3D promotion."""
 
-import pytest
 import numpy as np
 import os
 import sys
