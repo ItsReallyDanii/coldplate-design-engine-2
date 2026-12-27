@@ -17,6 +17,7 @@ from typing import Dict, List, Any, Tuple, Optional
 
 # Import Stage 3 geometry generation for reconstruction
 sys.path.insert(0, str(Path(__file__).parent.parent))
+from common.path_safety import safe_child_dir
 from stage3_geometry import tpms3d, channels3d
 
 
@@ -428,7 +429,7 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
         - provenance: Traceability chain
         - grid_info: Grid metadata
     """
-    cand_dir = os.path.join(stage4_dir, candidate_id)
+    cand_dir = str(safe_child_dir(stage4_dir, candidate_id))
     
     if not os.path.exists(cand_dir):
         raise FileNotFoundError(f"Candidate directory not found: {cand_dir}")
@@ -537,6 +538,7 @@ def load_candidates_for_thermal(
     
     candidates = []
     for cand_id in candidate_ids:
+        safe_child_dir(stage4_dir, cand_id)
         try:
             cand = load_stage4_candidate(stage4_dir, cand_id)
             candidates.append(cand)

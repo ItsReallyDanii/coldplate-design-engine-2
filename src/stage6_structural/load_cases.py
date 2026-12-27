@@ -10,6 +10,8 @@ import json
 import numpy as np
 from typing import Dict, Any, List, Optional
 
+from common.path_safety import safe_child_dir
+
 
 def load_stage5_summary(stage5_dir: str) -> Dict[str, Any]:
     """
@@ -41,7 +43,7 @@ def load_stage5_candidate(stage5_dir: str, candidate_id: str) -> Dict[str, Any]:
     Returns:
         Dictionary with candidate data
     """
-    cand_dir = os.path.join(stage5_dir, candidate_id)
+    cand_dir = str(safe_child_dir(stage5_dir, candidate_id))
     
     if not os.path.exists(cand_dir):
         raise FileNotFoundError(f"Candidate directory not found: {cand_dir}")
@@ -111,6 +113,7 @@ def load_candidates_for_structural(
     candidates = []
     for cand_summary in candidates_list:
         cand_id = cand_summary['candidate_id']
+        safe_child_dir(stage5_dir, cand_id)
         try:
             cand_data = load_stage5_candidate(stage5_dir, cand_id)
             candidates.append(cand_data)
