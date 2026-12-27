@@ -262,29 +262,20 @@ def run_coupled_thermal_simulation(
     return thermal_result
 
 
-def run_hotspot_suite_evaluation(
+def _run_hotspot_suite_batch(
     candidate: Dict[str, Any],
     boundary_conditions: Dict[str, Any],
     solver_params: Optional[Dict[str, Any]] = None,
     splits: tuple = ('dev', 'held_out'),
-    base_heat_flux_w_m2: Optional[float] = None
-) -> Dict[str, Any]:
-    """
-    Evaluate a candidate across the locked shifting-hotspot benchmark suite.
+    base_heat_flux_w_m2: Optional[float] = None,
+    include_uniform_result: bool = False,
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    """Run coupled field preparation and a single batch solve for hotspot suite evaluation.
 
-    Computes ``T_peak(m) - T_inlet`` for every map ``m`` in each requested split
-    and summarizes each split by the worst-case peak temperature rise:
-    ``W = max_m (T_peak(m) - T_inlet)``.
-
-    Args:
-        candidate: Candidate dictionary from load_cases
-        boundary_conditions: Thermal BC dictionary
-        solver_params: Optional solver parameters
-        splits: Tuple of splits to evaluate (e.g., ('dev',) or ('dev', 'held_out'))
-        base_heat_flux_w_m2: Optional base mean heat flux (defaults to BC heat_flux_w_m2)
-
-    Returns:
-        Dictionary with locked suite metadata and per-split W metrics
+    When ``include_uniform_result`` is True, also extracts a complete baseline
+    ``thermal_result`` matching ``run_coupled_thermal_simulation`` from the same
+    batch solve, reusing ``dev_uniform_baseline`` when present and identical to
+    the resolved boundary-condition heat flux map.
     """
     from . import solver as thermal_solver
     from . import hotspot_suite
@@ -292,19 +283,20 @@ def run_hotspot_suite_evaluation(
     if solver_params is None:
         solver_params = {}
 
+    bc_safe = boundary_conditions or {}
     voxel_size_mm_in = candidate['grid_info']['voxel_size_mm']
-    bp_voxels = thermal_solver.resolve_baseplate_voxels(boundary_conditions, voxel_size_mm_in)
+    bp_voxels = thermal_solver.resolve_baseplate_voxels(bc_safe, voxel_size_mm_in)
     bp_thickness_mm = float(bp_voxels * float(voxel_size_mm_in))
 
     # Prepare geometry, velocity, k_field, and h_field once for all maps
     volume, velocity, voxel_size_mm, k_field, h_field = _prepare_coupled_thermal_fields(
-        candidate, boundary_conditions
+        candidate, bc_safe
     )
-    heated_face = (boundary_conditions or {}).get('heated_face', 'x_min')
+    heated_face = bc_safe.get('heated_face', 'x_min')
     _, face_shape = thermal_solver._get_heated_face_slice(volume.shape, heated_face)
 
     heated_face_fluid_frac, allow_fluid = thermal_solver.validate_heated_face_solid(
-        volume, boundary_conditions
+        volume, bc_safe
     )
     boundary_warning = (
         thermal_solver._format_non_physical_boundary_warning(heated_face, heated_face_fluid_frac)
@@ -312,9 +304,9 @@ def run_hotspot_suite_evaluation(
         else None
     )
 
-    T_inlet = float(boundary_conditions.get('inlet_temperature_c', 25.0))
+    T_inlet = float(bc_safe.get('inlet_temperature_c', 25.0))
     if base_heat_flux_w_m2 is None:
-        q_bc = boundary_conditions.get('heat_flux_w_m2', hotspot_suite.DEFAULT_BASE_HEAT_FLUX_W_M2)
+        q_bc = bc_safe.get('heat_flux_w_m2', hotspot_suite.DEFAULT_BASE_HEAT_FLUX_W_M2)
         base_heat_flux_w_m2 = float(np.mean(q_bc))
 
     include_held_out = 'held_out' in splits
@@ -332,7 +324,22 @@ def run_hotspot_suite_evaluation(
         for map_id, flux_map in suite['splits'][split_name].items():
             all_maps[map_id] = flux_map
 
-    solver_bc = _strip_baseplate_bc_keys(boundary_conditions)
+    solver_bc = _strip_baseplate_bc_keys(bc_safe)
+
+    baseline_map_key: Optional[str] = None
+    if include_uniform_result:
+        baseline_flux_map = bc_module.resolve_bottom_heat_flux(solver_bc, face_shape)
+        if (
+            'dev_uniform_baseline' in all_maps
+            and np.array_equal(all_maps['dev_uniform_baseline'], baseline_flux_map)
+        ):
+            baseline_map_key = 'dev_uniform_baseline'
+        else:
+            baseline_map_key = '__uniform_baseline__'
+            while baseline_map_key in all_maps:
+                baseline_map_key = f"_{baseline_map_key}"
+            all_maps[baseline_map_key] = baseline_flux_map
+
     batch_results = thermal_solver.solve_thermal_fields_batch(
         volume=volume,
         thermal_conductivity=k_field,
@@ -386,7 +393,7 @@ def run_hotspot_suite_evaluation(
             'label': 'SIMULATED',
         }
 
-    return {
+    hotspot_evaluation = {
         'suite_id': suite['suite_id'],
         'suite_hash': suite['suite_hash'],
         'locked': True,
@@ -399,3 +406,88 @@ def run_hotspot_suite_evaluation(
         'boundary_warning': boundary_warning,
         'splits': split_summaries,
     }
+
+    thermal_result: Optional[Dict[str, Any]] = None
+    if include_uniform_result and baseline_map_key is not None:
+        thermal_result = dict(batch_results[baseline_map_key])
+        thermal_result['h_field'] = h_field
+        thermal_result['baseplate_voxels_prepended'] = bp_voxels
+        thermal_result['baseplate_thickness_mm'] = bp_thickness_mm
+        if bp_voxels > 0:
+            thermal_result['volume'] = volume
+            thermal_result['velocity'] = velocity
+
+    return thermal_result, hotspot_evaluation
+
+
+def run_coupled_thermal_with_hotspot_suite(
+    candidate: Dict[str, Any],
+    boundary_conditions: Dict[str, Any],
+    solver_params: Optional[Dict[str, Any]] = None,
+    splits: tuple = ('dev', 'held_out'),
+    base_heat_flux_w_m2: Optional[float] = None,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """
+    Run unified coupled thermal simulation and locked hotspot suite evaluation
+    in a single field-preparation and batch-solve pass.
+
+    Reuses ``dev_uniform_baseline`` when ``dev`` is in ``splits`` and the
+    resolved uniform BC heat flux matches ``base_heat_flux_w_m2``; otherwise
+    solves a dedicated baseline map in the same batch and excludes it from
+    ``hotspot_evaluation['splits']``.
+
+    Args:
+        candidate: Candidate dictionary from load_cases
+        boundary_conditions: Thermal BC dictionary
+        solver_params: Optional solver parameters
+        splits: Tuple of splits to evaluate (e.g., ('dev',) or ('dev', 'held_out'))
+        base_heat_flux_w_m2: Optional base mean heat flux (defaults to BC heat_flux_w_m2)
+
+    Returns:
+        Tuple of ``(thermal_result, hotspot_evaluation)``
+    """
+    thermal_result, hotspot_evaluation = _run_hotspot_suite_batch(
+        candidate=candidate,
+        boundary_conditions=boundary_conditions,
+        solver_params=solver_params,
+        splits=splits,
+        base_heat_flux_w_m2=base_heat_flux_w_m2,
+        include_uniform_result=True,
+    )
+    assert thermal_result is not None
+    return thermal_result, hotspot_evaluation
+
+
+def run_hotspot_suite_evaluation(
+    candidate: Dict[str, Any],
+    boundary_conditions: Dict[str, Any],
+    solver_params: Optional[Dict[str, Any]] = None,
+    splits: tuple = ('dev', 'held_out'),
+    base_heat_flux_w_m2: Optional[float] = None
+) -> Dict[str, Any]:
+    """
+    Evaluate a candidate across the locked shifting-hotspot benchmark suite.
+
+    Computes ``T_peak(m) - T_inlet`` for every map ``m`` in each requested split
+    and summarizes each split by the worst-case peak temperature rise:
+    ``W = max_m (T_peak(m) - T_inlet)``.
+
+    Args:
+        candidate: Candidate dictionary from load_cases
+        boundary_conditions: Thermal BC dictionary
+        solver_params: Optional solver parameters
+        splits: Tuple of splits to evaluate (e.g., ('dev',) or ('dev', 'held_out'))
+        base_heat_flux_w_m2: Optional base mean heat flux (defaults to BC heat_flux_w_m2)
+
+    Returns:
+        Dictionary with locked suite metadata and per-split W metrics
+    """
+    _, hotspot_evaluation = _run_hotspot_suite_batch(
+        candidate=candidate,
+        boundary_conditions=boundary_conditions,
+        solver_params=solver_params,
+        splits=splits,
+        base_heat_flux_w_m2=base_heat_flux_w_m2,
+        include_uniform_result=False,
+    )
+    return hotspot_evaluation

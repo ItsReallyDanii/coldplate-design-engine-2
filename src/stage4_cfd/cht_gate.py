@@ -169,6 +169,15 @@ EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL = 1e-4
 EXTERNAL_CHT_MAX_ENERGY_RESIDUAL = 1e-6
 EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT = 2.0
 EXTERNAL_CHT_MAX_GRID_INDEPENDENCE_ERROR_PCT = stage5_compare.DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT
+# Conservative Re = 2100 lower transition threshold (below Stage 4 RE_LAMINAR_MAX = 2300.0)
+# so borderline transitional runs (e.g. straight_ch_20_d50 at 0.15 W, Re = 1,941-2,197)
+# trigger transitional sensitivity validation rather than bypassing it.
+EXTERNAL_CHT_RE_TRANSITIONAL_MIN = 2100.0
+EXTERNAL_CHT_RE_TURBULENT_MIN = stage4_mesh.RE_TURBULENT_MIN
+EXTERNAL_CHT_MAX_WALL_Y_PLUS = 1.0
+EXTERNAL_CHT_VALID_TURBULENCE_MODELS: Tuple[str, ...] = ("laminar", "kOmegaSST")
+EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_W_K = 2.0
+EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_DP_PCT = 5.0
 _DISALLOWED_EXTERNAL_SOLVER_TOKENS = (
     "heuristic",
     "plug_flow",
@@ -342,7 +351,7 @@ def _resolve_reference_candidate_id(
     """
     Resolve the straight-channel baseline for a batch:
     1. Explicit caller-provided `reference_candidate_id` if specified.
-    2. Regime default (`straight_ch_20_d50` at 0.03 W, `straight_ch_10_d50` at 0.15 W) if present.
+    2. Regime default (`straight_ch_20_d50` across 0.03 W, 0.15 W, and 0.50 W) if present.
     3. Legacy `straight_ch_12_d50` baseline if present in the batch.
     4. Otherwise the regime default (letting downstream validation fail loudly).
     """
@@ -584,14 +593,25 @@ def _solve_matched_power_flow(
     }
 
 
+# Direct SuperLU factorization is faster on small/default grids (e.g. 16x24x8, 24x48x8);
+# larger 3D grids switch to left-scaled CSR BiCGSTAB to avoid 3D LU fill-in.
+DIRECT_LU_MAX_CELLS = 12000
+
+
 def _build_cht_linear_operator(
     geom: Dict[str, Any],
     flow: Dict[str, Any],
     inlet_temp_c: float = INLET_TEMP_C,
 ) -> Dict[str, Any]:
     """
-    Assemble the 3D CHT sparse linear operator A in CSC format and compute its
-    SuperLU factorization once for a given `(geom, flow, inlet_temp_c)` tuple.
+    Assemble the 3D CHT sparse linear operator A for a given
+    `(geom, flow, inlet_temp_c)` tuple.
+
+    For grids with `n <= DIRECT_LU_MAX_CELLS`, assembles A in CSC format and
+    pre-computes its SuperLU factorization (`solver_mode="direct_lu"`).
+    For larger grids (`n > DIRECT_LU_MAX_CELLS`), assembles A in CSR format and
+    builds a left-scaled operator for iterative BiCGSTAB solves
+    (`solver_mode="iterative_bicgstab"`).
 
     The returned operator can be reused across arbitrarily many bottom-face
     heat-flux maps via `_solve_cht_with_operator`.
@@ -660,20 +680,42 @@ def _build_cht_linear_operator(
     # Bottom face (k == 0) flat cell indices for applying chip heat flux q''(x, y) / dz
     bottom_ids = ids[:, :, 0].ravel()
 
-    # Assemble sparse system A directly in CSC format for SuperLU factorization
     rows.append(np.arange(n, dtype=np.int64))
     cols.append(np.arange(n, dtype=np.int64))
     vals.append(diag)
 
-    A = sparse.csc_matrix(
-        (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
-        shape=(n, n),
-    )
-    lu = splinalg.splu(A)
+    coo_data = (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols)))
+
+    if n <= DIRECT_LU_MAX_CELLS:
+        # Assemble sparse system A directly in CSC format for SuperLU factorization
+        A = sparse.csc_matrix(coo_data, shape=(n, n))
+        lu = splinalg.splu(A)
+        return {
+            "A": A,
+            "solver_mode": "direct_lu",
+            "lu": lu,
+            "bottom_ids": bottom_ids,
+            "dz": dz,
+            "shape": (nx, ny, nz),
+            "base_rhs": base_rhs,
+            "inlet_temp_c": inlet_temp_c,
+        }
+
+    # Assemble sparse system A directly in CSR format for left-scaled BiCGSTAB
+    A = sparse.csr_matrix(coo_data, shape=(n, n))
+    a_diag = A.diagonal()
+    safe_diag = np.where(np.abs(a_diag) > 1e-30, a_diag, 1.0)
+    inv_diag = 1.0 / safe_diag
+    A_scaled = sparse.diags(inv_diag, format="csr") @ A
+    x0 = np.full(n, float(inlet_temp_c), dtype=np.float64)
 
     return {
         "A": A,
-        "lu": lu,
+        "solver_mode": "iterative_bicgstab",
+        "lu": None,
+        "A_scaled": A_scaled,
+        "inv_diag": inv_diag,
+        "x0": x0,
         "bottom_ids": bottom_ids,
         "dz": dz,
         "shape": (nx, ny, nz),
@@ -687,14 +729,40 @@ def _solve_cht_with_operator(
     heat_flux_2d: np.ndarray,
 ) -> Dict[str, Any]:
     """
-    Solve the 3D CHT temperature field for a bottom-face heat-flux map using a
-    pre-factorized CSC LU operator from `_build_cht_linear_operator`.
+    Solve the 3D CHT temperature field for a bottom-face heat-flux map using an
+    operator from `_build_cht_linear_operator` (direct SuperLU or left-scaled
+    CSR BiCGSTAB with lazy cached SuperLU fallback).
     """
     rhs = operator["base_rhs"].copy()
     np.add.at(rhs, operator["bottom_ids"], np.asarray(heat_flux_2d).ravel() / operator["dz"])
+    rhs_norm = max(float(np.linalg.norm(rhs)), 1e-12)
 
-    T_flat = operator["lu"].solve(rhs)
-    residual = float(np.linalg.norm(operator["A"] @ T_flat - rhs) / max(np.linalg.norm(rhs), 1e-12))
+    solver_mode = operator.get("solver_mode", "direct_lu")
+    if solver_mode == "iterative_bicgstab":
+        T_flat, info = splinalg.bicgstab(
+            operator["A_scaled"],
+            operator["inv_diag"] * rhs,
+            x0=operator["x0"],
+            rtol=1e-7,
+            atol=0.0,
+            maxiter=2000,
+        )
+        if info == 0 and np.all(np.isfinite(T_flat)):
+            residual = float(np.linalg.norm(operator["A"] @ T_flat - rhs) / rhs_norm)
+        else:
+            residual = float("inf")
+
+        if info != 0 or not np.all(np.isfinite(T_flat)) or residual >= 1e-6:
+            lu = operator.get("lu")
+            if lu is None:
+                lu = splinalg.splu(operator["A"].tocsc())
+                operator["lu"] = lu
+            T_flat = lu.solve(rhs)
+            residual = float(np.linalg.norm(operator["A"] @ T_flat - rhs) / rhs_norm)
+    else:
+        T_flat = operator["lu"].solve(rhs)
+        residual = float(np.linalg.norm(operator["A"] @ T_flat - rhs) / rhs_norm)
+
     T_3d = T_flat.reshape(operator["shape"])
 
     T_peak_c = float(np.max(T_3d[:, :, 0]))
@@ -954,14 +1022,20 @@ def validate_external_cht_candidate(
     max_continuity_residual: float = EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL,
     max_energy_residual: float = EXTERNAL_CHT_MAX_ENERGY_RESIDUAL,
     max_energy_balance_error_pct: float = EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT,
+    max_wall_y_plus: float = EXTERNAL_CHT_MAX_WALL_Y_PLUS,
 ) -> Dict[str, Any]:
     """
     Strictly validate an external 3D Navier-Stokes CHT candidate record and its
     solver provenance before it can receive `CALIBRATED_NAVIER_STOKES_CHT`.
 
+    Enforces Reynolds-regime turbulence modeling (`Re < 2100` laminar,
+    `2100 <= Re < 4000` kOmegaSST or laminar with valid transitional sensitivity
+    delta, `Re >= 4000` kOmegaSST required) and `max_wall_y_plus <= 1.0` for all
+    `kOmegaSST` runs.
+
     Raises ValueError loudly if any provenance, convergence, energy balance,
-    pumping-power, pressure-drop, per-map temperature, or grid-independence
-    check fails.
+    pumping-power, pressure-drop, turbulence/y+, per-map temperature, or
+    grid-independence check fails.
     """
     if not isinstance(candidate, dict):
         raise ValueError("External CHT candidate record must be a dictionary")
@@ -1074,6 +1148,109 @@ def validate_external_cht_candidate(
     if not stage4_compare.is_finite_number(e_f) or float(e_f) <= 0.0:
         errors.append("missing or invalid 'E_f' (measured drag multiplier relative to Darcy baseline must be > 0)")
 
+    # Validate Reynolds-regime turbulence model, wall y+, and transitional sensitivity audit
+    turb_model_raw = _get_prov("turbulence_model")
+    turb_model: Optional[str] = None
+    if not isinstance(turb_model_raw, str) or not turb_model_raw.strip():
+        errors.append(
+            f"missing or empty 'turbulence_model' (must be one of {EXTERNAL_CHT_VALID_TURBULENCE_MODELS})"
+        )
+    else:
+        turb_model_stripped = turb_model_raw.strip()
+        if turb_model_stripped not in EXTERNAL_CHT_VALID_TURBULENCE_MODELS:
+            errors.append(
+                f"invalid 'turbulence_model' '{turb_model_stripped}' "
+                f"(must be one of {EXTERNAL_CHT_VALID_TURBULENCE_MODELS})"
+            )
+        else:
+            turb_model = turb_model_stripped
+
+    re_raw = _get_prov("reynolds_number")
+    re_val: Optional[float] = None
+    if not stage4_compare.is_finite_number(re_raw) or float(re_raw) <= 0.0:
+        errors.append("missing or invalid 'reynolds_number' (must be a finite number > 0)")
+    else:
+        re_val = float(re_raw)
+
+    y_plus_raw = _get_prov("max_wall_y_plus")
+    y_plus_val: Optional[float] = None
+    if turb_model == "kOmegaSST":
+        if not stage4_compare.is_finite_number(y_plus_raw) or float(y_plus_raw) < 0.0:
+            errors.append(
+                "missing or invalid 'max_wall_y_plus' (required finite value >= 0 for kOmegaSST runs)"
+            )
+        else:
+            y_plus_val = float(y_plus_raw)
+            if y_plus_val > float(max_wall_y_plus):
+                errors.append(
+                    f"max_wall_y_plus ({y_plus_val:.3f}) exceeds limit ({float(max_wall_y_plus):.2f}) for kOmegaSST"
+                )
+    elif y_plus_raw is not None:
+        if not stage4_compare.is_finite_number(y_plus_raw) or float(y_plus_raw) < 0.0:
+            errors.append("invalid 'max_wall_y_plus' (must be a finite number >= 0)")
+        else:
+            y_plus_val = float(y_plus_raw)
+
+    trans_delta_raw = _get_prov("transitional_sensitivity_delta")
+    normalized_trans_delta: Optional[Dict[str, Any]] = None
+    if turb_model == "laminar" and re_val is not None:
+        if re_val >= EXTERNAL_CHT_RE_TURBULENT_MIN:
+            errors.append(
+                f"turbulence_model='laminar' is rejected for turbulent flow "
+                f"(reynolds_number={re_val:.1f} >= {EXTERNAL_CHT_RE_TURBULENT_MIN:.0f}); "
+                f"use 'kOmegaSST' with max_wall_y_plus <= {float(max_wall_y_plus):.1f}"
+            )
+        elif re_val >= EXTERNAL_CHT_RE_TRANSITIONAL_MIN:
+            if not isinstance(trans_delta_raw, dict):
+                errors.append(
+                    f"turbulence_model='laminar' in transitional regime "
+                    f"({EXTERNAL_CHT_RE_TRANSITIONAL_MIN:.0f} <= reynolds_number={re_val:.1f} < "
+                    f"{EXTERNAL_CHT_RE_TURBULENT_MIN:.0f}) requires a valid 'transitional_sensitivity_delta' "
+                    f"audit comparing against 'kOmegaSST'"
+                )
+            else:
+                comp_model = trans_delta_raw.get("comparison_turbulence_model")
+                delta_w = trans_delta_raw.get("delta_W_unseen_k")
+                delta_dp = trans_delta_raw.get("delta_dp_pct")
+                comp_y_plus = trans_delta_raw.get("max_wall_y_plus")
+                delta_errors: List[str] = []
+                if not isinstance(comp_model, str) or comp_model.strip() != "kOmegaSST":
+                    delta_errors.append("comparison_turbulence_model must be 'kOmegaSST'")
+                if not stage4_compare.is_finite_number(delta_w):
+                    delta_errors.append("missing or non-finite 'delta_W_unseen_k'")
+                elif abs(float(delta_w)) > EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_W_K:
+                    delta_errors.append(
+                        f"|delta_W_unseen_k| ({abs(float(delta_w)):.3f} K) exceeds limit "
+                        f"({EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_W_K:.2f} K)"
+                    )
+                if not stage4_compare.is_finite_number(delta_dp):
+                    delta_errors.append("missing or non-finite 'delta_dp_pct'")
+                elif abs(float(delta_dp)) > EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_DP_PCT:
+                    delta_errors.append(
+                        f"|delta_dp_pct| ({abs(float(delta_dp)):.2f}%) exceeds limit "
+                        f"({EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_DP_PCT:.2f}%)"
+                    )
+                if comp_y_plus is not None:
+                    if not stage4_compare.is_finite_number(comp_y_plus) or float(comp_y_plus) < 0.0:
+                        delta_errors.append("invalid 'max_wall_y_plus' in transitional_sensitivity_delta")
+                    elif float(comp_y_plus) > float(max_wall_y_plus):
+                        delta_errors.append(
+                            f"transitional_sensitivity_delta max_wall_y_plus ({float(comp_y_plus):.3f}) "
+                            f"exceeds limit ({float(max_wall_y_plus):.2f})"
+                        )
+                if delta_errors:
+                    errors.append(
+                        "invalid 'transitional_sensitivity_delta': " + ", ".join(delta_errors)
+                    )
+                else:
+                    normalized_trans_delta = {
+                        "comparison_turbulence_model": "kOmegaSST",
+                        "delta_W_unseen_k": float(delta_w),
+                        "delta_dp_pct": float(delta_dp),
+                    }
+                    if comp_y_plus is not None:
+                        normalized_trans_delta["max_wall_y_plus"] = float(comp_y_plus)
+
     # Validate all 6 locked unseen shifting heat maps are present and finite
     per_map_valid = False
     try:
@@ -1122,7 +1299,7 @@ def validate_external_cht_candidate(
     rec["E_Nu"] = float(e_nu)
     rec["E_f"] = float(e_f)
     rec["crossover_evaluation"] = crossover_eval
-    rec["provenance"] = {
+    provenance_out: Dict[str, Any] = {
         "solver_name": solver_name.strip(),
         "solver_version": solver_version.strip(),
         "coarse_cell_count": int(coarse_cells),
@@ -1134,7 +1311,13 @@ def validate_external_cht_candidate(
         "grid_independence_error_pct": float(grid_err),
         "E_Nu": float(e_nu),
         "E_f": float(e_f),
+        "turbulence_model": turb_model,
+        "reynolds_number": re_val,
+        "max_wall_y_plus": y_plus_val,
     }
+    if normalized_trans_delta is not None:
+        provenance_out["transitional_sensitivity_delta"] = normalized_trans_delta
+    rec["provenance"] = provenance_out
     return rec
 
 
