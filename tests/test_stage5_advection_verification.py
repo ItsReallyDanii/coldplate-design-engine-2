@@ -10,7 +10,8 @@ Covers:
    within 2%.
 3. Shifting-hotspot advection test: upstream half heating raises downstream
    unheated solid and fluid temperatures via coolant advection.
-4. Iterative sparse solver (BiCGSTAB/GMRES + spilu) equivalence with direct spsolve.
+4. Iterative sparse solver (Jacobi-preconditioned BiCGSTAB/GMRES with lazy ILU
+   fallback) equivalence with direct spsolve.
 5. Stage 5 coupling diagnostics metrics (T_out_c, energy_balance_error_pct,
    h_clamped_fraction) with honest SIMULATED provenance labels.
 """
@@ -255,7 +256,7 @@ class TestIterativeSolverAndCalibratedIntegration:
 
     @pytest.mark.parametrize('method', ['bicgstab', 'gmres'])
     def test_iterative_solver_matches_direct(self, method):
-        """BiCGSTAB and GMRES with ILU preconditioning match direct spsolve."""
+        """BiCGSTAB and GMRES with Jacobi preconditioning (lazy ILU fallback) match direct spsolve."""
         nx, ny, nz = 10, 10, 16
         volume = _make_straight_channel(nx=nx, ny=ny, nz=nz, wall=2)
         fluid = volume == 1
@@ -283,6 +284,57 @@ class TestIterativeSolverAndCalibratedIntegration:
         assert method in res_iter['solver']
         np.testing.assert_allclose(
             res_iter['temperature'], res_direct['temperature'], rtol=1e-5, atol=1e-5
+        )
+
+    def test_auto_mode_selects_bicgstab_jacobi_above_2000_voxels(self):
+        """Auto mode on a coupled 3D grid with n > 2000 uses bicgstab_jacobi, matches direct, and conserves energy."""
+        nx, ny, nz = 12, 12, 20  # n = 2880 > 2000
+        voxel_size_mm = 0.1
+        volume = _make_straight_channel(nx=nx, ny=ny, nz=nz, wall=2)
+        fluid = volume == 1
+        velocity = {
+            'vx': np.zeros((nx, ny, nz), dtype=np.float64),
+            'vy': np.zeros((nx, ny, nz), dtype=np.float64),
+            'vz': np.where(fluid, 0.5, 0.0),
+        }
+        bc = s5_bc.get_matched_thermal_boundary_conditions()
+        bc['heat_flux_w_m2'] = 5e5
+        bc['inlet_temperature_c'] = 25.0
+        bc['k_solid_w_m_k'] = 20.0
+
+        k_field = s5_coupling.prepare_thermal_conductivity_field(
+            volume, bc['k_solid_w_m_k'], bc['k_fluid_w_m_k']
+        )
+        h_field = s5_coupling.compute_convective_field(velocity, volume, voxel_size_mm, bc)
+
+        res_direct = s5_solver.solve_thermal_field(
+            volume, k_field, voxel_size_mm, bc, h_field,
+            solver_params={'method': 'direct', 'tol': 1e-8}, velocity=velocity
+        )
+        res_auto = s5_solver.solve_thermal_field(
+            volume, k_field, voxel_size_mm, bc, h_field,
+            solver_params={'method': 'auto', 'tol': 1e-6}, velocity=velocity
+        )
+
+        assert res_direct['converged'] is True
+        assert res_auto['converged'] is True
+        assert res_direct['solver'] == 'direct_sparse'
+        assert res_auto['solver'] == 'bicgstab_jacobi'
+        np.testing.assert_allclose(
+            res_auto['temperature'], res_direct['temperature'], rtol=1e-4, atol=1e-4
+        )
+
+        diag = s5_metrics.compute_coupling_diagnostics(
+            temperature=res_auto['temperature'],
+            volume=volume,
+            velocity=velocity,
+            h_field=h_field,
+            voxel_size_mm=voxel_size_mm,
+            boundary_conditions=bc,
+            face_velocities=res_auto['face_velocities']
+        )
+        assert diag['energy_balance_error_pct'] < 2.0, (
+            f"Energy balance error {diag['energy_balance_error_pct']:.3f}% exceeds 2%"
         )
 
     def test_calibrated_diamond_candidate_stage5_audit(self):

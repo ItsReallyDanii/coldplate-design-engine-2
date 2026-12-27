@@ -9,8 +9,8 @@ Implements finite-volume steady-state heat transfer on a 3D voxel grid:
 - Inlet (z=0 fluid): Dirichlet inlet temperature T = T_inlet
 - Outlet (z=-1 fluid): zero-gradient convective outflow
 - Heated wall (default x=0, parallel to flow): uniform or spatially varying heat flux
-- Direct sparse solve for small grids; BiCGSTAB / GMRES with ILU preconditioning
-  for larger 3D grids
+- Direct sparse solve for small grids (n <= 2,000); Jacobi-preconditioned
+  BiCGSTAB / GMRES with lazy ILU and direct fallbacks for larger 3D grids
 """
 
 import numpy as np
@@ -423,17 +423,24 @@ def build_thermal_operator(
 def _build_preconditioner(
     A: sparse.csr_matrix,
 ) -> Tuple[splinalg.LinearOperator, str]:
-    """Build an incomplete LU (spilu) preconditioner with Jacobi diagonal fallback."""
-    precond_name = 'spilu'
+    """Build a diagonal Jacobi preconditioner for A."""
+    diag = np.asarray(A.diagonal(), dtype=np.float64)
+    inv_diag = np.divide(
+        1.0, diag, out=np.ones_like(diag, dtype=np.float64), where=np.abs(diag) > 1e-30
+    )
+    M = splinalg.LinearOperator(A.shape, matvec=lambda v: inv_diag * v)
+    return M, 'jacobi'
+
+
+def _build_spilu_preconditioner(
+    A: sparse.csr_matrix,
+) -> Optional[splinalg.LinearOperator]:
+    """Build a lazy incomplete LU (spilu) preconditioner, returning None on failure."""
     try:
         ilu = splinalg.spilu(A.tocsc(), drop_tol=1e-3, fill_factor=10)
-        M = splinalg.LinearOperator(A.shape, matvec=ilu.solve)
+        return splinalg.LinearOperator(A.shape, matvec=ilu.solve)
     except Exception:
-        precond_name = 'jacobi'
-        diag = A.diagonal()
-        inv_diag = np.where(np.abs(diag) > 1e-30, 1.0 / diag, 1.0)
-        M = splinalg.LinearOperator(A.shape, matvec=lambda v: inv_diag * v)
-    return M, precond_name
+        return None
 
 
 def _solve_linear_system(
@@ -443,47 +450,74 @@ def _solve_linear_system(
     solver_method: str = 'auto',
     tol: float = 1e-6,
     max_iter: int = 2000,
-    preconditioner: Optional[Tuple[splinalg.LinearOperator, str]] = None
+    preconditioner: Optional[Tuple[splinalg.LinearOperator, str]] = None,
+    ilu_cache: Optional[Dict[str, Any]] = None,
 ) -> Tuple[np.ndarray, bool, str, int]:
     """
-    Solve A @ x = rhs using direct spsolve or iterative BiCGSTAB/GMRES with
-    incomplete LU (spilu) preconditioning.
+    Solve A @ x = rhs using direct spsolve for small grids (n <= 2000) or
+    explicit 'direct' mode, and Jacobi-preconditioned BiCGSTAB/GMRES with
+    lazy incomplete LU (spilu) and direct spsolve fallbacks for larger grids.
     """
     n = A.shape[0]
-    use_direct = (solver_method == 'direct') or (solver_method == 'auto' and n <= 25000)
+    use_direct = (solver_method == 'direct') or (solver_method == 'auto' and n <= 2000)
 
     if use_direct:
         x = splinalg.spsolve(A, rhs)
         ok = bool(np.all(np.isfinite(x)))
         return x, ok, 'direct_sparse', 1
 
-    # Reuse provided preconditioner or build ILU preconditioner (with Jacobi fallback)
-    if preconditioner is not None:
-        M, precond_name = preconditioner
-    else:
-        M, precond_name = _build_preconditioner(A)
+    def _try_krylov(
+        M: splinalg.LinearOperator,
+        precond_name: str
+    ) -> Optional[Tuple[np.ndarray, bool, str, int]]:
+        iter_count = [0]
 
-    iter_count = [0]
-    def _cb(_arg):
-        iter_count[0] += 1
+        def _cb(_arg):
+            iter_count[0] += 1
 
-    if solver_method in ('auto', 'iterative', 'bicgstab'):
-        x, info = splinalg.bicgstab(
-            A, rhs, x0=x0, rtol=tol, atol=0.0, maxiter=max_iter, M=M, callback=_cb
+        if solver_method in ('auto', 'iterative', 'bicgstab'):
+            x, info = splinalg.bicgstab(
+                A, rhs, x0=x0, rtol=tol, atol=0.0, maxiter=max_iter, M=M, callback=_cb
+            )
+            if info == 0 and np.all(np.isfinite(x)):
+                return x, True, f'bicgstab_{precond_name}', max(iter_count[0], 1)
+
+        # Try GMRES (either explicitly requested or as fallback from BiCGSTAB)
+        iter_count[0] = 0
+        x, info = splinalg.gmres(
+            A, rhs, x0=x0, rtol=tol, atol=0.0, restart=50, maxiter=max_iter,
+            M=M, callback=_cb, callback_type='pr_norm'
         )
         if info == 0 and np.all(np.isfinite(x)):
-            return x, True, f'bicgstab_{precond_name}', max(iter_count[0], 1)
+            return x, True, f'gmres_{precond_name}', max(iter_count[0], 1)
 
-    # Try GMRES (either explicitly requested or as fallback from BiCGSTAB)
-    iter_count[0] = 0
-    x, info = splinalg.gmres(
-        A, rhs, x0=x0, rtol=tol, atol=0.0, restart=50, maxiter=max_iter,
-        M=M, callback=_cb, callback_type='pr_norm'
-    )
-    if info == 0 and np.all(np.isfinite(x)):
-        return x, True, f'gmres_{precond_name}', max(iter_count[0], 1)
+        return None
 
-    # Final fallback to direct solve
+    # Tier 1: Primary preconditioner (reused if provided, else diagonal Jacobi)
+    if preconditioner is not None:
+        M_primary, primary_name = preconditioner
+    else:
+        M_primary, primary_name = _build_preconditioner(A)
+
+    result = _try_krylov(M_primary, primary_name)
+    if result is not None:
+        return result
+
+    # Tier 2: Lazy incomplete LU (spilu) preconditioner fallback
+    if primary_name != 'spilu':
+        if ilu_cache is not None:
+            if 'M_ilu' not in ilu_cache:
+                ilu_cache['M_ilu'] = _build_spilu_preconditioner(A)
+            M_ilu = ilu_cache['M_ilu']
+        else:
+            M_ilu = _build_spilu_preconditioner(A)
+
+        if M_ilu is not None:
+            result = _try_krylov(M_ilu, 'spilu')
+            if result is not None:
+                return result
+
+    # Tier 3: Final fallback to direct solve
     x = splinalg.spsolve(A, rhs)
     ok = bool(np.all(np.isfinite(x)))
     return x, ok, 'direct_sparse_fallback', 1
@@ -633,18 +667,22 @@ def solve_thermal_fields_batch(
         velocity=velocity, face_velocities=face_velocities
     )
 
-    use_direct = (solver_method == 'direct') or (solver_method == 'auto' and A.shape[0] <= 25000)
+    use_direct = (solver_method == 'direct') or (solver_method == 'auto' and A.shape[0] <= 2000)
 
     lu = None
-    if A.shape[0] <= 25000 and solver_method in ('auto', 'direct'):
+    if (solver_method == 'direct' and A.shape[0] <= 25000) or (
+        solver_method == 'auto' and A.shape[0] <= 2000
+    ):
         try:
             lu = splinalg.splu(A.tocsc())
         except Exception:
             lu = None
 
     preconditioner = None
+    ilu_cache: Optional[Dict[str, Any]] = None
     if lu is None and heat_flux_maps and not use_direct:
         preconditioner = _build_preconditioner(A)
+        ilu_cache = {}
 
     indices = np.arange(fluid.size, dtype=np.int64).reshape((nx, ny, nz))
     face_slice, face_shape = _get_heated_face_slice((nx, ny, nz), heated_face)
@@ -675,7 +713,7 @@ def solve_thermal_fields_batch(
             else:
                 T_flat, converged, used_solver, _ = _solve_linear_system(
                     A, rhs_map, x0, solver_method=solver_method, tol=tol, max_iter=max_iter,
-                    preconditioner=preconditioner
+                    preconditioner=preconditioner, ilu_cache=ilu_cache
                 )
             residual = float(np.linalg.norm(A @ T_flat - rhs_map)) if converged else float('inf')
         except Exception as e:

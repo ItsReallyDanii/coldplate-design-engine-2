@@ -241,6 +241,40 @@ class TestThermalSolver:
             result1['temperature'], result2['temperature'], rtol=1e-6
         )
 
+    def test_iterative_fallback_when_max_iter_too_small_for_jacobi(self):
+        """When max_iter is too small for Jacobi convergence, solver falls back to spilu or direct_sparse_fallback."""
+        nx, ny, nz = 12, 12, 20  # n = 2880 > 2000
+        volume = self.create_simple_geometry(nx=nx, ny=ny, nz=nz)
+        fluid = volume == 1
+        velocity = {
+            'vx': np.zeros((nx, ny, nz), dtype=np.float64),
+            'vy': np.zeros((nx, ny, nz), dtype=np.float64),
+            'vz': np.where(fluid, 0.5, 0.0),
+        }
+        bc = bc_module.get_matched_thermal_boundary_conditions()
+        k_field = coupling.prepare_thermal_conductivity_field(
+            volume, k_solid=bc['k_solid_w_m_k'], k_fluid=bc['k_fluid_w_m_k']
+        )
+        h_field = coupling.compute_convective_field(velocity, volume, 0.1, bc)
+
+        res_direct = thermal_solver.solve_thermal_field(
+            volume, k_field, 0.1, bc, h_field,
+            solver_params={'method': 'direct', 'tol': 1e-8}, velocity=velocity
+        )
+        res_fallback = thermal_solver.solve_thermal_field(
+            volume, k_field, 0.1, bc, h_field,
+            solver_params={'method': 'auto', 'tol': 1e-8, 'max_iter': 2}, velocity=velocity
+        )
+
+        assert res_direct['converged'] is True
+        assert res_fallback['converged'] is True
+        assert res_fallback['solver'] in (
+            'bicgstab_spilu', 'gmres_spilu', 'direct_sparse_fallback'
+        ), f"Expected lazy spilu or direct fallback, got {res_fallback['solver']}"
+        np.testing.assert_allclose(
+            res_fallback['temperature'], res_direct['temperature'], rtol=1e-4, atol=1e-4
+        )
+
     def test_heated_face_c_order_alignment(self):
         """Test C-order indexing applies heat flux to the configured heated_face and keeps inlet at z=0."""
         nx, ny, nz = 6, 8, 10
@@ -314,14 +348,64 @@ class TestThermalSolver:
         }
         return volume, k_field, velocity, bc, h_field, heat_flux_maps
 
-    def test_batch_reuses_spilu_preconditioner_and_matches_single_solve(self):
-        """Batch iterative solve computes spilu once and matches solve_thermal_field."""
+    def test_batch_reuses_jacobi_preconditioner_and_matches_single_solve(self):
+        """Batch iterative solve builds Jacobi once, avoids spilu, and matches solve_thermal_field."""
         from unittest.mock import patch
 
         volume, k_field, velocity, bc, h_field, heat_flux_maps = (
             self._create_coupled_test_problem(nx=8, ny=8, nz=8)
         )
         solver_params = {'method': 'bicgstab', 'tol': 1e-8, 'max_iter': 1000}
+
+        with patch.object(
+            thermal_solver, '_build_preconditioner', wraps=thermal_solver._build_preconditioner
+        ) as mock_build, patch.object(
+            thermal_solver.splinalg, 'spilu', wraps=thermal_solver.splinalg.spilu
+        ) as mock_spilu:
+            batch_results = thermal_solver.solve_thermal_fields_batch(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=bc,
+                heat_flux_maps=heat_flux_maps,
+                convective_coefficient=h_field,
+                solver_params=solver_params,
+                velocity=velocity,
+            )
+            assert mock_build.call_count == 1
+            assert mock_spilu.call_count == 0
+
+        assert set(batch_results.keys()) == set(heat_flux_maps.keys())
+        for map_id, flux_map in heat_flux_maps.items():
+            res_batch = batch_results[map_id]
+            assert res_batch['converged'] is True
+            assert res_batch['solver'] == 'bicgstab_jacobi'
+
+            map_bc = dict(bc)
+            map_bc['heat_flux_map_w_m2'] = flux_map
+            res_single = thermal_solver.solve_thermal_field(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=map_bc,
+                convective_coefficient=h_field,
+                solver_params=solver_params,
+                velocity=velocity,
+            )
+            assert res_single['converged'] is True
+            assert res_single['solver'] == res_batch['solver']
+            np.testing.assert_allclose(
+                res_batch['temperature'], res_single['temperature'], rtol=0.0, atol=1e-12
+            )
+
+    def test_batch_reuses_lazy_spilu_preconditioner_and_matches_single_solve(self):
+        """When Jacobi fails to converge, batch computes lazy spilu once and reuses it across maps."""
+        from unittest.mock import patch
+
+        volume, k_field, velocity, bc, h_field, heat_flux_maps = (
+            self._create_coupled_test_problem(nx=12, ny=12, nz=20)
+        )
+        solver_params = {'method': 'bicgstab', 'tol': 1e-8, 'max_iter': 2}
 
         with patch.object(
             thermal_solver.splinalg, 'spilu', wraps=thermal_solver.splinalg.spilu
@@ -342,7 +426,9 @@ class TestThermalSolver:
         for map_id, flux_map in heat_flux_maps.items():
             res_batch = batch_results[map_id]
             assert res_batch['converged'] is True
-            assert res_batch['solver'] == 'bicgstab_spilu'
+            assert res_batch['solver'] in (
+                'bicgstab_spilu', 'gmres_spilu', 'direct_sparse_fallback'
+            )
 
             map_bc = dict(bc)
             map_bc['heat_flux_map_w_m2'] = flux_map
@@ -361,14 +447,14 @@ class TestThermalSolver:
                 res_batch['temperature'], res_single['temperature'], rtol=0.0, atol=1e-12
             )
 
-    def test_batch_reuses_jacobi_fallback_when_spilu_fails(self):
-        """When spilu fails, batch falls back to Jacobi once without retrying per map."""
+    def test_batch_caches_spilu_failure_and_falls_back_to_direct(self):
+        """When Jacobi fails and spilu raises, batch caches the failure once and falls back to direct."""
         from unittest.mock import patch
 
         volume, k_field, velocity, bc, h_field, heat_flux_maps = (
-            self._create_coupled_test_problem(nx=8, ny=8, nz=8)
+            self._create_coupled_test_problem(nx=12, ny=12, nz=20)
         )
-        solver_params = {'method': 'bicgstab', 'tol': 1e-8, 'max_iter': 2000}
+        solver_params = {'method': 'bicgstab', 'tol': 1e-8, 'max_iter': 2}
 
         with patch.object(
             thermal_solver.splinalg, 'spilu', side_effect=RuntimeError("spilu failed")
@@ -388,7 +474,7 @@ class TestThermalSolver:
             for map_id, flux_map in heat_flux_maps.items():
                 res_batch = batch_results[map_id]
                 assert res_batch['converged'] is True
-                assert res_batch['solver'] in ('bicgstab_jacobi', 'gmres_jacobi')
+                assert res_batch['solver'] == 'direct_sparse_fallback'
 
                 map_bc = dict(bc)
                 map_bc['heat_flux_map_w_m2'] = flux_map
