@@ -612,6 +612,161 @@ class TestExploratoryHeuristicIsolationAndTemperatureRise:
         # 2 candidates x 2 grids (fine + coarse) = 4 factorizations (not 24)
         assert len(splu_calls) == len(candidates) * 2
 
+    def test_iterative_bicgstab_matches_direct_splu_across_all_maps(self, monkeypatch):
+        grid = (12, 24, 4)
+        for cid in ("straight_ch_12_d50", "diamond_p3_t00"):
+            geom = cht_gate.build_matched_power_geometry(cid, *grid)
+            flow = cht_gate._solve_matched_power_flow(geom)
+
+            op_direct = cht_gate._build_cht_linear_operator(geom, flow)
+            assert op_direct["solver_mode"] == "direct_lu"
+
+            # Force iterative mode by lowering threshold below n = 1,152
+            monkeypatch.setattr(cht_gate, "DIRECT_LU_MAX_CELLS", 0)
+            op_iter = cht_gate._build_cht_linear_operator(geom, flow)
+            assert op_iter["solver_mode"] == "iterative_bicgstab"
+            assert op_iter["lu"] is None
+            assert op_iter["A"].format == "csr"
+            assert op_iter["A_scaled"].format == "csr"
+
+            for map_name in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES:
+                q = load_cases.generate_unseen_heat_map_flux(
+                    map_name, nx=grid[0], ny=grid[1], total_heat_load_w=100.0
+                )
+                res_direct = cht_gate._solve_cht_with_operator(op_direct, q)
+                res_iter = cht_gate._solve_cht_with_operator(op_iter, q)
+
+                assert res_iter["converged"] is True
+                assert res_iter["relative_residual"] < 1e-6
+                assert abs(res_iter["T_peak_c"] - res_direct["T_peak_c"]) < 1e-3
+                assert abs(res_iter["T_mean_base_c"] - res_direct["T_mean_base_c"]) < 1e-3
+                assert abs(res_iter["delta_T_max_k"] - res_direct["delta_T_max_k"]) < 1e-3
+
+            monkeypatch.undo()
+
+    def test_iterative_bicgstab_zero_flux_converges_immediately(self, monkeypatch):
+        grid = (12, 24, 4)
+        custom_inlet = 37.5
+        q_zero = np.zeros((grid[0], grid[1]), dtype=np.float64)
+
+        splu_calls = []
+        monkeypatch.setattr(
+            cht_gate.splinalg,
+            "splu",
+            lambda *args, **kwargs: splu_calls.append(args),
+        )
+        monkeypatch.setattr(cht_gate, "DIRECT_LU_MAX_CELLS", 0)
+
+        for cid in ("straight_ch_12_d50", "diamond_p3_t00"):
+            geom = cht_gate.build_matched_power_geometry(cid, *grid)
+            flow = cht_gate._solve_matched_power_flow(geom)
+            op = cht_gate._build_cht_linear_operator(geom, flow, inlet_temp_c=custom_inlet)
+            res = cht_gate._solve_cht_with_operator(op, q_zero)
+
+            assert res["converged"] is True
+            assert res["relative_residual"] < 1e-12
+            assert abs(res["T_peak_c"] - custom_inlet) < 1e-9
+            assert abs(res["T_mean_base_c"] - custom_inlet) < 1e-9
+            assert abs(res["delta_T_max_k"]) < 1e-9
+
+        assert len(splu_calls) == 0
+
+    @pytest.mark.parametrize("failure_mode", ["nonzero_info", "nonfinite", "high_residual"])
+    def test_iterative_bicgstab_falls_back_to_cached_splu_on_failure(
+        self, monkeypatch, failure_mode
+    ):
+        grid = (12, 24, 4)
+        geom = cht_gate.build_matched_power_geometry("diamond_p3_t00", *grid)
+        flow = cht_gate._solve_matched_power_flow(geom)
+        op_direct = cht_gate._build_cht_linear_operator(geom, flow)
+
+        splu_calls = []
+        orig_splu = cht_gate.splinalg.splu
+
+        def counting_splu(*args, **kwargs):
+            splu_calls.append((args, kwargs))
+            return orig_splu(*args, **kwargs)
+
+        monkeypatch.setattr(cht_gate.splinalg, "splu", counting_splu)
+        monkeypatch.setattr(cht_gate, "DIRECT_LU_MAX_CELLS", 0)
+
+        op_iter = cht_gate._build_cht_linear_operator(geom, flow)
+        assert op_iter["solver_mode"] == "iterative_bicgstab"
+        assert op_iter["lu"] is None
+        assert len(splu_calls) == 0
+
+        def failing_bicgstab(A_scaled, b_scaled, x0=None, **kwargs):
+            if failure_mode == "nonzero_info":
+                return np.asarray(x0, dtype=np.float64).copy(), 1
+            if failure_mode == "nonfinite":
+                out = np.full(b_scaled.shape, np.nan, dtype=np.float64)
+                return out, 0
+            # high_residual: return uniform inlet guess with info=0 on non-zero heat flux
+            return np.asarray(x0, dtype=np.float64).copy(), 0
+
+        monkeypatch.setattr(cht_gate.splinalg, "bicgstab", failing_bicgstab)
+
+        q1 = load_cases.generate_unseen_heat_map_flux(
+            load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES[0],
+            nx=grid[0],
+            ny=grid[1],
+            total_heat_load_w=100.0,
+        )
+        q2 = load_cases.generate_unseen_heat_map_flux(
+            load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES[1],
+            nx=grid[0],
+            ny=grid[1],
+            total_heat_load_w=100.0,
+        )
+
+        res1 = cht_gate._solve_cht_with_operator(op_iter, q1)
+        direct1 = cht_gate._solve_cht_with_operator(op_direct, q1)
+        assert res1["converged"] is True
+        assert abs(res1["T_peak_c"] - direct1["T_peak_c"]) < 1e-10
+        assert op_iter["lu"] is not None
+        assert len(splu_calls) == 1
+
+        # Second failing solve must reuse the cached LU factorization without re-factorizing
+        res2 = cht_gate._solve_cht_with_operator(op_iter, q2)
+        direct2 = cht_gate._solve_cht_with_operator(op_direct, q2)
+        assert res2["converged"] is True
+        assert abs(res2["T_peak_c"] - direct2["T_peak_c"]) < 1e-10
+        assert len(splu_calls) == 1
+
+    def test_large_grid_above_threshold_skips_splu(self, monkeypatch):
+        # 24 * 48 * 12 = 13,824 > DIRECT_LU_MAX_CELLS (12,000)
+        large_grid = (24, 48, 12)
+        assert large_grid[0] * large_grid[1] * large_grid[2] > cht_gate.DIRECT_LU_MAX_CELLS
+
+        splu_calls = []
+        orig_splu = cht_gate.splinalg.splu
+
+        def counting_splu(*args, **kwargs):
+            splu_calls.append((args, kwargs))
+            return orig_splu(*args, **kwargs)
+
+        monkeypatch.setattr(cht_gate.splinalg, "splu", counting_splu)
+
+        geom = cht_gate.build_matched_power_geometry("straight_ch_12_d50", *large_grid)
+        flow = cht_gate._solve_matched_power_flow(geom)
+        op = cht_gate._build_cht_linear_operator(geom, flow)
+
+        assert op["solver_mode"] == "iterative_bicgstab"
+        assert op["lu"] is None
+        assert op["A"].format == "csr"
+        assert len(splu_calls) == 0
+
+        q = load_cases.generate_unseen_heat_map_flux(
+            load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES[0],
+            nx=large_grid[0],
+            ny=large_grid[1],
+            total_heat_load_w=100.0,
+        )
+        res = cht_gate._solve_cht_with_operator(op, q)
+        assert res["converged"] is True
+        assert res["relative_residual"] < 1e-6
+        assert len(splu_calls) == 0
+
 
 class TestStrictExternalCHTAdapter:
     """Verify strict external CHT provenance schema and Section B rendering."""
