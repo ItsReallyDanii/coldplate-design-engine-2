@@ -19,7 +19,9 @@ from stage2_inverse import provenance as stage2_provenance
 from stage3_geometry import cli as stage3_cli
 from stage3_geometry import io as stage3_io
 from stage3_geometry import provenance as stage3_provenance
+from stage4_sim import io as stage4_io
 from stage4_sim import provenance as stage4_provenance
+from stage5_thermal import cli as stage5_cli
 from stage5_thermal import io as stage5_io
 from stage5_thermal import provenance as stage5_provenance
 from stage6_structural import io as stage6_io
@@ -307,3 +309,260 @@ class TestCommonIO:
             stage6_io.save_stage6_summary(missing_dir, summary)
         with pytest.raises(FileNotFoundError):
             stage6_io.save_run_manifest(missing_dir, manifest)
+
+    def test_stage4_io_and_provenance_writes_exact_output_silent_and_missing_parent(self, tmp_path, capsys):
+        sim_result = {
+            "converged": True,
+            "iterations": 42,
+            "solve_time_s": 0.25,
+            "tolerance": 1e-6,
+            "friction_model": "darcy",
+            "k_minor": 0.1,
+            "outer_iterations": 3,
+            "outer_residual": 1e-7,
+            "convergence_status": "converged",
+            "pumping_power_scaling": {"enabled": False, "scale_factor": 1.0},
+            "pressure": np.zeros((2, 2, 2), dtype=np.float32),
+            "velocity": {
+                "vx": np.zeros((2, 2, 2), dtype=np.float32),
+                "vy": np.zeros((2, 2, 2), dtype=np.float32),
+                "vz": np.zeros((2, 2, 2), dtype=np.float32),
+            },
+        }
+        metrics = {
+            "simulated_quantities": {
+                "pressure_drop": {"pressure_drop_pa": 1200.0},
+                "flow_rate": {"flow_rate_m3_s": 1e-5},
+                "pumping_power": {"pumping_power_w": 0.012},
+                "hydraulic_resistance": {"hydraulic_resistance_pa_s_m3": 1.2e8},
+            },
+            "geometric_quantities": {"porosity": 0.45},
+        }
+        candidate_result = {
+            "candidate_id": "cand_01",
+            "metrics": metrics,
+            "simulation_result": sim_result,
+        }
+
+        saved_paths = stage4_io.save_candidate_results(candidate_result, tmp_path, "cand_01")
+        assert capsys.readouterr().out == ""
+        assert Path(saved_paths["metrics"]).read_text() == json.dumps(metrics, indent=2)
+        expected_solver_info = {
+            "converged": True,
+            "iterations": 42,
+            "solve_time_s": 0.25,
+            "tolerance": 1e-6,
+            "friction_model": "darcy",
+            "k_minor": 0.1,
+            "outer_iterations": 3,
+            "outer_residual": 1e-7,
+            "convergence_status": "converged",
+            "pumping_power_scaling": {"enabled": False, "scale_factor": 1.0},
+        }
+        assert Path(saved_paths["solver_info"]).read_text() == json.dumps(expected_solver_info, indent=2)
+
+        manifest_path = stage4_io.save_run_manifest(tmp_path, {"mode": "test"}, ["cand_01"], git_sha="abc1234")
+        assert capsys.readouterr().out == ""
+        manifest_data = json.loads(manifest_path.read_text())
+        assert manifest_path.read_text() == json.dumps(manifest_data, indent=2)
+        assert manifest_data["stage"] == "stage4_sim"
+        assert manifest_data["candidate_ids"] == ["cand_01"]
+
+        comp_metrics = {"best_candidate": "cand_01"}
+        matched = {"all_matched": True}
+        summary_md = "# Stage 4 Comparison\n\nAll matched.\n"
+        comp_paths = stage4_io.save_comparison_results(tmp_path, comp_metrics, matched, summary_md)
+        assert capsys.readouterr().out == ""
+        assert Path(comp_paths["comparison_json"]).read_text() == json.dumps(
+            {"comparison_metrics": comp_metrics, "matched_conditions": matched},
+            indent=2,
+        )
+        assert Path(comp_paths["summary_md"]).read_text() == summary_md
+
+        summary_path = stage4_io.save_stage4_summary(tmp_path, [candidate_result])
+        assert capsys.readouterr().out == ""
+        summary_data = json.loads(summary_path.read_text())
+        assert summary_path.read_text() == json.dumps(summary_data, indent=2)
+        assert summary_data["n_candidates"] == 1
+        assert summary_data["candidates"][0]["candidate_id"] == "cand_01"
+
+        prov_record = {"stage": "stage4_sim", "candidate_id": "cand_01"}
+        prov_path = tmp_path / "provenance.json"
+        stage4_provenance.save_provenance(prov_record, prov_path)
+        assert capsys.readouterr().out == ""
+        assert prov_path.read_text() == json.dumps(prov_record, indent=2)
+
+        missing_dir = tmp_path / "missing_stage4_dir"
+        with pytest.raises(FileNotFoundError):
+            stage4_io.save_run_manifest(missing_dir, {}, [])
+        with pytest.raises(FileNotFoundError):
+            stage4_io.save_comparison_results(missing_dir, comp_metrics, matched, summary_md)
+        with pytest.raises(FileNotFoundError):
+            stage4_io.save_stage4_summary(missing_dir, [candidate_result])
+        with pytest.raises(FileNotFoundError):
+            stage4_provenance.save_provenance(prov_record, missing_dir / "provenance.json")
+
+    def test_stage5_io_writes_exact_output_to_json_safe_silent_and_missing_parent(self, tmp_path, capsys):
+        thermal_result = {
+            "temperature": np.ones((2, 2, 2), dtype=np.float32),
+            "converged": True,
+            "solve_time_s": 0.15,
+            "residual": 1e-7,
+            "solver": "bicgstab",
+            "matrix_shape": [8, 8],
+            "matrix_nnz": 24,
+            "heated_face_fluid_frac": 0.0,
+            "baseplate_voxels_prepended": 2,
+            "baseplate_thickness_mm": 0.5,
+            "allow_fluid_on_heated_face": False,
+            "boundary_warning": None,
+        }
+        metrics = {
+            1: np.bool_(True),
+            "thermal_simulated_quantities": {
+                "thermal_resistance": {"thermal_resistance_k_w": np.float64(0.12)},
+                "temperature_statistics": {"T_max_c": np.float64(62.5), "T_mean_c": np.float64(48.0)},
+                "uniformity": {"temperature_spread_c": np.float64(14.5)},
+                "coupling_diagnostics": {
+                    "T_out_c": np.float64(31.2),
+                    "energy_balance_error_pct": np.float64(0.4),
+                    "h_clamped_fraction": np.float64(0.0),
+                },
+            },
+        }
+        provenance = {"flag": np.bool_(False), 2: np.int64(9)}
+        bcs = {"arr": np.array([1.0, 2.0]), (0, 1): np.int32(3)}
+        hotspot = {
+            "suite_id": "locked_v1",
+            "splits": {"dev": {"W_c": np.float64(55.0)}, "held_out": {"W_c": np.float64(57.5)}},
+        }
+
+        stage5_io.save_candidate_results(
+            output_dir=str(tmp_path),
+            candidate_id="cand_s5",
+            thermal_result=thermal_result,
+            metrics=metrics,
+            provenance=provenance,
+            boundary_conditions=bcs,
+            hotspot_evaluation=hotspot,
+        )
+        assert capsys.readouterr().out == ""
+
+        cand_dir = tmp_path / "cand_s5"
+        assert (cand_dir / "thermal_metrics.json").read_text() == json.dumps(to_json_safe(metrics), indent=2)
+        assert (cand_dir / "provenance.json").read_text() == json.dumps(to_json_safe(provenance), indent=2)
+        assert (cand_dir / "boundary_conditions.json").read_text() == json.dumps(to_json_safe(bcs), indent=2)
+        assert (cand_dir / "hotspot_evaluation.json").read_text() == json.dumps(to_json_safe(hotspot), indent=2)
+
+        expected_solver_info = {
+            "converged": True,
+            "solve_time_s": 0.15,
+            "residual": 1e-7,
+            "solver": "bicgstab",
+            "matrix_shape": [8, 8],
+            "matrix_nnz": 24,
+            "heated_face_fluid_frac": 0.0,
+            "baseplate_voxels_prepended": 2,
+            "baseplate_thickness_mm": 0.5,
+            "allow_fluid_on_heated_face": False,
+            "boundary_warning": None,
+        }
+        assert (cand_dir / "solver_info.json").read_text() == json.dumps(expected_solver_info, indent=2)
+
+        comparison = {"thermal_resistance": {"best_k_w": 0.12, "best_candidate": "cand_s5"}}
+        summary_md = "# Stage 5 Comparison\n"
+        stage5_io.save_comparison_results(str(tmp_path), comparison, summary_md)
+        assert capsys.readouterr().out == ""
+        assert (tmp_path / "thermal_comparison.json").read_text() == json.dumps(comparison, indent=2)
+        assert (tmp_path / "thermal_comparison_summary.md").read_text() == summary_md
+
+        json_safe_metrics = to_json_safe(metrics)
+        json_safe_hotspot = to_json_safe(hotspot)
+        stage5_io.save_stage5_summary(
+            str(tmp_path),
+            [
+                {
+                    "candidate_id": "cand_s5",
+                    "thermal_result": thermal_result,
+                    "metrics": json_safe_metrics,
+                    "hotspot_evaluation": json_safe_hotspot,
+                }
+            ],
+        )
+        assert capsys.readouterr().out == ""
+        stage5_summary = json.loads((tmp_path / "stage5_summary.json").read_text())
+        assert (tmp_path / "stage5_summary.json").read_text() == json.dumps(stage5_summary, indent=2)
+        assert stage5_summary["n_candidates"] == 1
+        assert stage5_summary["candidates"][0]["hotspot_suite_id"] == "locked_v1"
+
+        missing_dir = str(tmp_path / "missing_stage5_dir")
+        with pytest.raises(FileNotFoundError):
+            stage5_io.save_comparison_results(missing_dir, comparison, summary_md)
+        with pytest.raises(FileNotFoundError):
+            stage5_io.save_stage5_summary(missing_dir, [])
+
+    def test_stage5_cli_two_regime_delegates_writes_to_common_io(self, tmp_path):
+        assert stage5_cli.save_json is save_json
+        assert stage5_cli.save_text is save_text
+
+        darcy_decision = {
+            "two_regime_verdict": "PASS",
+            "surviving_finalists": [{"candidate_id": "cand_01"}],
+            "n_rejected": 1,
+        }
+        heuristic_bundle = {
+            "evidence_tier": "EXPLORATORY_HEURISTIC",
+            "decision": {"two_regime_verdict": "HOLD"},
+        }
+        cht_decision = {
+            "evidence_tier": "CALIBRATED_NAVIER_STOKES_CHT",
+            "two_regime_verdict": "PASS",
+        }
+        report_md = "# Two-Regime Decision Report\n"
+
+        external_cht_path = tmp_path / "external_cht.json"
+        external_cht_path.write_text(json.dumps({"candidates": [{"candidate_id": "cand_01"}]}))
+
+        with (
+            patch("stage5_thermal.cli.load_cases.get_reference_18_candidate_benchmark", return_value={"candidates": []}),
+            patch("stage5_thermal.cli.compare_module.evaluate_two_regime_selection", return_value=darcy_decision),
+            patch("stage5_thermal.cli.compare_module.generate_two_regime_decision_report", return_value=report_md),
+            patch("stage4_cfd.cht_gate.run_matched_power_cht_gate_benchmark", return_value=heuristic_bundle),
+            patch("stage4_cfd.cht_gate.evaluate_external_cht_results", return_value=cht_decision),
+            patch("stage5_thermal.cli.save_json", wraps=save_json) as mock_save_json,
+            patch("stage5_thermal.cli.save_text", wraps=save_text) as mock_save_text,
+        ):
+            result = stage5_cli.run_two_regime_cli(
+                output_dir=str(tmp_path),
+                run_cht_gate=True,
+                external_cht_json=str(external_cht_path),
+            )
+
+        assert result["status"] == "success"
+        mock_save_text.assert_called_once()
+        assert mock_save_text.call_args.kwargs == {"log_label": None, "create_parent": False}
+        assert mock_save_json.call_count == 3
+        for call in mock_save_json.call_args_list:
+            assert call.kwargs == {"log_label": None, "create_parent": False}
+
+        assert (tmp_path / "two_regime_decision_report.md").read_text() == report_md
+        assert (tmp_path / "darcy_two_regime_decision.json").read_text() == json.dumps(darcy_decision, indent=2)
+        assert (tmp_path / "exploratory_heuristic_check.json").read_text() == json.dumps(heuristic_bundle, indent=2)
+        assert (tmp_path / "cht_gate_verification.json").read_text() == json.dumps(cht_decision, indent=2)
+
+    def test_stage6_candidate_metrics_and_markdown_exact_output_silent_and_missing_parent(self, tmp_path, capsys):
+        metrics = {"safety_factor": 2.4, "passed": True}
+        markdown_text = "# Stage 6 Structural Comparison\n\nAll candidates pass.\n"
+
+        stage6_io.save_candidate_metrics(str(tmp_path), "cand_s6", metrics)
+        stage6_io.save_comparison_markdown(str(tmp_path), markdown_text)
+        assert capsys.readouterr().out == ""
+
+        metrics_path = tmp_path / "cand_s6" / "structural_metrics.json"
+        md_path = tmp_path / "structural_comparison_summary.md"
+        assert metrics_path.read_text() == json.dumps(metrics, indent=2)
+        assert md_path.read_text() == markdown_text
+
+        missing_dir = str(tmp_path / "missing_stage6_dir")
+        with pytest.raises(FileNotFoundError):
+            stage6_io.save_comparison_markdown(missing_dir, markdown_text)

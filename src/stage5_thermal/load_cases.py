@@ -679,6 +679,137 @@ def load_stage4_summary(stage4_dir: str) -> Dict[str, Any]:
     return summary
 
 
+def _extract_pressure_cap_status(
+    solver_info: Optional[Dict[str, Any]] = None,
+    metrics: Optional[Dict[str, Any]] = None,
+    provenance: Optional[Dict[str, Any]] = None,
+    summary_entry: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Normalize pressure-cap feasibility metadata from Stage 4 artifacts.
+
+    Inspects Stage 4 ``solver_info.json`` (including ``pumping_power_scaling``),
+    ``metrics.json``, ``provenance.json``, and optional ``stage4_summary.json``
+    entries. Defaults to feasible (``exceeds_max_pressure_drop=False``,
+    ``pressure_cap_feasible=True``, ``max_pressure_drop_pa=None``) when no
+    pressure cap was configured.
+    """
+    si = solver_info if isinstance(solver_info, dict) else {}
+    met = metrics if isinstance(metrics, dict) else {}
+    prov = provenance if isinstance(provenance, dict) else {}
+    entry = summary_entry if isinstance(summary_entry, dict) else {}
+
+    scaling = si.get('pumping_power_scaling')
+    if not isinstance(scaling, dict):
+        scaling = prov.get('simulation', {}).get('pumping_power_scaling')
+    if not isinstance(scaling, dict):
+        scaling = {}
+
+    sim_q = met.get('simulated_quantities', {}) if isinstance(met.get('simulated_quantities'), dict) else {}
+    dp_dict = sim_q.get('pressure_drop', {}) if isinstance(sim_q.get('pressure_drop'), dict) else {}
+    met_si = met.get('solver_info', {}) if isinstance(met.get('solver_info'), dict) else {}
+    prov_bc = prov.get('simulation', {}).get('boundary_conditions', {}) if isinstance(prov.get('simulation'), dict) else {}
+
+    # Measured uncapped pressure drop (Pa)
+    dp_pa = dp_dict.get('pressure_drop_pa')
+    if dp_pa is None:
+        dp_pa = scaling.get('scaled_pressure_drop_pa')
+    if dp_pa is None:
+        dp_pa = entry.get('pressure_drop_pa')
+    dp_pa_f: Optional[float] = float(dp_pa) if dp_pa is not None else None
+
+    # Maximum allowable pressure drop cap (Pa)
+    max_dp = None
+    for candidate_val in (
+        scaling.get('max_pressure_drop_pa'),
+        si.get('max_pressure_drop_pa'),
+        dp_dict.get('max_pressure_drop_pa'),
+        met_si.get('max_pressure_drop_pa'),
+        entry.get('max_pressure_drop_pa'),
+        prov_bc.get('max_pressure_drop_pa'),
+    ):
+        if candidate_val is not None:
+            max_dp = float(candidate_val)
+            break
+
+    # Exceeds flag
+    raw_exceeds = None
+    for candidate_val in (
+        scaling.get('exceeds_max_pressure_drop'),
+        si.get('exceeds_max_pressure_drop'),
+        dp_dict.get('exceeds_max_pressure_drop'),
+        met_si.get('exceeds_max_pressure_drop'),
+        entry.get('exceeds_max_pressure_drop'),
+    ):
+        if candidate_val is not None:
+            raw_exceeds = bool(candidate_val)
+            break
+
+    # Feasible flag
+    raw_feasible = None
+    for candidate_val in (
+        scaling.get('pressure_cap_feasible'),
+        si.get('pressure_cap_feasible'),
+        dp_dict.get('pressure_cap_feasible'),
+        met_si.get('pressure_cap_feasible'),
+        entry.get('pressure_cap_feasible'),
+    ):
+        if candidate_val is not None:
+            raw_feasible = bool(candidate_val)
+            break
+
+    computed_exceeds = (
+        max_dp is not None and dp_pa_f is not None and dp_pa_f > max_dp
+    )
+    exceeds = bool(
+        (raw_exceeds is True)
+        or (raw_feasible is False)
+        or computed_exceeds
+    )
+    feasible = not exceeds
+
+    return {
+        'pressure_drop_pa': dp_pa_f,
+        'max_pressure_drop_pa': max_dp,
+        'exceeds_max_pressure_drop': exceeds,
+        'pressure_cap_feasible': feasible,
+    }
+
+
+def _read_candidate_pressure_cap_status(
+    stage4_dir: str,
+    summary_entry: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Read pressure-cap status for a Stage 4 candidate from summary and disk artifacts."""
+    cand_id = summary_entry['candidate_id']
+    solver_info: Dict[str, Any] = {}
+    metrics_data: Dict[str, Any] = {}
+    provenance_data: Dict[str, Any] = {}
+
+    try:
+        cand_dir = str(safe_child_dir(stage4_dir, cand_id))
+        si_path = os.path.join(cand_dir, 'solver_info.json')
+        if os.path.exists(si_path):
+            with open(si_path, 'r') as f:
+                solver_info = json.load(f)
+        met_path = os.path.join(cand_dir, 'metrics.json')
+        if os.path.exists(met_path):
+            with open(met_path, 'r') as f:
+                metrics_data = json.load(f)
+        prov_path = os.path.join(cand_dir, 'provenance.json')
+        if os.path.exists(prov_path):
+            with open(prov_path, 'r') as f:
+                provenance_data = json.load(f)
+    except Exception:
+        pass
+
+    return _extract_pressure_cap_status(
+        solver_info=solver_info,
+        metrics=metrics_data,
+        provenance=provenance_data,
+        summary_entry=summary_entry,
+    )
+
+
 def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
     """
     Load a single Stage 4 candidate with flow results.
@@ -695,6 +826,9 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
         - metrics: Stage 4 metrics
         - provenance: Traceability chain
         - grid_info: Grid metadata
+        - max_pressure_drop_pa: Pressure-drop ceiling (Pa) or None
+        - exceeds_max_pressure_drop: Whether uncapped dP exceeds ceiling
+        - pressure_cap_feasible: Whether candidate satisfies pressure cap
     """
     cand_dir = str(safe_child_dir(stage4_dir, candidate_id))
     
@@ -721,6 +855,12 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
     # Load solver info
     with open(os.path.join(cand_dir, 'solver_info.json'), 'r') as f:
         solver_info = json.load(f)
+
+    cap_status = _extract_pressure_cap_status(
+        solver_info=solver_info,
+        metrics=metrics,
+        provenance=provenance,
+    )
 
     sim_grid = (provenance.get('simulation') or {}).get('grid') or {}
     voxel_size_mm = float(
@@ -754,7 +894,6 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
         )
         hydraulic_diameter_m = float(fallback_grid['hydraulic_diameter_m'])
         area_method = fallback_grid['area_method']
-
     return {
         'candidate_id': candidate_id,
         'geometry': volume,
@@ -767,6 +906,9 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
         'metrics': metrics,
         'provenance': provenance,
         'solver_info': solver_info,
+        'max_pressure_drop_pa': cap_status['max_pressure_drop_pa'],
+        'exceeds_max_pressure_drop': cap_status['exceeds_max_pressure_drop'],
+        'pressure_cap_feasible': cap_status['pressure_cap_feasible'],
         'grid_info': {
             'shape': volume.shape,
             'voxel_size_mm': voxel_size_mm,
@@ -780,15 +922,21 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
 def select_candidates_for_thermal(
     stage4_dir: str,
     top_k: Optional[int] = None,
-    family_filter: Optional[str] = None
+    family_filter: Optional[str] = None,
+    include_infeasible: bool = False,
 ) -> List[str]:
     """
     Select candidates for thermal validation.
+
+    By default (``include_infeasible=False``), candidates flagged with
+    ``exceeds_max_pressure_drop=True`` or ``pressure_cap_feasible=False`` are
+    excluded from selection so infeasible designs cannot enter Stage 5 rankings.
     
     Args:
         stage4_dir: Path to Stage 4 results directory
         top_k: Number of top candidates to select (None = all)
         family_filter: Filter by family name (e.g., 'diamond_2d')
+        include_infeasible: If True, retain pressure-cap infeasible candidates
         
     Returns:
         List of candidate IDs
@@ -806,6 +954,15 @@ def select_candidates_for_thermal(
     
     # Filter by convergence status
     candidates = [c for c in candidates if c.get('converged', False)]
+
+    # Filter out pressure-cap infeasible candidates unless explicitly requested
+    if not include_infeasible:
+        feasible_candidates = []
+        for c in candidates:
+            status = _read_candidate_pressure_cap_status(stage4_dir, c)
+            if status['pressure_cap_feasible'] and not status['exceeds_max_pressure_drop']:
+                feasible_candidates.append(c)
+        candidates = feasible_candidates
     
     # Sort by hydraulic resistance (lower is better)
     candidates.sort(key=lambda c: c.get('hydraulic_resistance', float('inf')))
@@ -817,10 +974,52 @@ def select_candidates_for_thermal(
     return [c['candidate_id'] for c in candidates]
 
 
+def load_infeasible_candidates_summary(
+    stage4_dir: str,
+    family_filter: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Return summary records for converged Stage 4 candidates excluded by pressure cap."""
+    summary = load_stage4_summary(stage4_dir)
+    candidates = summary.get('candidates', [])
+
+    if family_filter:
+        candidates = [
+            c for c in candidates
+            if family_filter.lower() in c['candidate_id'].lower()
+        ]
+
+    candidates = [c for c in candidates if c.get('converged', False)]
+
+    infeasible: List[Dict[str, Any]] = []
+    for c in candidates:
+        status = _read_candidate_pressure_cap_status(stage4_dir, c)
+        if status['exceeds_max_pressure_drop'] or not status['pressure_cap_feasible']:
+            dp_pa = status['pressure_drop_pa']
+            max_dp = status['max_pressure_drop_pa']
+            if dp_pa is not None and max_dp is not None:
+                reason = (
+                    f"Uncapped pressure drop {dp_pa:.2f} Pa exceeds "
+                    f"max_pressure_drop_pa ceiling {max_dp:.2f} Pa"
+                )
+            else:
+                reason = "Flagged pressure_cap_feasible=False / exceeds_max_pressure_drop=True"
+            infeasible.append({
+                'candidate_id': c['candidate_id'],
+                'pressure_drop_pa': dp_pa,
+                'max_pressure_drop_pa': max_dp,
+                'exceeds_max_pressure_drop': True,
+                'pressure_cap_feasible': False,
+                'reason': reason,
+            })
+
+    return infeasible
+
+
 def load_candidates_for_thermal(
     stage4_dir: str,
     top_k: Optional[int] = None,
-    family_filter: Optional[str] = None
+    family_filter: Optional[str] = None,
+    include_infeasible: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Load multiple candidates for thermal validation.
@@ -829,11 +1028,14 @@ def load_candidates_for_thermal(
         stage4_dir: Path to Stage 4 results directory
         top_k: Number of top candidates to select
         family_filter: Filter by family name
+        include_infeasible: If True, retain pressure-cap infeasible candidates
         
     Returns:
         List of candidate dictionaries
     """
-    candidate_ids = select_candidates_for_thermal(stage4_dir, top_k, family_filter)
+    candidate_ids = select_candidates_for_thermal(
+        stage4_dir, top_k, family_filter, include_infeasible=include_infeasible
+    )
     
     candidates = []
     for cand_id in candidate_ids:

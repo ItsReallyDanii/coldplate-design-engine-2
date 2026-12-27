@@ -20,6 +20,12 @@ on:
   schedule:
     - cron: "0 13 * * *"
   workflow_dispatch:
+    inputs:
+      apply_ruleset:
+        description: "Apply .github/rulesets/main.json and enable auto-merge (requires ruleset-admin approval)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -31,8 +37,11 @@ concurrency:
 jobs:
   audit-main-ruleset:
     name: Audit Main Branch Ruleset Drift
+    if: github.event_name != 'workflow_dispatch' || inputs.apply_ruleset != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
 
     steps:
       - name: Check out repository
@@ -50,8 +59,35 @@ jobs:
           if ! ./scripts/sync_main_ruleset.sh --check --repo "${GITHUB_REPOSITORY}" --allow-unverified-auto-merge; then
             echo "::error::Live main branch ruleset or auto-merge settings have drifted from .github/rulesets/main.json."
             echo "Remediation (repository admin required):"
-            echo "  1. Authenticate with an admin GitHub account: gh auth login"
-            echo "  2. Apply the declarative ruleset and enable auto-merge: ./scripts/sync_main_ruleset.sh --apply"
-            echo "  3. Verify live settings match .github/rulesets/main.json: ./scripts/sync_main_ruleset.sh --check"
+            echo "  Option A (local admin gh CLI):"
+            echo "    1. Authenticate with an admin GitHub account: gh auth login"
+            echo "    2. Apply the declarative ruleset and enable auto-merge: ./scripts/sync_main_ruleset.sh --apply"
+            echo "    3. Verify live settings match .github/rulesets/main.json: ./scripts/sync_main_ruleset.sh --check"
+            echo "  Option B (gated workflow_dispatch):"
+            echo "    Run 'Ruleset Drift Audit' on 'main' with apply_ruleset=true and approve the 'ruleset-admin' environment."
             exit 1
           fi
+
+  apply-main-ruleset:
+    name: Apply Main Branch Ruleset
+    if: github.event_name == 'workflow_dispatch' && inputs.apply_ruleset == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ruleset-admin
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Apply and verify live main branch ruleset
+        env:
+          GH_TOKEN: ${{ secrets.RULESET_ADMIN_TOKEN }}
+        run: |
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error::Missing required environment secret RULESET_ADMIN_TOKEN in environment 'ruleset-admin'."
+            echo "Configure RULESET_ADMIN_TOKEN with repository Administration (read/write) permission scoped to this repository, or apply locally with an admin gh session: ./scripts/sync_main_ruleset.sh --apply"
+            exit 1
+          fi
+          ./scripts/sync_main_ruleset.sh --apply --repo "${GITHUB_REPOSITORY}"
