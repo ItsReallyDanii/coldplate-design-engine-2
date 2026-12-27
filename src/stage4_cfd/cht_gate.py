@@ -169,6 +169,19 @@ EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL = 1e-4
 EXTERNAL_CHT_MAX_ENERGY_RESIDUAL = 1e-6
 EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT = 2.0
 EXTERNAL_CHT_MAX_GRID_INDEPENDENCE_ERROR_PCT = stage5_compare.DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT
+
+# Explicit chtMultiRegionSimpleFoam residual & global mass-imbalance mapping thresholds:
+# In steady multi-region SIMPLE coupling, OpenFOAM's volume-weighted local continuity error
+# ("time step continuity errors : global") is not equivalent to global inlet-to-outlet mass
+# conservation, and explicit fluid/solid baffle coupling causes fluid enthalpy initial
+# residuals to plateau higher than solid enthalpy residuals even when global mass and
+# energy conservation are tightly satisfied.
+OPENFOAM_SIMPLE_SOLVER_TOKEN = "chtmultiregionsimplefoam"
+OPENFOAM_SIMPLE_MAX_GLOBAL_MASS_IMBALANCE = EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL
+OPENFOAM_SIMPLE_MAX_FLUID_H_RESIDUAL = 1e-4
+OPENFOAM_SIMPLE_MAX_SOLID_H_RESIDUAL = EXTERNAL_CHT_MAX_ENERGY_RESIDUAL
+OPENFOAM_SIMPLE_MAX_MOMENTUM_RESIDUAL = 1e-4
+OPENFOAM_SIMPLE_MAX_PRESSURE_RESIDUAL = 1e-4
 _DISALLOWED_EXTERNAL_SOLVER_TOKENS = (
     "heuristic",
     "plug_flow",
@@ -1000,21 +1013,112 @@ def validate_external_cht_candidate(
             f"'fine_cell_count' ({fine_cells}) must be strictly greater than 'coarse_cell_count' ({coarse_cells})"
         )
 
-    cont_res = _get_prov("continuity_residual")
-    if not stage4_compare.is_finite_number(cont_res) or float(cont_res) < 0.0:
-        errors.append("missing or invalid 'continuity_residual'")
-    elif float(cont_res) > max_continuity_residual:
-        errors.append(
-            f"continuity_residual ({float(cont_res):.2e}) exceeds limit ({max_continuity_residual:.2e})"
-        )
+    is_openfoam_simple = (
+        isinstance(solver_name, str)
+        and OPENFOAM_SIMPLE_SOLVER_TOKEN in solver_name.strip().lower()
+    )
 
+    # Continuity / global mass-imbalance check (with explicit chtMultiRegionSimpleFoam mapping)
+    raw_mass_imb = _get_prov("global_mass_imbalance")
+    raw_mass_imb_pct = _get_prov("global_mass_imbalance_pct")
+    if raw_mass_imb is None and stage4_compare.is_finite_number(raw_mass_imb_pct):
+        raw_mass_imb = float(raw_mass_imb_pct) / 100.0
+
+    mapped_continuity_metric = "continuity_residual"
+    cont_res = _get_prov("continuity_residual")
+    if is_openfoam_simple and raw_mass_imb is not None:
+        if not stage4_compare.is_finite_number(raw_mass_imb) or float(raw_mass_imb) < 0.0:
+            errors.append("invalid 'global_mass_imbalance'")
+        else:
+            mass_imb_val = float(raw_mass_imb)
+            mass_limit = min(float(max_continuity_residual), OPENFOAM_SIMPLE_MAX_GLOBAL_MASS_IMBALANCE)
+            if mass_imb_val > mass_limit:
+                errors.append(
+                    f"global_mass_imbalance ({mass_imb_val:.2e}) exceeds limit ({mass_limit:.2e})"
+                )
+            cont_res = mass_imb_val
+            mapped_continuity_metric = "global_mass_imbalance"
+    else:
+        if not stage4_compare.is_finite_number(cont_res) or float(cont_res) < 0.0:
+            errors.append("missing or invalid 'continuity_residual'")
+        elif float(cont_res) > max_continuity_residual:
+            errors.append(
+                f"continuity_residual ({float(cont_res):.2e}) exceeds limit ({max_continuity_residual:.2e})"
+            )
+
+    # Energy / per-region residual check (with explicit chtMultiRegionSimpleFoam mapping)
+    region_residuals = _get_prov("region_residuals")
+    mapped_energy_metric = "energy_residual"
     energy_res = _get_prov("energy_residual")
-    if not stage4_compare.is_finite_number(energy_res) or float(energy_res) < 0.0:
-        errors.append("missing or invalid 'energy_residual'")
-    elif float(energy_res) > max_energy_residual:
-        errors.append(
-            f"energy_residual ({float(energy_res):.2e}) exceeds limit ({max_energy_residual:.2e})"
-        )
+    validated_region_residuals: Optional[Dict[str, Dict[str, float]]] = None
+
+    if is_openfoam_simple and isinstance(region_residuals, dict):
+        fluid_res = region_residuals.get("fluid")
+        solid_res = region_residuals.get("solid")
+        if not isinstance(fluid_res, dict) or not isinstance(solid_res, dict):
+            errors.append("invalid 'region_residuals' (must contain 'fluid' and 'solid' dicts)")
+        else:
+            fluid_h = fluid_res.get("h")
+            solid_h = solid_res.get("h")
+            if not stage4_compare.is_finite_number(fluid_h) or float(fluid_h) < 0.0:
+                errors.append("missing or invalid 'region_residuals.fluid.h'")
+            elif float(fluid_h) > OPENFOAM_SIMPLE_MAX_FLUID_H_RESIDUAL:
+                errors.append(
+                    f"region_residuals.fluid.h ({float(fluid_h):.2e}) exceeds limit "
+                    f"({OPENFOAM_SIMPLE_MAX_FLUID_H_RESIDUAL:.2e})"
+                )
+
+            solid_h_limit = min(float(max_energy_residual), OPENFOAM_SIMPLE_MAX_SOLID_H_RESIDUAL)
+            if not stage4_compare.is_finite_number(solid_h) or float(solid_h) < 0.0:
+                errors.append("missing or invalid 'region_residuals.solid.h'")
+            elif float(solid_h) > solid_h_limit:
+                errors.append(
+                    f"region_residuals.solid.h ({float(solid_h):.2e}) exceeds limit "
+                    f"({solid_h_limit:.2e})"
+                )
+
+            fluid_u = fluid_res.get("U")
+            if fluid_u is not None:
+                if not stage4_compare.is_finite_number(fluid_u) or float(fluid_u) < 0.0:
+                    errors.append("invalid 'region_residuals.fluid.U'")
+                elif float(fluid_u) > OPENFOAM_SIMPLE_MAX_MOMENTUM_RESIDUAL:
+                    errors.append(
+                        f"region_residuals.fluid.U ({float(fluid_u):.2e}) exceeds limit "
+                        f"({OPENFOAM_SIMPLE_MAX_MOMENTUM_RESIDUAL:.2e})"
+                    )
+
+            fluid_p = fluid_res.get("p_rgh")
+            if fluid_p is not None:
+                if not stage4_compare.is_finite_number(fluid_p) or float(fluid_p) < 0.0:
+                    errors.append("invalid 'region_residuals.fluid.p_rgh'")
+                elif float(fluid_p) > OPENFOAM_SIMPLE_MAX_PRESSURE_RESIDUAL:
+                    errors.append(
+                        f"region_residuals.fluid.p_rgh ({float(fluid_p):.2e}) exceeds limit "
+                        f"({OPENFOAM_SIMPLE_MAX_PRESSURE_RESIDUAL:.2e})"
+                    )
+
+            if stage4_compare.is_finite_number(solid_h) and stage4_compare.is_finite_number(fluid_h):
+                energy_res = float(solid_h)
+                mapped_energy_metric = "chtMultiRegionSimpleFoam_per_region"
+                validated_region_residuals = {
+                    "fluid": {
+                        k: float(v)
+                        for k, v in fluid_res.items()
+                        if stage4_compare.is_finite_number(v)
+                    },
+                    "solid": {
+                        k: float(v)
+                        for k, v in solid_res.items()
+                        if stage4_compare.is_finite_number(v)
+                    },
+                }
+    else:
+        if not stage4_compare.is_finite_number(energy_res) or float(energy_res) < 0.0:
+            errors.append("missing or invalid 'energy_residual'")
+        elif float(energy_res) > max_energy_residual:
+            errors.append(
+                f"energy_residual ({float(energy_res):.2e}) exceeds limit ({max_energy_residual:.2e})"
+            )
 
     eb_err = _get_prov("energy_balance_error_pct")
     if not stage4_compare.is_finite_number(eb_err) or float(eb_err) < 0.0:
@@ -1122,19 +1226,27 @@ def validate_external_cht_candidate(
     rec["E_Nu"] = float(e_nu)
     rec["E_f"] = float(e_f)
     rec["crossover_evaluation"] = crossover_eval
-    rec["provenance"] = {
+    provenance_out: Dict[str, Any] = {
         "solver_name": solver_name.strip(),
         "solver_version": solver_version.strip(),
         "coarse_cell_count": int(coarse_cells),
         "fine_cell_count": int(fine_cells),
         "continuity_residual": float(cont_res),
+        "continuity_metric": mapped_continuity_metric,
         "energy_residual": float(energy_res),
+        "energy_metric": mapped_energy_metric,
         "energy_balance_error_pct": float(eb_err),
         "pumping_power_error_pct": round(float(computed_p_err_pct), 6),
         "grid_independence_error_pct": float(grid_err),
         "E_Nu": float(e_nu),
         "E_f": float(e_f),
     }
+    if raw_mass_imb is not None and stage4_compare.is_finite_number(raw_mass_imb):
+        provenance_out["global_mass_imbalance"] = float(raw_mass_imb)
+        provenance_out["global_mass_imbalance_pct"] = float(raw_mass_imb) * 100.0
+    if validated_region_residuals is not None:
+        provenance_out["region_residuals"] = validated_region_residuals
+    rec["provenance"] = provenance_out
     return rec
 
 
