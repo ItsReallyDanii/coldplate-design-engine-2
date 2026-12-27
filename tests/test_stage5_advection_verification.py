@@ -18,12 +18,9 @@ Covers:
 
 import json
 import os
-import sys
 import tempfile
 import numpy as np
 import pytest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from stage4_sim import (
     mesh_or_grid as s4_grid,
@@ -391,3 +388,112 @@ class TestIterativeSolverAndCalibratedIntegration:
             assert 'energy_balance_error_pct' in saved_cd
             assert 'h_clamped_fraction' in saved_cd
             assert saved_cd['label'] == 'SIMULATED'
+
+
+class TestVelocityProjectionSolver:
+    """Verify compute_conservative_face_velocities direct_threshold routing, equivalence, and fallback."""
+
+    @staticmethod
+    def _make_divergent_channel_velocity(volume: np.ndarray) -> dict:
+        """Create a non-divergence-free 3D velocity field on fluid voxels so projection runs."""
+        fluid = volume == 1
+        nx, ny, nz = fluid.shape
+        x = np.linspace(0.0, np.pi, nx)[:, None, None]
+        y = np.linspace(0.0, np.pi, ny)[None, :, None]
+        z = np.linspace(0.0, np.pi, nz)[None, None, :]
+        vx = np.where(fluid, 0.15 * np.sin(x) * np.cos(y), 0.0)
+        vy = np.where(fluid, 0.10 * np.cos(x) * np.sin(z), 0.0)
+        vz = np.where(fluid, 0.50 + 0.25 * np.sin(z) * np.cos(x), 0.0)
+        return {'vx': vx, 'vy': vy, 'vz': vz}
+
+    def test_projection_routes_above_2000_active_voxels_to_cg(self, monkeypatch):
+        """Grids with > 2000 active fluid voxels invoke splinalg.cg instead of splinalg.spsolve by default."""
+        # 18x18x16 channel with wall=2 -> 14*14*16 = 3136 active fluid voxels (> 2000)
+        volume_large = _make_straight_channel(nx=18, ny=18, nz=16, wall=2)
+        assert int(np.sum(volume_large == 1)) > 2000
+        velocity_large = self._make_divergent_channel_velocity(volume_large)
+
+        orig_cg = s5_solver.splinalg.cg
+        orig_spsolve = s5_solver.splinalg.spsolve
+        calls = {'cg': 0, 'spsolve': 0}
+
+        def _spy_cg(*args, **kwargs):
+            calls['cg'] += 1
+            return orig_cg(*args, **kwargs)
+
+        def _spy_spsolve(*args, **kwargs):
+            calls['spsolve'] += 1
+            return orig_spsolve(*args, **kwargs)
+
+        monkeypatch.setattr(s5_solver.splinalg, 'cg', _spy_cg)
+        monkeypatch.setattr(s5_solver.splinalg, 'spsolve', _spy_spsolve)
+
+        res_large = s5_solver.compute_conservative_face_velocities(volume_large, velocity_large)
+        assert calls['cg'] == 1
+        assert calls['spsolve'] == 0
+        assert res_large['max_divergence'] <= 1e-9
+
+        # Small grid (8x8x10 with wall=1 -> 6*6*10 = 360 active fluid voxels <= 2000) still uses spsolve
+        volume_small = _make_straight_channel(nx=8, ny=8, nz=10, wall=1)
+        assert int(np.sum(volume_small == 1)) <= 2000
+        velocity_small = self._make_divergent_channel_velocity(volume_small)
+        calls['cg'] = 0
+        calls['spsolve'] = 0
+
+        res_small = s5_solver.compute_conservative_face_velocities(volume_small, velocity_small)
+        assert calls['cg'] == 0
+        assert calls['spsolve'] == 1
+        assert res_small['max_divergence'] <= 1e-9
+
+    def test_projection_cg_matches_direct_solver(self):
+        """Jacobi-CG projection (direct_threshold=0) matches direct spsolve (direct_threshold=10**9)."""
+        volume = _make_straight_channel(nx=14, ny=14, nz=16, wall=2)
+        velocity = self._make_divergent_channel_velocity(volume)
+
+        res_cg = s5_solver.compute_conservative_face_velocities(
+            volume, velocity, direct_threshold=0
+        )
+        res_direct = s5_solver.compute_conservative_face_velocities(
+            volume, velocity, direct_threshold=10**9
+        )
+
+        assert res_cg['max_divergence'] <= 1e-9
+        assert res_direct['max_divergence'] <= 1e-9
+
+        for key in ('vx_f', 'vy_f', 'vz_f', 'vz_in', 'vz_out'):
+            np.testing.assert_allclose(res_cg[key], res_direct[key], rtol=1e-7, atol=1e-9)
+
+    @pytest.mark.parametrize('failure_mode', ['nonzero_info', 'nonfinite_output'])
+    def test_projection_cg_failure_falls_back_to_spsolve(self, monkeypatch, failure_mode):
+        """Non-zero info or non-finite output from splinalg.cg triggers the splinalg.spsolve fallback."""
+        volume = _make_straight_channel(nx=10, ny=10, nz=12, wall=2)
+        velocity = self._make_divergent_channel_velocity(volume)
+
+        orig_spsolve = s5_solver.splinalg.spsolve
+        calls = {'cg': 0, 'spsolve': 0}
+
+        def _failing_cg(L, rhs_phi, **kwargs):
+            calls['cg'] += 1
+            if failure_mode == 'nonzero_info':
+                return np.zeros_like(rhs_phi), 5000
+            bad = np.zeros_like(rhs_phi)
+            bad[0] = np.nan
+            return bad, 0
+
+        def _spy_spsolve(*args, **kwargs):
+            calls['spsolve'] += 1
+            return orig_spsolve(*args, **kwargs)
+
+        monkeypatch.setattr(s5_solver.splinalg, 'cg', _failing_cg)
+        monkeypatch.setattr(s5_solver.splinalg, 'spsolve', _spy_spsolve)
+
+        res = s5_solver.compute_conservative_face_velocities(
+            volume, velocity, direct_threshold=0
+        )
+
+        assert calls['cg'] == 1
+        assert calls['spsolve'] == 1
+        assert res['max_divergence'] <= 1e-9
+        for key in ('vx_f', 'vy_f', 'vz_f', 'vz_in', 'vz_out'):
+            assert np.all(np.isfinite(res[key]))
+

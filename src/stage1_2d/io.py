@@ -3,8 +3,8 @@
 import json
 import numpy as np
 import pandas as pd
-from pathlib import Path
 from typing import List
+from common.io import ensure_output_dir
 from .schemas import EvaluationResult, SweepManifest
 
 
@@ -99,17 +99,3 @@ def save_sweep_manifest(manifest: SweepManifest, output_path: str) -> None:
     """
     with open(output_path, 'w') as f:
         json.dump(manifest.to_dict(), f, indent=2)
-
-
-def ensure_output_dir(output_dir: str) -> Path:
-    """Ensure output directory exists.
-    
-    Args:
-        output_dir: Output directory path
-        
-    Returns:
-        Path object for output directory
-    """
-    output_path = Path(output_dir)
-    output_path.mkdir(parents=True, exist_ok=True)
-    return output_path

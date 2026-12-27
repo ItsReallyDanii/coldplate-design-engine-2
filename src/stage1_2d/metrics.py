@@ -10,7 +10,7 @@ Proxy metrics are clearly labeled with "_proxy" suffix and documented limitation
 
 import numpy as np
 from scipy import ndimage
-from typing import Dict, Optional
+from typing import Dict
 from .schemas import MetricDefinition, MetricResult, MetricCategory
 from .masks import (
     compute_porosity,
@@ -410,58 +410,6 @@ def _compute_tortuosity_proxy(mask: np.ndarray) -> float:
         tortuosity_proxy = np.inf
     
     return float(tortuosity_proxy)
-
-
-def _compute_fluid_distance_cv(
-    mask: np.ndarray,
-    dist: Optional[np.ndarray] = None,
-) -> Optional[float]:
-    """Compute coefficient of variation of the fluid distance transform.
-
-    Returns None when there are no fluid pixels or the mean distance is non-positive.
-    """
-    if mask.sum() == 0:
-        return None
-
-    fluid_pixels = mask > 0
-    if fluid_pixels.sum() == 0:
-        return None
-
-    if dist is None:
-        dist = ndimage.distance_transform_edt(mask)
-
-    distances = dist[fluid_pixels]
-    mean_dist = distances.mean()
-    if mean_dist > 0:
-        return float(distances.std() / mean_dist)
-    return None
-
-
-def _compute_maldistribution_proxy(
-    mask: np.ndarray,
-    dist: Optional[np.ndarray] = None,
-) -> float:
-    """Compute maldistribution proxy.
-    
-    Based on variance in local flow channel width across the geometry.
-    """
-    cv = _compute_fluid_distance_cv(mask, dist=dist)
-    return 0.0 if cv is None else cv
-
-
-def _compute_thermal_path_uniformity_proxy(
-    mask: np.ndarray,
-    dist: Optional[np.ndarray] = None,
-) -> float:
-    """Compute thermal path uniformity proxy.
-    
-    Based on variance in distance to nearest solid boundary.
-    Lower variance = more uniform.
-    """
-    cv = _compute_fluid_distance_cv(mask, dist=dist)
-    if cv is None:
-        return 0.0
-    return float(1.0 / (1.0 + cv))
 
 
 def _compute_spreading_proxy(mask: np.ndarray) -> float:

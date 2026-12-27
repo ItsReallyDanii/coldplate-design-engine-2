@@ -2,10 +2,6 @@
 
 import pytest
 import numpy as np
-import sys
-import os
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from stage1_2d.schemas import BaselineFamily, GridConfig
 from stage2_inverse.search_space import (

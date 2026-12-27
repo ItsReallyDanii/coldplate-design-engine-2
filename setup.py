@@ -18,7 +18,7 @@ setup(
     ],
     extras_require={
         "dev": [
-            "pytest>=6.0",
+            "pytest>=7.0",
             "pytest-cov>=2.12",
         ],
     },

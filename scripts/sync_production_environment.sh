@@ -195,12 +195,43 @@ if not isinstance(jobs, dict):
     errors.append("workflow must define 'jobs'")
     jobs = {}
 
+def _check_timeout(job_name: str, job_cfg: dict) -> None:
+    timeout = job_cfg.get("timeout-minutes")
+    if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
+        errors.append(
+            f"'{job_name}' job must define a positive integer 'timeout-minutes', got {timeout!r}"
+        )
+
+test_job = jobs.get("test")
+if not isinstance(test_job, dict):
+    errors.append("workflow is missing 'test' job")
+else:
+    if "if" in test_job:
+        errors.append("'test' job must remain ungated so pytest runs on every push to main")
+    _check_timeout("test", test_job)
+    t_perms = test_job.get("permissions", {})
+    if t_perms != {"contents": "read"}:
+        errors.append(f"'test' job permissions must be {{'contents': 'read'}}, got {t_perms!r}")
+    t_steps = test_job.get("steps", [])
+    t_runs = "\n".join(str(s.get("run", "")) for s in t_steps if isinstance(s, dict))
+    if "requirements-dev.txt" not in t_runs:
+        errors.append("'test' job must install requirements-dev.txt")
+    if "pip install -e . --no-deps" not in t_runs:
+        errors.append("'test' job must run 'pip install -e . --no-deps'")
+    if "python -m pytest tests/ -v --tb=short" not in t_runs:
+        errors.append("'test' job must execute 'python -m pytest tests/ -v --tb=short'")
+
+build_artifact_name = None
 build_job = jobs.get("build")
 if not isinstance(build_job, dict):
     errors.append("workflow is missing 'build' job")
 else:
     if "if" in build_job:
-        errors.append("'build' job must remain ungated so build verification runs on every push to main")
+        errors.append("'build' job must remain ungated so build verification runs after tests pass")
+    b_needs = build_job.get("needs")
+    if b_needs != "test" and (not isinstance(b_needs, list) or "test" not in b_needs):
+        errors.append("'build' job must depend on 'test' via needs: test")
+    _check_timeout("build", build_job)
     b_perms = build_job.get("permissions", {})
     for key, val in (("contents", "read"), ("id-token", "write"), ("attestations", "write")):
         if b_perms.get(key) != val:
@@ -208,6 +239,20 @@ else:
     b_steps = build_job.get("steps", [])
     if not any(isinstance(s, dict) and str(s.get("uses", "")).startswith("actions/attest-build-provenance@") for s in b_steps):
         errors.append("'build' job must retain actions/attest-build-provenance step")
+    upload_steps = [
+        s for s in b_steps
+        if isinstance(s, dict) and str(s.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    if not upload_steps:
+        errors.append("'build' job is missing actions/upload-artifact step")
+    else:
+        upload_with = upload_steps[0].get("with") or {}
+        build_artifact_name = str(upload_with.get("name", ""))
+        if "${{ github.sha }}" not in build_artifact_name or "${{ github.run_id }}" not in build_artifact_name:
+            errors.append(
+                "'build' job upload-artifact name must be commit- and run-scoped "
+                f"(contain '${{{{ github.sha }}}}' and '${{{{ github.run_id }}}}'), got {build_artifact_name!r}"
+            )
 
 deploy_job = jobs.get("deploy")
 if not isinstance(deploy_job, dict):
@@ -216,6 +261,7 @@ else:
     needs = deploy_job.get("needs")
     if needs != "build" and (not isinstance(needs, list) or "build" not in needs):
         errors.append("'deploy' job must depend on 'build' via needs")
+    _check_timeout("deploy", deploy_job)
 
     deploy_if = str(deploy_job.get("if", ""))
     if "workflow_dispatch" not in deploy_if or "vars.AZURE_DEPLOY_ENABLED" not in deploy_if or "'true'" not in deploy_if:
@@ -238,6 +284,26 @@ else:
         errors.append(f"'deploy' job permissions must be {{'id-token': 'write'}}, got {d_perms!r}")
 
     d_steps = deploy_job.get("steps", [])
+    download_steps = [
+        s for s in d_steps
+        if isinstance(s, dict) and str(s.get("uses", "")).startswith("actions/download-artifact@")
+    ]
+    if not download_steps:
+        errors.append("'deploy' job is missing actions/download-artifact step")
+    else:
+        download_with = download_steps[0].get("with") or {}
+        deploy_artifact_name = str(download_with.get("name", ""))
+        if "${{ github.sha }}" not in deploy_artifact_name or "${{ github.run_id }}" not in deploy_artifact_name:
+            errors.append(
+                "'deploy' job download-artifact name must be commit- and run-scoped "
+                f"(contain '${{{{ github.sha }}}}' and '${{{{ github.run_id }}}}'), got {deploy_artifact_name!r}"
+            )
+        elif build_artifact_name and deploy_artifact_name != build_artifact_name:
+            errors.append(
+                f"'deploy' job download-artifact name {deploy_artifact_name!r} does not match "
+                f"'build' job upload-artifact name {build_artifact_name!r}"
+            )
+
     step_runs = "\n".join(str(s.get("run", "")) for s in d_steps if isinstance(s, dict))
     if "sha256sum -c SHA256SUMS.txt" not in step_runs:
         errors.append("'deploy' job must retain SHA-256 checksum verification (sha256sum -c SHA256SUMS.txt)")
@@ -273,8 +339,9 @@ if errors:
     sys.exit(1)
 
 print(
-    f"OK: local workflow {workflow_path.name} gates 'deploy' behind workflow_dispatch / "
-    f"vars.AZURE_DEPLOY_ENABLED and preserves least-privilege permissions, checksums, and attestation."
+    f"OK: local workflow {workflow_path.name} gates 'build' on 'test' (pytest), gates 'deploy' behind "
+    f"workflow_dispatch / vars.AZURE_DEPLOY_ENABLED, sets job timeouts, uses commit/run-scoped artifacts, "
+    f"and preserves least-privilege permissions, checksums, and attestation."
 )
 PY
 }
