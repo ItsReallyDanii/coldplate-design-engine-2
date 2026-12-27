@@ -202,3 +202,55 @@ def test_drift_audit_workflow_is_read_only_and_scheduled():
         assert "scripts/sync_main_ruleset.sh" in paths
     assert parsed.get("permissions") == {"contents": "read"}
 
+
+def test_drift_audit_workflow_gated_apply_dispatch():
+    audit_workflow = REPO_ROOT / ".github" / "workflows" / "ruleset-drift-audit.yml"
+    text = audit_workflow.read_text(encoding="utf-8")
+
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        return
+
+    parsed = yaml.safe_load(text)
+    triggers = parsed.get("on", parsed.get(True))
+    dispatch = triggers["workflow_dispatch"]
+    assert isinstance(dispatch, dict)
+    apply_input = dispatch["inputs"]["apply_ruleset"]
+    assert apply_input["type"] == "boolean"
+    assert apply_input["default"] is False
+    assert apply_input.get("required") is False
+
+    jobs = parsed["jobs"]
+    audit_job = jobs["audit-main-ruleset"]
+    assert audit_job.get("permissions") == {"contents": "read"}
+    assert "environment" not in audit_job
+    assert "inputs.apply_ruleset != true" in audit_job["if"]
+    audit_steps_text = json.dumps(audit_job["steps"])
+    assert "RULESET_ADMIN_TOKEN" not in audit_steps_text
+
+    apply_job = jobs["apply-main-ruleset"]
+    assert (
+        apply_job["if"]
+        == "github.event_name == 'workflow_dispatch' && inputs.apply_ruleset == true"
+    )
+    assert apply_job["environment"] == "ruleset-admin"
+    assert apply_job.get("permissions") == {"contents": "read"}
+    apply_runs = "\n".join(step.get("run", "") for step in apply_job["steps"])
+    apply_envs = [step.get("env", {}) for step in apply_job["steps"]]
+    assert any(
+        env.get("GH_TOKEN") == "${{ secrets.RULESET_ADMIN_TOKEN }}"
+        for env in apply_envs
+    )
+    assert (
+        './scripts/sync_main_ruleset.sh --apply --repo "${GITHUB_REPOSITORY}"'
+        in apply_runs
+    )
+
+    agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "./scripts/sync_main_ruleset.sh --apply" in agents_md
+    assert "apply_ruleset=true" in agents_md
+    assert "ruleset-admin" in agents_md
+    assert "RULESET_ADMIN_TOKEN" in agents_md
+
+
