@@ -292,8 +292,10 @@ def test_production_drift_audit_workflow_is_read_only_and_scheduled():
 
     assert "schedule:" in text
     assert "workflow_dispatch:" in text
-    assert "pull_request:" not in text
+    assert "pull_request:" in text
+    assert "push:" in text
     assert "contents: read" in text
+    assert "./scripts/sync_production_environment.sh --check-local" in text
     assert './scripts/sync_production_environment.sh --check --repo "${GITHUB_REPOSITORY}"' in text
     assert "./scripts/sync_production_environment.sh --apply" in text
     assert "GH_TOKEN: ${{ github.token }}" in text
@@ -304,12 +306,40 @@ def test_production_drift_audit_workflow_is_read_only_and_scheduled():
     assert isinstance(triggers, dict)
     assert "schedule" in triggers
     assert "workflow_dispatch" in triggers
-    assert "pull_request" not in triggers
+    assert "pull_request" in triggers
+    assert "push" in triggers
+    expected_paths = {
+        ".github/workflows/main_coldplate-design-engine.yml",
+        ".github/workflows/production-environment-drift-audit.yml",
+        "scripts/sync_production_environment.sh",
+    }
+    for event_name in ("pull_request", "push"):
+        event_cfg = triggers[event_name]
+        assert isinstance(event_cfg, dict)
+        assert "main" in event_cfg.get("branches", [])
+        assert expected_paths.issubset(set(event_cfg.get("paths", [])))
     assert parsed.get("permissions") == {"contents": "read"}
+    concurrency = parsed.get("concurrency", {})
+    assert isinstance(concurrency, dict)
+    assert concurrency.get("cancel-in-progress") == "${{ github.event_name == 'pull_request' }}"
     jobs = parsed.get("jobs", {})
     assert isinstance(jobs, dict) and jobs
     for job_cfg in jobs.values():
         assert isinstance(job_cfg.get("timeout-minutes"), int) and job_cfg["timeout-minutes"] > 0
+
+    audit_steps = jobs["audit-production-environment"]["steps"]
+    local_steps = [
+        s for s in audit_steps
+        if isinstance(s, dict) and "--check-local" in str(s.get("run", ""))
+    ]
+    live_steps = [
+        s for s in audit_steps
+        if isinstance(s, dict) and '--check --repo "${GITHUB_REPOSITORY}"' in str(s.get("run", ""))
+    ]
+    assert len(local_steps) == 1
+    assert local_steps[0].get("if") == "github.event_name == 'pull_request'"
+    assert len(live_steps) == 1
+    assert live_steps[0].get("if") == "github.event_name != 'pull_request'"
 
 
 def test_runbook_and_agents_document_oidc_and_audit_script():
@@ -328,3 +358,6 @@ def test_runbook_and_agents_document_oidc_and_audit_script():
     assert "docs/azure_deployment_oidc.md" in agents_text
     assert "needs: test" in agents_text
     assert "production-environment-drift-audit.yml" in agents_text
+    assert "Production Environment Drift Audit" in agents_text
+    for trigger in ("pull_request", "push", "schedule", "workflow_dispatch"):
+        assert trigger in agents_text
