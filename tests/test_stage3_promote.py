@@ -42,16 +42,42 @@ def _reference_pin_fin_3d_scalar(params, resolution):
     return volume
 
 
+def _reference_tpms_3d_meshgrid(params, height_mm, resolution, field_fn, geometry_type):
+    """Meshgrid reference implementation matching the original 3D TPMS logic."""
+    nx = ny = nz = resolution
+    threshold = params.get("threshold", 0.0)
+    wavelength_px = params.get("wavelength_px", 20.0)
+
+    x = np.linspace(0, 2 * np.pi * nx / wavelength_px, nx)
+    y = np.linspace(0, 2 * np.pi * ny / wavelength_px, ny)
+    z = np.linspace(0, 2 * np.pi * nz / wavelength_px, nz)
+    X, Y, Z = np.meshgrid(x, y, z, indexing="ij")
+
+    field = field_fn(X, Y, Z)
+    volume = (field > threshold).astype(np.uint8)
+    volume = np.transpose(volume, (2, 1, 0))
+
+    metadata = {
+        "type": geometry_type,
+        "threshold": threshold,
+        "wavelength_px": wavelength_px,
+        "porosity": float(np.mean(volume)),
+        "height_mm": height_mm,
+        "resolution": resolution,
+        "dimensions": {"nx": nx, "ny": ny, "nz": nz},
+    }
+    return volume, metadata
+
+
 class TestChannelPromotion:
     """Test 3D promotion for channel families."""
 
     def test_straight_channel_3d(self):
         """Test straight channel 3D generation."""
         params = {"num_channels": 3, "channel_width_fraction": 0.3}
-        grid_config = {"nx": 100, "ny": 100, "dx": 0.0001, "dy": 0.0001}
 
         volume, metadata = channels3d.generate_straight_channel_3d(
-            params, grid_config, height_mm=2.0, resolution=50
+            params, height_mm=2.0, resolution=50
         )
 
         assert volume.shape == (50, 50, 50)
@@ -64,10 +90,9 @@ class TestChannelPromotion:
     def test_serpentine_channel_3d(self):
         """Test serpentine channel 3D generation."""
         params = {"channel_width_px": 10, "num_passes": 3}
-        grid_config = {"nx": 100, "ny": 100, "dx": 0.0001, "dy": 0.0001}
 
         volume, metadata = channels3d.generate_serpentine_channel_3d(
-            params, grid_config, height_mm=2.0, resolution=50
+            params, height_mm=2.0, resolution=50
         )
 
         assert volume.shape == (50, 50, 50)
@@ -77,10 +102,9 @@ class TestChannelPromotion:
     def test_pin_fin_3d(self):
         """Test pin-fin 3D generation."""
         params = {"pin_diameter_px": 8, "nx_pins": 4, "ny_pins": 4}
-        grid_config = {"nx": 100, "ny": 100, "dx": 0.0001, "dy": 0.0001}
 
         volume, metadata = channels3d.generate_pin_fin_3d(
-            params, grid_config, height_mm=2.0, resolution=50
+            params, height_mm=2.0, resolution=50
         )
 
         assert volume.shape == (50, 50, 50)
@@ -99,12 +123,10 @@ class TestChannelPromotion:
             # Overlapping pins
             ({"pin_diameter_px": 12, "nx_pins": 6, "ny_pins": 6}, 24),
         ]
-        grid_config = {"nx": 100, "ny": 100, "dx": 0.0001, "dy": 0.0001}
-
         for params, resolution in cases:
             expected = _reference_pin_fin_3d_scalar(params, resolution)
             volume, metadata = channels3d.generate_pin_fin_3d(
-                params, grid_config, height_mm=2.5, resolution=resolution
+                params, height_mm=2.5, resolution=resolution
             )
 
             assert volume.shape == expected.shape
@@ -123,7 +145,7 @@ class TestChannelPromotion:
     def test_pin_fin_3d_writable_and_independent_slices(self):
         """Output volume must be writable, contiguous, and have independent Z slices."""
         params = {"pin_diameter_px": 6, "nx_pins": 3, "ny_pins": 3}
-        volume, _ = channels3d.generate_pin_fin_3d(params, {}, resolution=20)
+        volume, _ = channels3d.generate_pin_fin_3d(params, resolution=20)
 
         assert volume.dtype == np.uint8
         assert volume.flags.writeable
@@ -145,9 +167,7 @@ class TestChannelPromotion:
 
         for params, resolution in edge_cases:
             expected = _reference_pin_fin_3d_scalar(params, resolution)
-            volume, _ = channels3d.generate_pin_fin_3d(
-                params, {}, resolution=resolution
-            )
+            volume, _ = channels3d.generate_pin_fin_3d(params, resolution=resolution)
 
             assert volume.shape == (resolution, resolution, resolution)
             assert volume.dtype == np.uint8
@@ -158,15 +178,12 @@ class TestChannelPromotion:
     def test_pin_fin_3d_fast_on_100_cubed(self):
         """Vectorized pin-fin 3D generation runs quickly on a 100^3 grid."""
         params = {"pin_diameter_px": 8, "nx_pins": 5, "ny_pins": 5}
-        grid_config = {"nx": 100, "ny": 100, "dx": 0.0001, "dy": 0.0001}
 
         # Warm up once, then time
-        channels3d.generate_pin_fin_3d(params, grid_config, resolution=100)
+        channels3d.generate_pin_fin_3d(params, resolution=100)
 
         t0 = time.perf_counter()
-        volume, metadata = channels3d.generate_pin_fin_3d(
-            params, grid_config, resolution=100
-        )
+        volume, metadata = channels3d.generate_pin_fin_3d(params, resolution=100)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         assert volume.shape == (100, 100, 100)
@@ -182,10 +199,9 @@ class TestTPMSPromotion:
     def test_gyroid_3d(self):
         """Test gyroid TPMS 3D generation."""
         params = {"threshold": 0.0, "wavelength_px": 20.0}
-        grid_config = {"nx": 100, "ny": 100, "dx": 0.0001, "dy": 0.0001}
 
         volume, metadata = tpms3d.generate_gyroid_3d(
-            params, grid_config, height_mm=2.0, resolution=50
+            params, height_mm=2.0, resolution=50
         )
 
         assert volume.shape == (50, 50, 50)
@@ -199,10 +215,9 @@ class TestTPMSPromotion:
     def test_diamond_3d(self):
         """Test diamond TPMS 3D generation."""
         params = {"threshold": -0.15, "wavelength_px": 15.5}
-        grid_config = {"nx": 100, "ny": 100, "dx": 0.0001, "dy": 0.0001}
 
         volume, metadata = tpms3d.generate_diamond_3d(
-            params, grid_config, height_mm=2.0, resolution=50
+            params, height_mm=2.0, resolution=50
         )
 
         assert volume.shape == (50, 50, 50)
@@ -213,16 +228,89 @@ class TestTPMSPromotion:
     def test_primitive_3d(self):
         """Test primitive TPMS 3D generation."""
         params = {"threshold": 0.0, "wavelength_px": 20.0}
-        grid_config = {"nx": 100, "ny": 100, "dx": 0.0001, "dy": 0.0001}
 
         volume, metadata = tpms3d.generate_primitive_3d(
-            params, grid_config, height_mm=2.0, resolution=50
+            params, height_mm=2.0, resolution=50
         )
 
         assert volume.shape == (50, 50, 50)
         assert np.any(volume == 1)
         assert metadata["type"] == "3d_primitive_tpms"
         assert "porosity" in metadata
+
+    def test_tpms_3d_matches_meshgrid_reference(self):
+        """Broadcasted 1D-trig TPMS generators match meshgrid reference bit-for-bit."""
+        generators = [
+            (
+                tpms3d.generate_gyroid_3d,
+                lambda X, Y, Z: (
+                    np.sin(X) * np.cos(Y)
+                    + np.sin(Y) * np.cos(Z)
+                    + np.sin(Z) * np.cos(X)
+                ),
+                "3d_gyroid_tpms",
+            ),
+            (
+                tpms3d.generate_diamond_3d,
+                lambda X, Y, Z: (
+                    np.sin(X) * np.sin(Y) * np.sin(Z)
+                    + np.sin(X) * np.cos(Y) * np.cos(Z)
+                    + np.cos(X) * np.sin(Y) * np.cos(Z)
+                    + np.cos(X) * np.cos(Y) * np.sin(Z)
+                ),
+                "3d_diamond_tpms",
+            ),
+            (
+                tpms3d.generate_primitive_3d,
+                lambda X, Y, Z: np.cos(X) + np.cos(Y) + np.cos(Z),
+                "3d_primitive_tpms",
+            ),
+        ]
+        cases = [
+            ({}, 2.0, 20),
+            ({"threshold": 0.0, "wavelength_px": 20.0}, 2.0, 32),
+            ({"threshold": -0.15, "wavelength_px": 15.5}, 2.5, 36),
+            ({"threshold": 0.35, "wavelength_px": 11.75}, 1.5, 29),
+        ]
+        for gen_fn, ref_field_fn, geometry_type in generators:
+            for params, height_mm, resolution in cases:
+                expected_vol, expected_meta = _reference_tpms_3d_meshgrid(
+                    params, height_mm, resolution, ref_field_fn, geometry_type
+                )
+                volume, metadata = gen_fn(
+                    params, height_mm=height_mm, resolution=resolution
+                )
+
+                assert volume.shape == (resolution, resolution, resolution)
+                assert volume.dtype == np.uint8
+                assert volume.flags.c_contiguous
+                assert volume.flags.writeable
+                assert np.array_equal(volume, expected_vol)
+                assert metadata == expected_meta
+
+    def test_tpms_3d_fast_on_100_cubed(self):
+        """Broadcasted 1D-trig TPMS generators run quickly on a 100^3 grid."""
+        params = {"threshold": -0.15, "wavelength_px": 15.5}
+
+        for name, gen_fn in (
+            ("gyroid", tpms3d.generate_gyroid_3d),
+            ("diamond", tpms3d.generate_diamond_3d),
+            ("primitive", tpms3d.generate_primitive_3d),
+        ):
+            # Warm up once, then time
+            gen_fn(params, resolution=100)
+
+            t0 = time.perf_counter()
+            volume, metadata = gen_fn(params, resolution=100)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+            assert volume.shape == (100, 100, 100)
+            assert volume.dtype == np.uint8
+            assert volume.flags.c_contiguous
+            assert metadata["resolution"] == 100
+            assert elapsed_ms < 50.0, (
+                f"Expected {name} < 50 ms on 100^3 grid, took {elapsed_ms:.2f} ms"
+            )
 
 
 class TestCandidatePromotion:

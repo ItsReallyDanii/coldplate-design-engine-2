@@ -73,11 +73,17 @@ Verify local Azure deploy workflow gating and print required `production` enviro
 
 - Merges to `main` are gated by the strict GitHub branch ruleset defined in `.github/rulesets/main.json`: pull requests are required, force pushes and branch deletion are blocked, and the required CI status check `pytest` must report `success` before merging.
 - Strict up-to-date branch enforcement (`strict_required_status_checks_policy: true`) is enabled: if `main` advances while a pull request is open, update the PR branch against `main` and wait for `pytest` to pass on the updated head before merging (or enable GitHub auto-merge so GitHub lands the PR automatically once checks pass).
-- Repository admins can apply the declarative ruleset, enable GitHub auto-merge, and audit live `rules/branches/main` drift using an authenticated `gh` CLI session:
+- Repository admins can apply the declarative ruleset, enable GitHub auto-merge, and audit live `rules/branches/main` drift (including `allow_auto_merge`) using an admin-scoped `gh` CLI session (bare `--check` requires an admin-scoped token because GitHub omits `allow_auto_merge` from `GET /repos/{owner}/{repo}` for read-only tokens):
 
 ```bash
 ./scripts/sync_main_ruleset.sh --apply
 ./scripts/sync_main_ruleset.sh --check
+```
+
+- Read-only tokens (such as `.github/workflows/ruleset-drift-audit.yml` with `permissions: contents: read`) can audit live `rules/branches/main` drift while warning when `allow_auto_merge` is omitted by passing `--allow-unverified-auto-merge` (an explicit `allow_auto_merge: false` still fails):
+
+```bash
+./scripts/sync_main_ruleset.sh --check --allow-unverified-auto-merge
 ```
 
 ## Azure Deployment and Production Environment

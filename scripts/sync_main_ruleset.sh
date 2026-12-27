@@ -9,6 +9,7 @@ BRANCH="main"
 REPO="${GITHUB_REPO:-}"
 LIVE_RULES_FILE=""
 LIVE_REPO_FILE=""
+ALLOW_UNVERIFIED_AUTO_MERGE="0"
 
 usage() {
   cat <<'EOF'
@@ -26,6 +27,9 @@ Options:
   --workflow-file PATH        Path to CI workflow YAML (default: .github/workflows/ci.yml)
   --live-rules-file PATH      Optional local JSON file simulating `gh api repos/<repo>/rules/branches/<branch>` (for testing)
   --live-repo-file PATH       Optional local JSON file simulating `gh api repos/<repo>` (for testing)
+  --allow-unverified-auto-merge
+                              Warn instead of failing when allow_auto_merge is omitted from repos/<repo>
+                              (e.g. read-only tokens); explicit false or non-boolean values still fail
   -h, --help                  Show this help message
 EOF
 }
@@ -67,6 +71,10 @@ while [[ $# -gt 0 ]]; do
     --live-repo-file)
       LIVE_REPO_FILE="${2:?--live-repo-file requires a value}"
       shift 2
+      ;;
+    --allow-unverified-auto-merge)
+      ALLOW_UNVERIFIED_AUTO_MERGE="1"
+      shift
       ;;
     -h|--help)
       usage
@@ -305,7 +313,7 @@ check_live() {
     live_repo_json="$(gh api "repos/${REPO}")"
   fi
 
-  python3 - "${RULESET_FILE}" "${BRANCH}" "${live_rules_json}" "${live_repo_json}" <<'PY'
+  python3 - "${RULESET_FILE}" "${BRANCH}" "${live_rules_json}" "${live_repo_json}" "${ALLOW_UNVERIFIED_AUTO_MERGE}" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -314,12 +322,14 @@ ruleset_path = Path(sys.argv[1])
 branch = sys.argv[2]
 live_rules_raw = sys.argv[3]
 live_repo_raw = sys.argv[4]
+allow_unverified_auto_merge = sys.argv[5] == "1"
 
 expected = json.loads(ruleset_path.read_text(encoding="utf-8"))
 live_rules = json.loads(live_rules_raw)
 live_repo = json.loads(live_repo_raw)
 
 errors = []
+warnings = []
 
 if not isinstance(live_rules, list) or not live_rules:
     errors.append(f"live rules/branches/{branch} returned no active rules")
@@ -360,20 +370,46 @@ if live_status_rules:
             f"(found: {sorted(strict_contexts)})"
         )
 
-if live_repo.get("allow_auto_merge") is not True:
+auto_merge_unverified = False
+if not isinstance(live_repo, dict):
+    errors.append(f"repository payload is not a JSON object: {type(live_repo).__name__}")
+elif "allow_auto_merge" not in live_repo:
+    if allow_unverified_auto_merge:
+        auto_merge_unverified = True
+        warnings.append(
+            "repository allow_auto_merge was omitted from repos/<repo> response "
+            "(read-only tokens cannot inspect allow_auto_merge); skipping auto-merge "
+            "verification because --allow-unverified-auto-merge is set"
+        )
+    else:
+        errors.append(
+            "repository allow_auto_merge was omitted from repos/<repo> response "
+            "(inspecting allow_auto_merge requires an admin-scoped token; pass "
+            "--allow-unverified-auto-merge for read-only audits)"
+        )
+elif live_repo["allow_auto_merge"] is not True:
     errors.append(
-        f"repository allow_auto_merge is {live_repo.get('allow_auto_merge')!r}, expected true"
+        f"repository allow_auto_merge is {live_repo['allow_auto_merge']!r}, expected true"
     )
+
+for warn in warnings:
+    print(f"WARNING: {warn}", file=sys.stderr)
 
 if errors:
     for err in errors:
         print(f"DRIFT: {err}", file=sys.stderr)
     sys.exit(1)
 
-print(
-    f"OK: live rules/branches/{branch} matches {ruleset_path.name} with strict status checks "
-    f"{expected_contexts} and allow_auto_merge=true."
-)
+if auto_merge_unverified:
+    print(
+        f"OK: live rules/branches/{branch} matches {ruleset_path.name} with strict status checks "
+        f"{expected_contexts} (allow_auto_merge unverified: omitted from read-only token response)."
+    )
+else:
+    print(
+        f"OK: live rules/branches/{branch} matches {ruleset_path.name} with strict status checks "
+        f"{expected_contexts} and allow_auto_merge=true."
+    )
 PY
 }
 

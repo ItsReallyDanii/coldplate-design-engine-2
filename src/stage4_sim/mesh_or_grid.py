@@ -8,36 +8,192 @@ import numpy as np
 
 RE_LAMINAR_MAX = 2300.0
 RE_TURBULENT_MIN = 4000.0
+DEFAULT_POISEUILLE_NUMBER = 64.0
+VALID_AREA_METHODS = ("voxel", "marching_cubes", "smooth", "cauchy_crofton")
+
+
+def _validate_poiseuille_number(poiseuille_number: float) -> float:
+    """Validate that a Darcy Poiseuille number is positive and finite."""
+    po = float(poiseuille_number)
+    if not np.isfinite(po) or po <= 0.0:
+        raise ValueError(
+            f"poiseuille_number must be positive and finite, got {poiseuille_number}"
+        )
+    return po
+
+
+def compute_shah_london_poiseuille_number(aspect_ratio: float) -> float:
+    """
+    Compute rectangular-duct Darcy Poiseuille number ``Po = f_Darcy * Re``
+    using the Shah & London (1978) polynomial correlation:
+
+        Po(alpha) = 96 * (1 - 1.3553*alpha + 1.9467*alpha^2
+                          - 1.7012*alpha^3 + 0.9564*alpha^4 - 0.2537*alpha^5)
+
+    where ``alpha = min(AR, 1 / AR)`` is the minor-to-major aspect ratio in
+    ``(0, 1]`` (with ``alpha = 0`` for parallel plates as ``AR -> inf``).
+
+    Args:
+        aspect_ratio: Positive channel cross-section aspect ratio (H/W or W/H)
+
+    Returns:
+        Darcy Poiseuille number ``f_Darcy * Re``
+    """
+    ar = float(aspect_ratio)
+    if np.isnan(ar) or ar <= 0.0:
+        raise ValueError(f"aspect_ratio must be positive, got {aspect_ratio}")
+    alpha = 0.0 if np.isinf(ar) else min(ar, 1.0 / ar)
+    return float(
+        96.0
+        * (
+            1.0
+            - 1.3553 * alpha
+            + 1.9467 * (alpha**2)
+            - 1.7012 * (alpha**3)
+            + 0.9564 * (alpha**4)
+            - 0.2537 * (alpha**5)
+        )
+    )
+
+
+def _mean_contiguous_run_length(mask_1d: np.ndarray) -> Optional[float]:
+    """Return mean length of contiguous True runs in a 1D boolean array."""
+    arr = np.asarray(mask_1d, dtype=bool)
+    if not np.any(arr):
+        return None
+    padded = np.concatenate(([False], arr, [False]))
+    diffs = np.diff(padded.astype(np.int8))
+    starts = np.where(diffs == 1)[0]
+    ends = np.where(diffs == -1)[0]
+    lengths = ends - starts
+    if lengths.size == 0:
+        return None
+    return float(np.mean(lengths))
+
+
+def _estimate_straight_channel_aspect_ratio(
+    fluid_mask: np.ndarray,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Optional[float]:
+    """Estimate rectangular channel aspect ratio from metadata or mid-plane cross-section."""
+    meta = metadata or {}
+    if meta.get("aspect_ratio") is not None:
+        ar = float(meta["aspect_ratio"])
+        if ar > 0.0 and not np.isnan(ar):
+            return ar
+
+    if fluid_mask.ndim != 3 or not np.any(fluid_mask):
+        return None
+
+    cross = fluid_mask[:, :, fluid_mask.shape[2] // 2]
+    if not np.any(cross):
+        cross = np.any(fluid_mask, axis=2)
+
+    orientation = str(meta.get("orientation", "vertical") or "vertical").strip().lower()
+    if orientation == "horizontal":
+        row_has_fluid = np.any(cross, axis=1)
+        h_vox = _mean_contiguous_run_length(row_has_fluid)
+        w_vox = (
+            float(np.mean(np.sum(cross[row_has_fluid, :], axis=1)))
+            if np.any(row_has_fluid)
+            else None
+        )
+    else:
+        col_has_fluid = np.any(cross, axis=0)
+        w_vox = _mean_contiguous_run_length(col_has_fluid)
+        h_vox = (
+            float(np.mean(np.sum(cross[:, col_has_fluid], axis=0)))
+            if np.any(col_has_fluid)
+            else None
+        )
+
+    if h_vox is None or w_vox is None or h_vox <= 0.0 or w_vox <= 0.0:
+        return None
+    return float(max(h_vox, w_vox) / min(h_vox, w_vox))
+
+
+def infer_geometry_calibration(
+    fluid_mask: np.ndarray,
+    geometry_metadata: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, float]:
+    """
+    Infer ``(area_method, poiseuille_number)`` from Stage 3 geometry metadata.
+
+    - Non-axis-aligned / curved families (TPMS gyroid/diamond/primitive, pin-fin)
+      use ``area_method='marching_cubes'`` and ``poiseuille_number=64.0``.
+    - Straight rectangular channels use ``area_method='voxel'`` and Shah-London
+      ``Po(AR)`` derived from channel aspect ratio.
+    - Other or unspecified geometries retain backward-compatible defaults
+      (``area_method='voxel'``, ``poiseuille_number=64.0``).
+    """
+    if not isinstance(geometry_metadata, dict):
+        return "voxel", DEFAULT_POISEUILLE_NUMBER
+
+    meta = (
+        geometry_metadata["metadata"]
+        if isinstance(geometry_metadata.get("metadata"), dict)
+        else geometry_metadata
+    )
+    geom_type = (
+        str(meta.get("type") or meta.get("geometry_type") or meta.get("family") or "")
+        .strip()
+        .lower()
+    )
+
+    if any(
+        tok in geom_type
+        for tok in ("tpms", "gyroid", "diamond", "primitive", "pin_fin")
+    ):
+        return "marching_cubes", DEFAULT_POISEUILLE_NUMBER
+
+    if "straight" in geom_type:
+        ar = _estimate_straight_channel_aspect_ratio(fluid_mask, meta)
+        po = (
+            compute_shah_london_poiseuille_number(ar)
+            if ar is not None
+            else DEFAULT_POISEUILLE_NUMBER
+        )
+        return "voxel", po
+
+    if meta.get("aspect_ratio") is not None:
+        return "voxel", compute_shah_london_poiseuille_number(
+            float(meta["aspect_ratio"])
+        )
+
+    return "voxel", DEFAULT_POISEUILLE_NUMBER
 
 
 def compute_darcy_friction_factor(
     reynolds: Union[float, np.ndarray],
+    poiseuille_number: float = DEFAULT_POISEUILLE_NUMBER,
 ) -> Union[float, np.ndarray]:
     """
     Compute Darcy friction factor f(Re) across laminar, transitional, and turbulent regimes.
 
     Matches the regime thresholds and Petukhov friction law used by Stage 5
     Gnielinski convection (``stage5_thermal.boundary_conditions``):
-    - Laminar (``Re <= 2300``): ``f_lam = 64 / Re``
+    - Laminar (``Re <= 2300``): ``f_lam = Po / Re``
     - Turbulent (``Re >= 4000``): Petukhov ``f_turb = (0.79 * ln(Re) - 1.64)^(-2)``
     - Transitional (``2300 < Re < 4000``): smooth linear blend between
-      ``f_lam(2300)`` and ``f_turb(4000)``
+      ``f_lam(2300)`` and ``f_turb(4000)`` preserving C0 continuity for any ``Po > 0``.
 
     Args:
         reynolds: Scalar or numpy array of Reynolds numbers (non-negative)
+        poiseuille_number: Laminar Darcy Poiseuille number ``f * Re`` (default 64.0)
 
     Returns:
         Scalar float or numpy float64 array of Darcy friction factors
     """
+    po = _validate_poiseuille_number(poiseuille_number)
     is_scalar = np.ndim(reynolds) == 0
     re_arr = np.asarray(reynolds, dtype=np.float64)
     re_pos = np.maximum(re_arr, 1e-12)
 
-    f_lam = 64.0 / re_pos
+    f_lam = po / re_pos
     re_turb_safe = np.maximum(re_pos, 3000.0)
     f_turb = np.power(0.79 * np.log(re_turb_safe) - 1.64, -2.0)
 
-    f_2300 = 64.0 / RE_LAMINAR_MAX
+    f_2300 = po / RE_LAMINAR_MAX
     f_4000 = float((0.79 * np.log(RE_TURBULENT_MIN) - 1.64) ** (-2.0))
     gamma = np.clip(
         (re_pos - RE_LAMINAR_MAX) / (RE_TURBULENT_MIN - RE_LAMINAR_MAX),
@@ -59,27 +215,30 @@ def compute_darcy_friction_factor(
 
 def compute_friction_factor_ratio(
     reynolds: Union[float, np.ndarray],
+    poiseuille_number: float = DEFAULT_POISEUILLE_NUMBER,
 ) -> Union[float, np.ndarray]:
     """
     Compute effective-to-laminar Darcy friction factor ratio ``f_eff / f_lam``.
 
     Returns exactly ``1.0`` for ``Re <= 2300`` (including ``Re == 0``) to
-    preserve exact laminar Poiseuille behavior, and ``f_eff(Re) * Re / 64``
+    preserve exact laminar Poiseuille behavior, and ``f_eff(Re) * Re / Po``
     for ``Re > 2300``.
 
     Args:
         reynolds: Scalar or numpy array of Reynolds numbers
+        poiseuille_number: Laminar Darcy Poiseuille number ``f * Re`` (default 64.0)
 
     Returns:
-        Scalar float or numpy float64 array of ``f_eff / f_lam`` (>= 1.0)
+        Scalar float or numpy float64 array of ``f_eff / f_lam``
     """
+    po = _validate_poiseuille_number(poiseuille_number)
     is_scalar = np.ndim(reynolds) == 0
     re_arr = np.asarray(reynolds, dtype=np.float64)
-    f_eff = compute_darcy_friction_factor(re_arr)
+    f_eff = compute_darcy_friction_factor(re_arr, poiseuille_number=po)
     ratio = np.where(
         re_arr <= RE_LAMINAR_MAX,
         1.0,
-        f_eff * np.maximum(re_arr, 0.0) / 64.0,
+        f_eff * np.maximum(re_arr, 0.0) / po,
     )
     if is_scalar:
         return float(ratio)
@@ -102,6 +261,7 @@ def compute_effective_turbulent_permeability(
     d_h: float,
     channel_length_m: float,
     k_minor: float = 0.0,
+    poiseuille_number: float = DEFAULT_POISEUILLE_NUMBER,
 ) -> Union[float, np.ndarray]:
     """
     Compute effective turbulent Darcy permeability with optional minor losses:
@@ -110,32 +270,34 @@ def compute_effective_turbulent_permeability(
 
     Algebraically equivalent (and division-by-zero safe at Re = 0) to:
 
-        k_eff = k_lam / ((f_eff / f_lam) + K_minor * D_h * Re / (64 * L))
+        k_eff = k_lam / ((f_eff / f_lam) + K_minor * D_h * Re / (Po * L))
 
     When ``Re <= 2300`` and ``k_minor == 0.0``, returns ``k_lam`` identically.
 
     Args:
-        k_lam: Laminar Poiseuille permeability D_h^2 / 32 (m^2)
+        k_lam: Laminar Poiseuille permeability ``2 * D_h^2 / Po`` (m^2)
         reynolds: Local or bulk Reynolds number(s)
         d_h: Hydraulic diameter D_h (m)
         channel_length_m: Flow passage length L (m)
         k_minor: Sum of entrance/exit/bend minor loss coefficients K_minor (>= 0)
+        poiseuille_number: Laminar Darcy Poiseuille number ``f * Re`` (default 64.0)
 
     Returns:
         Effective permeability k_eff (m^2)
     """
     if k_minor < 0.0:
         raise ValueError(f"k_minor must be non-negative, got {k_minor}")
+    po = _validate_poiseuille_number(poiseuille_number)
     is_scalar = np.ndim(reynolds) == 0 and np.ndim(k_lam) == 0
     re_arr = np.maximum(np.asarray(reynolds, dtype=np.float64), 0.0)
     k_lam_arr = np.asarray(k_lam, dtype=np.float64)
 
-    ratio = compute_friction_factor_ratio(re_arr)
+    ratio = compute_friction_factor_ratio(re_arr, poiseuille_number=po)
     if k_minor > 0.0 and channel_length_m > 0.0 and d_h > 0.0:
         # (f_eff / f_lam) * (1 + K_minor * D_h / (f_eff * L))
-        # = (f_eff / f_lam) + K_minor * D_h * Re / (64 * L)
+        # = (f_eff / f_lam) + K_minor * D_h * Re / (Po * L)
         total_ratio = ratio + (float(k_minor) * float(d_h) * re_arr) / (
-            64.0 * float(channel_length_m)
+            po * float(channel_length_m)
         )
     else:
         total_ratio = ratio
@@ -146,21 +308,69 @@ def compute_effective_turbulent_permeability(
     return k_eff
 
 
+def _compute_smooth_interior_wetted_area(
+    fluid_mask: np.ndarray,
+    dx: float,
+    n_interior_faces: int,
+) -> float:
+    """
+    Compute smooth interior wetted area via marching cubes on a lightly smoothed
+    indicator field, falling back to the isotropic 2/3 Cauchy-Crofton estimate
+    when marching cubes cannot extract a valid mesh.
+    """
+    if n_interior_faces <= 0:
+        return 0.0
+
+    fallback_area = (2.0 / 3.0) * float(n_interior_faces) * (dx**2)
+    if fluid_mask.ndim != 3 or min(fluid_mask.shape) < 2:
+        return fallback_area
+
+    try:
+        from scipy.ndimage import gaussian_filter
+        from skimage.measure import marching_cubes, mesh_surface_area
+
+        smooth_field = gaussian_filter(fluid_mask.astype(np.float32), sigma=0.75)
+        if float(np.min(smooth_field)) >= 0.5 or float(np.max(smooth_field)) <= 0.5:
+            return fallback_area
+
+        verts, faces, _, _ = marching_cubes(
+            smooth_field,
+            level=0.5,
+            spacing=(dx, dx, dx),
+        )
+        if len(verts) == 0 or len(faces) == 0:
+            return fallback_area
+
+        area = float(mesh_surface_area(verts, faces))
+        if not np.isfinite(area) or area <= 0.0:
+            return fallback_area
+        return area
+    except (ValueError, RuntimeError, ImportError):
+        return fallback_area
+
+
 def compute_hydraulic_diameter(
     fluid_mask: np.ndarray,
     voxel_size_mm: float = 0.1,
     include_outer_walls: bool = True,
+    area_method: str = "voxel",
 ) -> float:
     """
     Compute candidate hydraulic diameter D_h = 4 * V_fluid / A_wetted in meters.
 
-    Wetted surface area is measured from interior 6-connected fluid-solid faces
-    and, when ``include_outer_walls=True`` (default), exterior fluid faces on
-    the four lateral duct walls (``x=0``, ``x=-1``, ``y=0``, ``y=-1`` for
-    ``z``-axis flow). Inlet (``z=0``) and outlet (``z=-1``) faces are open and
-    are never counted as wetted walls.
+    Interior wetted surface area is measured either from 6-connected fluid-solid
+    voxel faces (``area_method='voxel'``, exact for axis-aligned planar walls),
+    via marching cubes with an isotropic ``2/3`` Cauchy-Crofton fallback
+    (``area_method='marching_cubes'`` or ``'smooth'``, unbiased for curved TPMS
+    walls), or directly via the ``2/3`` Cauchy-Crofton factor
+    (``area_method='cauchy_crofton'``).
 
-    If ``n_wetted_faces == 0`` (e.g., an all-fluid domain with
+    When ``include_outer_walls=True`` (default), exterior fluid faces on the
+    four lateral duct walls (``x=0``, ``x=-1``, ``y=0``, ``y=-1`` for
+    ``z``-axis flow) are always counted exactly using 6-connected faces.
+    Inlet (``z=0``) and outlet (``z=-1``) faces are open and are never counted.
+
+    If total wetted area is zero (e.g., an all-fluid domain with
     ``include_outer_walls=False``), falls back to the cross-sectional hydraulic
     diameter ``2 * Lx * Ly / (Lx + Ly)``.
 
@@ -169,10 +379,18 @@ def compute_hydraulic_diameter(
         voxel_size_mm: Physical size of each voxel in mm
         include_outer_walls: If True (default), include exterior fluid faces on
             the four lateral duct walls (x=0, x=-1, y=0, y=-1).
+        area_method: Interior wetted-area estimator in
+            ``{'voxel', 'marching_cubes', 'smooth', 'cauchy_crofton'}``.
 
     Returns:
         Hydraulic diameter in meters
     """
+    method = str(area_method).strip().lower()
+    if method not in VALID_AREA_METHODS:
+        raise ValueError(
+            f"Unsupported area_method: {area_method!r}. Expected one of {VALID_AREA_METHODS}."
+        )
+
     fluid_mask = np.asarray(fluid_mask, dtype=bool)
     dx = voxel_size_mm / 1000.0
     n_fluid = int(np.sum(fluid_mask))
@@ -196,21 +414,31 @@ def compute_hydraulic_diameter(
         if fluid_mask.shape[2] > 1
         else 0
     )
-    n_wetted_faces = faces_x + faces_y + faces_z
+    n_interior_faces = faces_x + faces_y + faces_z
 
+    if method == "voxel":
+        a_interior = float(n_interior_faces) * (dx**2)
+    elif method == "cauchy_crofton":
+        a_interior = (2.0 / 3.0) * float(n_interior_faces) * (dx**2)
+    else:
+        a_interior = _compute_smooth_interior_wetted_area(
+            fluid_mask, dx, n_interior_faces
+        )
+
+    a_outer = 0.0
     if include_outer_walls:
         # Count exterior fluid faces on the four lateral duct walls (x=0, x=-1, y=0, y=-1).
         # Inlet (z=0) and outlet (z=-1) are open flow boundaries and are not counted.
         outer_x = int(np.sum(fluid_mask[0, :, :])) + int(np.sum(fluid_mask[-1, :, :]))
         outer_y = int(np.sum(fluid_mask[:, 0, :])) + int(np.sum(fluid_mask[:, -1, :]))
-        n_wetted_faces += outer_x + outer_y
+        a_outer = float(outer_x + outer_y) * (dx**2)
 
-    if n_wetted_faces > 0:
+    a_wetted = a_interior + a_outer
+    if a_wetted > 0.0:
         v_fluid = n_fluid * (dx**3)
-        a_wetted = n_wetted_faces * (dx**2)
         return float(4.0 * v_fluid / a_wetted)
 
-    # Fallback when n_wetted_faces == 0 (e.g., all-fluid duct with include_outer_walls=False)
+    # Fallback when wetted area == 0 (e.g., all-fluid duct with include_outer_walls=False)
     nx, ny, _ = fluid_mask.shape
     lx = nx * dx
     ly = ny * dx
@@ -221,32 +449,41 @@ def compute_calibrated_fluid_permeability(
     fluid_mask: np.ndarray,
     voxel_size_mm: float = 0.1,
     include_outer_walls: bool = True,
+    area_method: str = "voxel",
+    poiseuille_number: float = DEFAULT_POISEUILLE_NUMBER,
 ) -> float:
     """
     Compute physically calibrated laminar microchannel Darcy permeability.
 
-    Uses the Poiseuille laminar relation k_fluid = D_h^2 / 32, where D_h is the
-    hydraulic diameter of the fluid passages (~1e-8 to 3e-8 m^2 for 0.5-1.0 mm
-    microchannels).
+    Uses the Poiseuille laminar relation ``k_fluid = 2 * D_h^2 / Po`` (which
+    reduces to ``D_h^2 / 32`` for circular ducts at ``Po = 64``).
 
     Args:
         fluid_mask: Boolean array (True=fluid, False=solid)
         voxel_size_mm: Physical size of each voxel in mm
         include_outer_walls: Forwarded to ``compute_hydraulic_diameter``
+        area_method: Forwarded to ``compute_hydraulic_diameter``
+        poiseuille_number: Laminar Darcy Poiseuille number ``f * Re`` (default 64.0)
 
     Returns:
         Effective fluid permeability in m^2
     """
+    po = _validate_poiseuille_number(poiseuille_number)
     d_h = compute_hydraulic_diameter(
         fluid_mask,
         voxel_size_mm=voxel_size_mm,
         include_outer_walls=include_outer_walls,
+        area_method=area_method,
     )
-    return float((d_h**2) / 32.0)
+    return float(2.0 * (d_h**2) / po)
 
 
 def setup_simulation_grid(
-    volume: np.ndarray, voxel_size_mm: float = 0.1
+    volume: np.ndarray,
+    voxel_size_mm: float = 0.1,
+    geometry_metadata: Optional[Dict[str, Any]] = None,
+    area_method: Optional[str] = None,
+    poiseuille_number: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Setup simulation grid from Stage 3 volume data.
@@ -254,6 +491,10 @@ def setup_simulation_grid(
     Args:
         volume: 3D numpy array (uint8, 1=fluid, 0=solid) from Stage 3
         voxel_size_mm: Physical size of each voxel in mm
+        geometry_metadata: Optional Stage 3 geometry metadata dict used to
+            automatically select ``area_method`` and ``poiseuille_number``
+        area_method: Optional explicit override for interior wetted-area method
+        poiseuille_number: Optional explicit override for Darcy Poiseuille number
 
     Returns:
         Dictionary containing:
@@ -263,7 +504,9 @@ def setup_simulation_grid(
         - domain_size_mm: Physical domain dimensions
         - porosity: Volume fraction of fluid
         - hydraulic_diameter_m: Candidate hydraulic diameter in meters
-        - k_fluid_m2: Calibrated laminar Darcy permeability (D_h^2 / 32) in m^2
+        - k_fluid_m2: Calibrated laminar Darcy permeability (2 * D_h^2 / Po) in m^2
+        - area_method: Wetted-area method used for D_h
+        - poiseuille_number: Darcy Poiseuille number used for laminar scaling
     """
     # Fluid mask (1=fluid in volume array)
     fluid_mask = (volume == 1).astype(bool)
@@ -277,9 +520,26 @@ def setup_simulation_grid(
     # Porosity
     porosity = np.sum(fluid_mask) / fluid_mask.size
 
+    # Resolve geometry-aware wetted-area method and Poiseuille number
+    inferred_area_method, inferred_po = infer_geometry_calibration(
+        fluid_mask, geometry_metadata
+    )
+    resolved_area_method = (
+        inferred_area_method
+        if area_method is None
+        else str(area_method).strip().lower()
+    )
+    resolved_po = _validate_poiseuille_number(
+        inferred_po if poiseuille_number is None else poiseuille_number
+    )
+
     # Hydraulic diameter and calibrated Darcy permeability
-    d_h = compute_hydraulic_diameter(fluid_mask, voxel_size_mm=voxel_size_mm)
-    k_fluid = (d_h**2) / 32.0
+    d_h = compute_hydraulic_diameter(
+        fluid_mask,
+        voxel_size_mm=voxel_size_mm,
+        area_method=resolved_area_method,
+    )
+    k_fluid = float(2.0 * (d_h**2) / resolved_po)
 
     return {
         "fluid_mask": fluid_mask,
@@ -289,6 +549,8 @@ def setup_simulation_grid(
         "porosity": porosity,
         "hydraulic_diameter_m": d_h,
         "k_fluid_m2": k_fluid,
+        "area_method": resolved_area_method,
+        "poiseuille_number": resolved_po,
     }
 
 

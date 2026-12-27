@@ -1,6 +1,7 @@
 """Tests for Stage 1 baseline generators."""
 
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -107,6 +108,99 @@ class TestPinFin:
 
         # Should produce different patterns
         assert not np.array_equal(mask_aligned, mask_offset)
+
+    @staticmethod
+    def _reference_pin_fin(
+        grid: GridConfig,
+        pin_diameter_px: int,
+        pin_spacing_px: int,
+        offset_rows: bool,
+    ):
+        """Full-grid sqrt reference implementation for parity testing."""
+        mask = np.ones((grid.ny, grid.nx), dtype=np.uint8)
+        y, x = np.ogrid[: grid.ny, : grid.nx]
+        pin_radius = pin_diameter_px / 2.0
+        num_pins = 0
+
+        for i, y_center in enumerate(
+            range(pin_spacing_px // 2, grid.ny, pin_spacing_px)
+        ):
+            x_offset = (pin_spacing_px // 2) if (offset_rows and i % 2 == 1) else 0
+            for x_center in range(
+                pin_spacing_px // 2 + x_offset, grid.nx, pin_spacing_px
+            ):
+                dist = np.sqrt((x - x_center) ** 2 + (y - y_center) ** 2)
+                mask[dist <= pin_radius] = 0
+                num_pins += 1
+
+        metadata = {
+            "pin_diameter_px": pin_diameter_px,
+            "pin_spacing_px": pin_spacing_px,
+            "offset_rows": offset_rows,
+            "num_pins": num_pins,
+        }
+        return mask, metadata
+
+    @pytest.mark.parametrize(
+        "nx,ny,pin_diameter_px,pin_spacing_px,offset_rows",
+        [
+            # Even diameter, aligned
+            (64, 64, 8, 16, False),
+            # Even diameter, staggered
+            (64, 64, 8, 16, True),
+            # Odd diameter, aligned
+            (64, 64, 7, 15, False),
+            # Odd diameter, staggered
+            (64, 64, 9, 15, True),
+            # Overlapping pins (diameter > spacing)
+            (64, 64, 20, 12, True),
+            # Edge clipping (large diameter near borders)
+            (40, 35, 30, 14, True),
+            # Zero diameter (single-pixel center)
+            (50, 50, 0, 10, False),
+            # Negative diameter (no solid pixels, num_pins unchanged)
+            (50, 50, -6, 10, True),
+            # Non-square grid with odd spacing
+            (73, 47, 11, 13, True),
+        ],
+    )
+    def test_exact_parity_with_full_grid_reference(
+        self, nx, ny, pin_diameter_px, pin_spacing_px, offset_rows
+    ):
+        """Local bbox + squared distance must match full-grid sqrt reference exactly."""
+        grid = GridConfig(nx=nx, ny=ny, dx=1e-4, dy=1e-4)
+        mask, meta = generate_pin_fin(
+            grid, pin_diameter_px, pin_spacing_px, offset_rows, seed=42
+        )
+        ref_mask, ref_meta = self._reference_pin_fin(
+            grid, pin_diameter_px, pin_spacing_px, offset_rows
+        )
+
+        assert mask.dtype == np.uint8
+        assert np.array_equal(mask, ref_mask)
+        assert meta == ref_meta
+
+    def test_scaling_speedup_and_parity_256(self):
+        """Verify 256x256 mask parity and significant speedup over full-grid scan."""
+        grid = GridConfig(nx=256, ny=256, dx=1e-4, dy=1e-4)
+
+        # Warmup
+        generate_pin_fin(grid, 8, 16, True, seed=42)
+
+        t0 = time.perf_counter()
+        ref_mask, ref_meta = self._reference_pin_fin(grid, 8, 16, True)
+        ref_elapsed = time.perf_counter() - t0
+
+        t1 = time.perf_counter()
+        mask, meta = generate_pin_fin(grid, 8, 16, True, seed=42)
+        opt_elapsed = time.perf_counter() - t1
+
+        assert np.array_equal(mask, ref_mask)
+        assert meta == ref_meta
+        assert opt_elapsed < ref_elapsed / 3.0, (
+            f"Expected >=3x speedup on 256x256, got {ref_elapsed / opt_elapsed:.2f}x "
+            f"(opt={opt_elapsed * 1000:.2f} ms, ref={ref_elapsed * 1000:.2f} ms)"
+        )
 
 
 class TestTPMSProxies:

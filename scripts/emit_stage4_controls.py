@@ -40,9 +40,6 @@ from stage4_sim import (
     boundary_conditions,
     runner,
 )
-from stage4_sim import (
-    provenance as prov_mod,
-)
 
 # Grid settings: identical to existing full-run candidates
 GRID_SHAPE = (50, 50, 50)  # nx, ny, nz
@@ -158,53 +155,6 @@ def _build_control_candidate_data(
             "description": geometry_description,
         },
     }
-
-
-def build_control_provenance(
-    candidate_id: str,
-    geometry_type: str,
-    geometry_description: str,
-    volume: np.ndarray,
-    grid: dict,
-    bc: dict,
-    sim_result: dict,
-    metric_results: dict,
-    git_sha: str,
-) -> dict:
-    """
-    Build a provenance.json record that is compatible with the bridge adapter
-    and includes canonical Stage 4 grid metadata (hydraulic_diameter_m, k_fluid_m2).
-
-    The bridge adapter reads:
-      - prov["git_sha"]
-      - prov["timestamp"]
-      - prov["stage"]
-      - prov["stage3_source"]["provenance"]["stage2_source"]["family"]
-      - prov["stage3_source"]["provenance"]["stage2_source"]["seed"]
-      - prov["simulation"]["grid"]["porosity"]
-      - prov["simulation"]["grid"]["shape"]
-      - prov["simulation"]["boundary_conditions"]["flow_direction"]
-      - prov["simulation"]["solver"]["converged"]
-    """
-    candidate_data = _build_control_candidate_data(
-        candidate_id=candidate_id,
-        geometry_type=geometry_type,
-        geometry_description=geometry_description,
-        volume=volume,
-    )
-    prov = prov_mod.create_provenance_record(
-        candidate_id=candidate_id,
-        candidate_data=candidate_data,
-        simulation_result=sim_result,
-        metrics=metric_results,
-        boundary_conditions=bc,
-        grid=grid,
-        config={"mode": "control", "geometry_type": geometry_type},
-    )
-    prov["timestamp"] = TIMESTAMP
-    prov["git_sha"] = git_sha
-    prov["control_type"] = geometry_type
-    return prov
 
 
 # ======================================================================

@@ -7,15 +7,12 @@ with HONEST labeling.
 
 from typing import Any, Dict
 
-import numpy as np
-
 
 def compute_all_structural_metrics(
     candidate_data: Dict[str, Any],
     structural_results: Dict[str, Any],
     manufacturability_results: Dict[str, Any],
     material: Dict[str, Any],
-    volume: np.ndarray,
 ) -> Dict[str, Any]:
     """
     Compute all structural metrics for a candidate.
@@ -28,7 +25,6 @@ def compute_all_structural_metrics(
         structural_results: Structural screening results
         manufacturability_results: Manufacturability check results
         material: Material properties
-        volume: Geometry volume array
 
     Returns:
         Complete metrics dictionary

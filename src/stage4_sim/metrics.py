@@ -264,11 +264,42 @@ def compute_reynolds_and_friction_diagnostics(
 
     existing = simulation_result.get("friction_diagnostics")
     if isinstance(existing, dict) and "re_mean" in existing and "re_max" in existing:
+        re_mean_val = float(existing["re_mean"])
+        re_p95_val = float(existing.get("re_p95", re_mean_val))
+        re_max_val = float(existing["re_max"])
+        bulk_regime = str(existing.get("bulk_flow_regime", existing["flow_regime"]))
+        peak_regime = str(
+            existing.get(
+                "peak_flow_regime", mesh_or_grid.classify_flow_regime(re_max_val)
+            )
+        )
+        localized_trans = bool(
+            existing.get(
+                "localized_transition",
+                re_mean_val <= mesh_or_grid.RE_LAMINAR_MAX
+                and (
+                    re_p95_val > mesh_or_grid.RE_LAMINAR_MAX
+                    or re_max_val > mesh_or_grid.RE_LAMINAR_MAX
+                ),
+            )
+        )
         return {
-            "re_mean": float(existing["re_mean"]),
-            "re_max": float(existing["re_max"]),
+            "re_mean": re_mean_val,
+            "re_p95": re_p95_val,
+            "re_max": re_max_val,
             "f_eff_over_f_lam": float(existing["f_eff_over_f_lam"]),
             "flow_regime": str(existing["flow_regime"]),
+            "bulk_flow_regime": bulk_regime,
+            "peak_flow_regime": peak_regime,
+            "localized_transition": localized_trans,
+            "poiseuille_number": float(
+                existing.get(
+                    "poiseuille_number",
+                    grid.get(
+                        "poiseuille_number", mesh_or_grid.DEFAULT_POISEUILLE_NUMBER
+                    ),
+                )
+            ),
             "friction_model": str(existing["friction_model"]),
             "k_minor": float(existing.get("k_minor", 0.0)),
             "outer_iterations": int(existing["outer_iterations"]),
@@ -284,6 +315,9 @@ def compute_reynolds_and_friction_diagnostics(
         or mesh_or_grid.compute_hydraulic_diameter(
             fluid_mask, voxel_size_mm=voxel_size_mm
         )
+    )
+    poiseuille_number = float(
+        grid.get("poiseuille_number", mesh_or_grid.DEFAULT_POISEUILLE_NUMBER)
     )
     rho = float(boundary_conditions.get("fluid_density_kg_m3", 1000.0))
     mu = float(boundary_conditions.get("fluid_viscosity_pa_s", 0.001))
@@ -305,31 +339,51 @@ def compute_reynolds_and_friction_diagnostics(
         v_mag = np.sqrt(vx * vx + vy * vy + vz * vz)
         re_fluid = (rho * v_mag * d_h) / mu
         re_mean = float(np.mean(re_fluid))
+        re_p95 = float(np.percentile(re_fluid, 95))
         re_max = float(np.max(re_fluid))
         if friction_model == "laminar_darcy":
             f_eff_over_f_lam = 1.0
         else:
-            channel_length_m = float(fluid_mask.shape[2]) * (voxel_size_mm / 1000.0)
-            k_lam = (d_h**2) / 32.0
+            channel_length_m = float(max(fluid_mask.shape[2] - 1, 1)) * (
+                voxel_size_mm / 1000.0
+            )
+            k_lam = float(
+                grid.get("k_fluid_m2") or (2.0 * (d_h**2) / poiseuille_number)
+            )
             k_eff = mesh_or_grid.compute_effective_turbulent_permeability(
                 k_lam=k_lam,
                 reynolds=re_fluid,
                 d_h=d_h,
                 channel_length_m=channel_length_m,
                 k_minor=k_minor,
+                poiseuille_number=poiseuille_number,
             )
             f_eff_over_f_lam = float(np.mean(k_lam / np.maximum(k_eff, 1e-30)))
     else:
         re_mean = 0.0
+        re_p95 = 0.0
         re_max = 0.0
         f_eff_over_f_lam = 1.0
 
-    flow_regime = mesh_or_grid.classify_flow_regime(re_mean)
+    bulk_flow_regime = mesh_or_grid.classify_flow_regime(re_mean)
+    peak_flow_regime = mesh_or_grid.classify_flow_regime(re_max)
+    localized_transition = bool(
+        re_mean <= mesh_or_grid.RE_LAMINAR_MAX
+        and (
+            re_p95 > mesh_or_grid.RE_LAMINAR_MAX or re_max > mesh_or_grid.RE_LAMINAR_MAX
+        )
+    )
+    flow_regime = bulk_flow_regime
     return {
         "re_mean": re_mean,
+        "re_p95": re_p95,
         "re_max": re_max,
         "f_eff_over_f_lam": f_eff_over_f_lam,
         "flow_regime": flow_regime,
+        "bulk_flow_regime": bulk_flow_regime,
+        "peak_flow_regime": peak_flow_regime,
+        "localized_transition": localized_transition,
+        "poiseuille_number": poiseuille_number,
         "friction_model": friction_model,
         "k_minor": k_minor,
         "outer_iterations": int(simulation_result.get("outer_iterations", 1)),

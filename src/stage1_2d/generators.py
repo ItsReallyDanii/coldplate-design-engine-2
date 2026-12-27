@@ -11,6 +11,7 @@ All generators produce binary masks where:
 - 1 = fluid/open region
 """
 
+import math
 from typing import Callable, Tuple
 
 import numpy as np
@@ -135,19 +136,27 @@ def generate_pin_fin(
     # Start with all fluid
     mask = np.ones((grid.ny, grid.nx), dtype=np.uint8)
 
-    # Create coordinate grids
-    y, x = np.ogrid[: grid.ny, : grid.nx]
-
-    # Place pins
+    # Place pins using local clipped bounding boxes and squared distance
     pin_radius = pin_diameter_px / 2.0
+    radius_sq = pin_radius * pin_radius
+    r_bound = int(math.ceil(pin_radius))
     num_pins = 0
 
     for i, y_center in enumerate(range(pin_spacing_px // 2, grid.ny, pin_spacing_px)):
         x_offset = (pin_spacing_px // 2) if (offset_rows and i % 2 == 1) else 0
+        if pin_radius >= 0:
+            y0 = max(0, y_center - r_bound)
+            y1 = min(grid.ny, y_center + r_bound + 1)
+            dy = np.arange(y0, y1) - y_center
+            dy_sq = dy * dy
         for x_center in range(pin_spacing_px // 2 + x_offset, grid.nx, pin_spacing_px):
-            # Create circular pin
-            dist = np.sqrt((x - x_center) ** 2 + (y - y_center) ** 2)
-            mask[dist <= pin_radius] = 0
+            if pin_radius >= 0:
+                x0 = max(0, x_center - r_bound)
+                x1 = min(grid.nx, x_center + r_bound + 1)
+                dx = np.arange(x0, x1) - x_center
+                dx_sq = dx * dx
+                circle = (dy_sq[:, None] + dx_sq[None, :]) <= radius_sq
+                mask[y0:y1, x0:x1][circle] = 0
             num_pins += 1
 
     metadata = {

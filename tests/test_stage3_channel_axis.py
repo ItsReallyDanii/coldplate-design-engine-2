@@ -98,7 +98,6 @@ class TestStraightChannelAxis:
     def test_inlet_has_fluid(self, resolution):
         vol, _ = generate_straight_channel_3d(
             params={"num_channels": 3, "channel_width_fraction": 0.3},
-            grid_config={},
             resolution=resolution,
         )
         inlet_fluid = int(np.sum(vol[:, :, 0]))
@@ -108,7 +107,6 @@ class TestStraightChannelAxis:
     def test_outlet_has_fluid(self, resolution):
         vol, _ = generate_straight_channel_3d(
             params={"num_channels": 3, "channel_width_fraction": 0.3},
-            grid_config={},
             resolution=resolution,
         )
         outlet_fluid = int(np.sum(vol[:, :, -1]))
@@ -118,7 +116,6 @@ class TestStraightChannelAxis:
     def test_flow_connectivity(self, resolution):
         vol, _ = generate_straight_channel_3d(
             params={"num_channels": 3, "channel_width_fraction": 0.3},
-            grid_config={},
             resolution=resolution,
         )
         _check_flow_connectivity(vol, f"straight_channel res={resolution}")
@@ -127,7 +124,6 @@ class TestStraightChannelAxis:
         """Each channel slab should have fluid at EVERY axis-2 position."""
         vol, _ = generate_straight_channel_3d(
             params={"num_channels": 3, "channel_width_fraction": 0.3},
-            grid_config={},
             resolution=20,
         )
         # For each z-slice that has fluid, it should have fluid at every x
@@ -142,7 +138,6 @@ class TestStraightChannelAxis:
         """Porosity should be roughly channel_width_fraction (within rounding)."""
         vol, _ = generate_straight_channel_3d(
             params={"num_channels": 3, "channel_width_fraction": 0.3},
-            grid_config={},
             resolution=20,
         )
         porosity = float(np.mean(vol))
@@ -152,7 +147,6 @@ class TestStraightChannelAxis:
         """Volume shape and inlet/outlet masks should be compatible."""
         vol, meta = generate_straight_channel_3d(
             params={"num_channels": 3, "channel_width_fraction": 0.3},
-            grid_config={},
             resolution=20,
         )
         faces = get_inlet_outlet_faces(vol.shape)
@@ -172,7 +166,6 @@ class TestStraightChannelAxis:
         """Default straight channels form vertical solid fins contacting x_min (axis 0 = 0) and x_max (axis 0 = -1)."""
         vol, meta = generate_straight_channel_3d(
             params={"num_channels": 3, "channel_width_fraction": 0.4},
-            grid_config={},
             resolution=resolution,
         )
         assert meta["orientation"] == "vertical"
@@ -212,8 +205,8 @@ class TestStraightChannelAxis:
             "orientation": "horizontal",
         }
 
-        vol_v, meta_v = generate_straight_channel_3d(params_v, {}, resolution=24)
-        vol_h, meta_h = generate_straight_channel_3d(params_h, {}, resolution=24)
+        vol_v, meta_v = generate_straight_channel_3d(params_v, resolution=24)
+        vol_h, meta_h = generate_straight_channel_3d(params_h, resolution=24)
 
         assert meta_v["orientation"] == "vertical"
         assert meta_h["orientation"] == "horizontal"
@@ -227,7 +220,6 @@ class TestStraightChannelAxis:
         """baseplate_voxels > 0 adds a solid conduction baseplate at axis 0 indices 0..baseplate_voxels-1."""
         vol_no_bp, _ = generate_straight_channel_3d(
             params={"num_channels": 3, "channel_width_fraction": 0.4},
-            grid_config={},
             resolution=24,
         )
         vol_bp, meta_bp = generate_straight_channel_3d(
@@ -236,7 +228,6 @@ class TestStraightChannelAxis:
                 "channel_width_fraction": 0.4,
                 "baseplate_voxels": 2,
             },
-            grid_config={},
             resolution=24,
         )
         assert meta_bp["baseplate_voxels"] == 2
@@ -258,7 +249,6 @@ class TestStraightChannelAxis:
                     "channel_width_fraction": 0.4,
                     "orientation": "diagonal",
                 },
-                grid_config={},
                 resolution=16,
             )
         with pytest.raises(ValueError, match="Invalid baseplate_voxels"):
@@ -268,7 +258,6 @@ class TestStraightChannelAxis:
                     "channel_width_fraction": 0.4,
                     "baseplate_voxels": -1,
                 },
-                grid_config={},
                 resolution=16,
             )
         with pytest.raises(ValueError, match="Invalid baseplate_voxels"):
@@ -278,7 +267,6 @@ class TestStraightChannelAxis:
                     "channel_width_fraction": 0.4,
                     "baseplate_voxels": 16,
                 },
-                grid_config={},
                 resolution=16,
             )
 
@@ -292,7 +280,6 @@ class TestSerpentineChannelAxis:
     def test_inlet_outlet_have_fluid(self):
         vol, _ = generate_serpentine_channel_3d(
             params={"channel_width_px": 3, "num_passes": 3},
-            grid_config={},
             resolution=20,
         )
         _check_inlet_outlet(vol, "serpentine")
@@ -300,7 +287,6 @@ class TestSerpentineChannelAxis:
     def test_flow_connectivity(self):
         vol, _ = generate_serpentine_channel_3d(
             params={"channel_width_px": 3, "num_passes": 3},
-            grid_config={},
             resolution=20,
         )
         _check_flow_connectivity(vol, "serpentine")
@@ -315,7 +301,6 @@ class TestPinFinAxis:
     def test_inlet_outlet_have_fluid(self):
         vol, _ = generate_pin_fin_3d(
             params={"pin_diameter_px": 3, "nx_pins": 3, "ny_pins": 3},
-            grid_config={},
             resolution=20,
         )
         _check_inlet_outlet(vol, "pin_fin")
@@ -323,7 +308,6 @@ class TestPinFinAxis:
     def test_flow_connectivity(self):
         vol, _ = generate_pin_fin_3d(
             params={"pin_diameter_px": 3, "nx_pins": 3, "ny_pins": 3},
-            grid_config={},
             resolution=20,
         )
         _check_flow_connectivity(vol, "pin_fin")

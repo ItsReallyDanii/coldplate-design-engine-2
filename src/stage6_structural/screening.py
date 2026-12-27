@@ -81,7 +81,7 @@ def estimate_pressure_stress(
 
 
 def estimate_thermal_stress(
-    delta_T_c: float, geometry_info: Dict[str, Any], material: Dict[str, Any]
+    delta_T_c: float, material: Dict[str, Any]
 ) -> Dict[str, Any]:
     """
     Estimate stress from thermal expansion.
@@ -95,7 +95,6 @@ def estimate_thermal_stress(
 
     Args:
         delta_T_c: Temperature difference (°C)
-        geometry_info: Geometry metadata
         material: Material properties
 
     Returns:
@@ -234,9 +233,7 @@ def run_structural_screening(
     )
 
     # Thermal stress
-    thermal_stress = estimate_thermal_stress(
-        thermal_load["delta_T_c"], geometry_info, material
-    )
+    thermal_stress = estimate_thermal_stress(thermal_load["delta_T_c"], material)
 
     # Deflection (from pressure only, thermal deflection typically small)
     deflection = estimate_deflection(

@@ -145,6 +145,134 @@ def test_live_drift_check_fails_when_non_strict_or_empty(tmp_path):
     assert "strict_required_status_checks_policy" in result_non_strict.stderr
 
 
+def test_live_drift_check_omitted_auto_merge_fails_without_flag(tmp_path):
+    live_rules = [
+        {"type": "deletion"},
+        {"type": "non_fast_forward"},
+        {"type": "pull_request", "parameters": {"required_approving_review_count": 0}},
+        {
+            "type": "required_status_checks",
+            "parameters": {
+                "strict_required_status_checks_policy": True,
+                "required_status_checks": [{"context": "pytest"}],
+            },
+        },
+    ]
+    live_rules_path = tmp_path / "live_rules.json"
+    live_rules_path.write_text(json.dumps(live_rules), encoding="utf-8")
+    live_repo_path = tmp_path / "live_repo.json"
+    live_repo_path.write_text(
+        json.dumps({"full_name": "ItsReallyDanii/coldplate-design-engine-2"}),
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "--check",
+            "--live-rules-file",
+            str(live_rules_path),
+            "--live-repo-file",
+            str(live_repo_path),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "DRIFT:" in result.stderr
+    assert "allow_auto_merge" in result.stderr
+    assert "--allow-unverified-auto-merge" in result.stderr
+
+
+def test_live_drift_check_omitted_auto_merge_warns_and_passes_with_flag(tmp_path):
+    live_rules = [
+        {"type": "deletion"},
+        {"type": "non_fast_forward"},
+        {"type": "pull_request", "parameters": {"required_approving_review_count": 0}},
+        {
+            "type": "required_status_checks",
+            "parameters": {
+                "strict_required_status_checks_policy": True,
+                "required_status_checks": [{"context": "pytest"}],
+            },
+        },
+    ]
+    live_rules_path = tmp_path / "live_rules.json"
+    live_rules_path.write_text(json.dumps(live_rules), encoding="utf-8")
+    live_repo_path = tmp_path / "live_repo.json"
+    live_repo_path.write_text(
+        json.dumps({"full_name": "ItsReallyDanii/coldplate-design-engine-2"}),
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "--check",
+            "--allow-unverified-auto-merge",
+            "--live-rules-file",
+            str(live_rules_path),
+            "--live-repo-file",
+            str(live_repo_path),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "WARNING:" in result.stderr
+    assert "allow_auto_merge" in result.stderr
+    assert "OK:" in result.stdout
+
+
+def test_live_drift_check_explicit_false_or_non_bool_auto_merge_fails_with_flag(
+    tmp_path,
+):
+    live_rules = [
+        {"type": "deletion"},
+        {"type": "non_fast_forward"},
+        {"type": "pull_request", "parameters": {"required_approving_review_count": 0}},
+        {
+            "type": "required_status_checks",
+            "parameters": {
+                "strict_required_status_checks_policy": True,
+                "required_status_checks": [{"context": "pytest"}],
+            },
+        },
+    ]
+    live_rules_path = tmp_path / "live_rules.json"
+    live_rules_path.write_text(json.dumps(live_rules), encoding="utf-8")
+
+    for payload in ({"allow_auto_merge": False}, {"allow_auto_merge": None}):
+        live_repo_path = tmp_path / "live_repo.json"
+        live_repo_path.write_text(json.dumps(payload), encoding="utf-8")
+
+        result = subprocess.run(
+            [
+                "bash",
+                str(SCRIPT),
+                "--check",
+                "--allow-unverified-auto-merge",
+                "--live-rules-file",
+                str(live_rules_path),
+                "--live-repo-file",
+                str(live_repo_path),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode != 0
+        assert "DRIFT:" in result.stderr
+        assert "allow_auto_merge" in result.stderr
+
+
 def test_drift_audit_workflow_is_read_only_and_scheduled():
     audit_workflow = REPO_ROOT / ".github" / "workflows" / "ruleset-drift-audit.yml"
     assert audit_workflow.is_file(), f"Missing {audit_workflow}"
@@ -155,7 +283,8 @@ def test_drift_audit_workflow_is_read_only_and_scheduled():
     assert "pull_request:" not in text
     assert "contents: read" in text
     assert (
-        './scripts/sync_main_ruleset.sh --check --repo "${GITHUB_REPOSITORY}"' in text
+        './scripts/sync_main_ruleset.sh --check --repo "${GITHUB_REPOSITORY}" --allow-unverified-auto-merge'
+        in text
     )
     assert "GH_TOKEN: ${{ github.token }}" in text
 

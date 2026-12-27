@@ -116,9 +116,7 @@ def _unsupported_row(rank: int = 2, seed: int = 77) -> Dict[str, object]:
     }
 
 
-def _disconnected_serpentine_promoter(
-    candidate, height_mm=2.0, resolution=20, grid_config=None
-):
+def _disconnected_serpentine_promoter(candidate, height_mm=2.0, resolution=20):
     """Return a disconnected serpentine volume that fails single-continuous-path gating."""
     vol = np.zeros((resolution, resolution, resolution), dtype=np.uint8)
     vol[2:6, 2:6, 0:4] = 1
@@ -200,17 +198,12 @@ class TestRunSmoke:
 
         real_promote = promote.promote_candidate_to_3d
 
-        def fake_promote(candidate, height_mm=2.0, resolution=20, grid_config=None):
+        def fake_promote(candidate, height_mm=2.0, resolution=20):
             if candidate["family"] == "serpentine_channel":
                 return _disconnected_serpentine_promoter(
-                    candidate, height_mm, resolution, grid_config
+                    candidate, height_mm, resolution
                 )
-            return real_promote(
-                candidate,
-                height_mm=height_mm,
-                resolution=resolution,
-                grid_config=grid_config,
-            )
+            return real_promote(candidate, height_mm=height_mm, resolution=resolution)
 
         monkeypatch.setattr(promote, "promote_candidate_to_3d", fake_promote)
 

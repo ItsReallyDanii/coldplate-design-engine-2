@@ -22,10 +22,7 @@ from scipy.sparse import linalg as splinalg
 
 
 def compute_conservative_face_velocities(
-    volume: np.ndarray,
-    velocity: Dict[str, np.ndarray],
-    voxel_size_mm: float = 0.1,
-    tol: float = 1e-10,
+    volume: np.ndarray, velocity: Dict[str, np.ndarray], tol: float = 1e-10
 ) -> Dict[str, Any]:
     """
     Construct discretely mass-conserving face velocities on fluid voxels.
@@ -39,7 +36,6 @@ def compute_conservative_face_velocities(
     Args:
         volume: 3D boolean array (True=fluid, False=solid), shape (nx, ny, nz)
         velocity: Dictionary with 'vx', 'vy', 'vz' arrays of shape (nx, ny, nz)
-        voxel_size_mm: Physical voxel size in mm
         tol: Projection solver tolerance
 
     Returns:
@@ -301,9 +297,7 @@ def build_thermal_operator(
 
     # Compute mass-conserving face velocities if velocity field is provided
     if face_velocities is None and velocity is not None:
-        face_velocities = compute_conservative_face_velocities(
-            fluid, velocity, voxel_size_mm
-        )
+        face_velocities = compute_conservative_face_velocities(fluid, velocity)
 
     has_flow = False
     if face_velocities is not None:
@@ -618,9 +612,7 @@ def solve_thermal_field(
 
     face_velocities = None
     if velocity is not None:
-        face_velocities = compute_conservative_face_velocities(
-            volume, velocity, voxel_size_mm=voxel_size_mm
-        )
+        face_velocities = compute_conservative_face_velocities(volume, velocity)
 
     # Build operator
     A, rhs = build_thermal_operator(
@@ -714,9 +706,7 @@ def solve_thermal_fields_batch(
 
     face_velocities = None
     if velocity is not None:
-        face_velocities = compute_conservative_face_velocities(
-            fluid, velocity, voxel_size_mm=voxel_size_mm
-        )
+        face_velocities = compute_conservative_face_velocities(fluid, velocity)
 
     has_flow = False
     if face_velocities is not None:

@@ -52,6 +52,8 @@ def create_provenance_record(
                 "porosity": grid["porosity"],
                 "hydraulic_diameter_m": grid.get("hydraulic_diameter_m"),
                 "k_fluid_m2": grid.get("k_fluid_m2"),
+                "area_method": grid.get("area_method"),
+                "poiseuille_number": grid.get("poiseuille_number"),
             },
             "boundary_conditions": boundary_conditions,
             "pumping_power_scaling": simulation_result.get(

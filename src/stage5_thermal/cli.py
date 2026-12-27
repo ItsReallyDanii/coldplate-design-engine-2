@@ -435,12 +435,12 @@ def main():
         dest="target_pumping_power",
         type=float,
         default=None,
-        help="Target pumping power in Watts (default: 0.15 W; crossover window 0.03-0.15 W; >= 0.50 W blocked for TPMS by default)",
+        help="Target pumping power in Watts (default: 0.15 W; calibrated turbulent_dw crossover regimes at 0.03 W, 0.15 W, and >= 0.50 W)",
     )
     tr_parser.add_argument(
         "--allow-high-power-override",
         action="store_true",
-        help="Explicitly override the >= 0.50 W baseplate-conduction block for TPMS CHT escalation",
+        help="Backward-compatible override flag for >= 0.50 W TPMS CHT escalation (now allowed with calibrated turbulent_dw crossover checks)",
     )
 
     args = parser.parse_args()
