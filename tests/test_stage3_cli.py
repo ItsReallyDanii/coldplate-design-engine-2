@@ -3,14 +3,10 @@
 import argparse
 import csv
 import json
-import os
-import sys
 from pathlib import Path
 from typing import Dict, List
 
 import numpy as np
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from stage3_geometry import cli, promote
 

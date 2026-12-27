@@ -8,8 +8,6 @@ import subprocess
 import numpy as np
 from pathlib import Path
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
-
 from common.path_safety import resolve_confined_path
 from stage4_sim import load_geometry
 
@@ -371,8 +369,13 @@ class TestPathConfinement:
         cli_path = os.path.join(
             os.path.dirname(__file__), "..", "src", "stage4_sim", "cli.py"
         )
+        src_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src"))
+        env = os.environ.copy()
+        existing = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{src_path}{os.pathsep}{existing}" if existing else src_path
         proc = subprocess.run(
             [sys.executable, cli_path, "run", str(stage3_dir), str(stage4_out)],
+            env=env,
             capture_output=True,
             text=True,
         )

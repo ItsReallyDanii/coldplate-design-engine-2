@@ -1,10 +1,7 @@
 """Tests for Stage 3 I/O and candidate loading."""
 
 import os
-import sys
 import csv
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from stage3_geometry import io
 

@@ -6,12 +6,8 @@ exploratory heuristic tier isolation, and strict external Navier-Stokes CHT adap
 
 import csv
 import json
-import os
-import sys
 import numpy as np
 import pytest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stage4_sim import compare as stage4_compare
 from stage5_thermal import cli as stage5_cli, load_cases, compare as stage5_compare
