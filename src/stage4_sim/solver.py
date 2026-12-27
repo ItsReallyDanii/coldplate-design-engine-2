@@ -579,6 +579,13 @@ class _AndersonAccelerator:
         self._dx_hist = []
         self._df_hist = []
 
+    def reset(self) -> None:
+        """Clear stored iterate and residual difference history."""
+        self._x_prev = None
+        self._f_prev = None
+        self._dx_hist.clear()
+        self._df_hist.clear()
+
     def step(
         self,
         x: np.ndarray,
@@ -1019,8 +1026,12 @@ def run_flow_simulation(
         if (friction_model != "laminar_darcy" and n_outer_cap > 1 and has_fluid)
         else None
     )
+    inexact_cg_ceiling = 1e-6 if anderson is not None else 1e-4
+    inexact_cg_scale = 1e-2 if anderson is not None else 3e-4
     prev_outer_residual: Optional[float] = None
-    prev_inner_tol = max(tol, 1e-4)
+    prev_inner_tol = max(tol, inexact_cg_ceiling)
+    best_outer_residual = float("inf")
+    stall_count = 0
     current_A: Optional[sparse.csr_matrix] = None
     current_rhs: Optional[np.ndarray] = None
 
@@ -1098,15 +1109,18 @@ def run_flow_simulation(
         if has_fluid:
             permeability[fluid_mask] = k_fluid_vals
 
-        # Adaptive inexact CG tolerance bounded above by 1e-4, floored at tol,
-        # and monotonically non-increasing to avoid stalling CG updates.
+        # Adaptive inexact CG tolerance bounded above by 1e-6 when Anderson is active
+        # (1e-4 otherwise), floored at tol, and monotonically non-increasing.
         if use_inexact_cg:
             if prev_outer_residual is None:
                 inner_tol = prev_inner_tol
             else:
                 inner_tol = min(
                     prev_inner_tol,
-                    max(tol, min(1e-4, 3e-4 * prev_outer_residual)),
+                    max(
+                        tol,
+                        min(inexact_cg_ceiling, inexact_cg_scale * prev_outer_residual),
+                    ),
                 )
             prev_inner_tol = inner_tol
         else:
@@ -1182,6 +1196,16 @@ def run_flow_simulation(
                 np.abs(k_eff_target - k_fluid_vals) / np.maximum(k_fluid_vals, 1e-30)
             )
         )
+        if prev_outer_residual is not None and outer_residual >= prev_outer_residual:
+            stall_count += 1
+        elif np.isfinite(outer_residual) and outer_residual < best_outer_residual:
+            stall_count = 0
+        rose_above_best = np.isfinite(best_outer_residual) and (
+            not np.isfinite(outer_residual) or outer_residual > best_outer_residual
+        )
+        if np.isfinite(outer_residual) and outer_residual < best_outer_residual:
+            best_outer_residual = outer_residual
+        stalled = rose_above_best or stall_count >= 2
         prev_outer_residual = outer_residual
 
         if outer_residual <= outer_tol:
@@ -1211,10 +1235,15 @@ def run_flow_simulation(
             break
 
         if outer_iter < n_outer_cap:
-            # Safeguarded Anderson(m=2) in log-permeability space with Picard fallback
+            # Safeguarded Anderson(m=2) in log-permeability space with stall reset and Picard fallback
             log_k_old = np.log(np.maximum(k_fluid_vals, 1e-30))
             log_k_tgt = np.log(np.maximum(k_eff_target, 1e-30))
-            if anderson is not None:
+            if anderson is not None and stalled:
+                anderson.reset()
+                prev_inner_tol = tol
+                stall_count = 0
+                log_k_next = (1.0 - omega) * log_k_old + omega * log_k_tgt
+            elif anderson is not None:
                 log_k_next, _ = anderson.step(log_k_old, log_k_tgt, omega)
             else:
                 log_k_next = (1.0 - omega) * log_k_old + omega * log_k_tgt

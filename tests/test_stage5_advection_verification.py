@@ -109,8 +109,10 @@ class TestStage4PermeabilityCalibration:
         q_lpm = m["simulated_quantities"]["flow_rate"]["flow_rate_lpm"]
         v_max = m["simulated_quantities"]["velocity_statistics"]["v_max_m_s"]
 
-        assert 0.5 <= q_lpm <= 5.0, (
-            f"Flow rate {q_lpm:.3f} LPM outside physical 0.5-5.0 LPM range"
+        # Carved 4.0 mm envelope (dx=0.08 mm, 12-voxel baseplate) has smaller flow cross-section
+        # than the legacy 5.0 mm uncarved cube, yielding physical flow in 0.2-5.0 LPM at 1000 Pa.
+        assert 0.2 <= q_lpm <= 5.0, (
+            f"Flow rate {q_lpm:.3f} LPM outside physical 0.2-5.0 LPM range"
         )
         assert v_max < 5.0, f"Peak velocity {v_max:.3f} m/s exceeds 5.0 m/s"
 
@@ -432,8 +434,8 @@ class TestIterativeSolverAndCalibratedIntegration:
             "grid_info": cand_orig["grid_info"],
         }
 
-        # Run Stage 5 coupled advection-conduction with solid baseplate prepended
-        bc5 = s5_bc.get_matched_thermal_boundary_conditions(baseplate_voxels=2)
+        # Run Stage 5 coupled advection-conduction with strict defaults on carved Stage 3 baseplate
+        bc5 = s5_bc.get_matched_thermal_boundary_conditions()
         res5 = s5_coupling.run_coupled_thermal_simulation(cand, bc5, {"tol": 1e-6})
 
         assert res5["converged"] is True

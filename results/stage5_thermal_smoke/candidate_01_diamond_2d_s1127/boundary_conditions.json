@@ -1,5 +1,6 @@
 {
   "heat_flux_w_m2": 1000000.0,
+  "heated_face": "x_min",
   "inlet_temperature_c": 25.0,
   "ambient_temperature_c": 25.0,
   "wall_bc_type": "adiabatic",
@@ -13,6 +14,9 @@
   "mu_fluid_pa_s": 0.001,
   "use_flow_informed_h": true,
   "h_base_w_m2_k": 1000.0,
+  "h_min_w_m2_k": 10.0,
+  "h_max_w_m2_k": 50000.0,
+  "allow_fluid_on_heated_face": false,
   "bc_label": "MATCHED_THERMAL_BC_V1",
   "description": "Matched thermal boundary conditions for Stage 5"
 }

@@ -3221,3 +3221,183 @@ class TestReynoldsRegimeTurbulenceSelectorAndGate:
         docstring = cht_gate._resolve_reference_candidate_id.__doc__ or ""
         assert "straight_ch_20_d50" in docstring
         assert "straight_ch_10_d50" not in docstring
+
+
+class TestParallelChtGateCandidateExecution:
+    """Verify bounded ProcessPoolExecutor dispatch, 0.0 C parity, and edge-case handling."""
+
+    def test_parallel_max_workers_2_matches_sequential_with_zero_diff_and_order(self):
+        candidates = (
+            "straight_ch_20_d50",
+            "straight_ch_12_d50",
+            "manifold_straight_ch_20_d50",
+        )
+        res_seq = cht_gate.run_matched_power_cht_gate_benchmark(
+            candidates=candidates,
+            coarse_grid=(12, 24, 4),
+            fine_grid=(16, 24, 8),
+            target_pumping_power_w=0.03,
+            max_workers=1,
+        )
+        res_par = cht_gate.run_matched_power_cht_gate_benchmark(
+            candidates=candidates,
+            coarse_grid=(12, 24, 4),
+            fine_grid=(16, 24, 8),
+            target_pumping_power_w=0.03,
+            max_workers=2,
+        )
+
+        assert res_seq["status"] == "COMPLETED"
+        assert res_par["status"] == "COMPLETED"
+        assert [c["candidate_id"] for c in res_seq["candidates"]] == list(candidates)
+        assert [c["candidate_id"] for c in res_par["candidates"]] == list(candidates)
+
+        max_abs_diff_c = 0.0
+        for c_seq, c_par in zip(res_seq["candidates"], res_par["candidates"]):
+            assert c_par["candidate_id"] == c_seq["candidate_id"]
+            assert c_par["W_unseen_k"] == c_seq["W_unseen_k"]
+            for m, t_seq in c_seq["per_map_peak_temperatures_c"].items():
+                max_abs_diff_c = max(
+                    max_abs_diff_c,
+                    abs(c_par["per_map_peak_temperatures_c"][m] - t_seq),
+                )
+            assert c_par["per_map_temperatures_k"] == c_seq["per_map_temperatures_k"]
+
+        assert max_abs_diff_c == 0.0
+        assert res_par["grid_independence"] == res_seq["grid_independence"]
+        assert res_par["candidates"] == res_seq["candidates"]
+        assert res_par["decision"] == res_seq["decision"]
+
+    def test_refined_grid_above_direct_lu_auto_dispatches_and_matches_sequential(
+        self, monkeypatch
+    ):
+        candidates = ("straight_ch_12_d50", "straight_ch_20_d50")
+        pool_invocations = []
+        orig_executor = cht_gate.ProcessPoolExecutor
+
+        def tracking_executor(*args, **kwargs):
+            pool_invocations.append((args, kwargs))
+            return orig_executor(*args, **kwargs)
+
+        monkeypatch.setattr(cht_gate, "ProcessPoolExecutor", tracking_executor)
+
+        res_seq = cht_gate.run_matched_power_cht_gate_benchmark(
+            candidates=candidates,
+            coarse_grid=(16, 24, 8),
+            fine_grid=(32, 64, 12),
+            target_pumping_power_w=0.03,
+            max_workers=1,
+        )
+        assert len(pool_invocations) == 0
+
+        res_auto = cht_gate.run_matched_power_cht_gate_benchmark(
+            candidates=candidates,
+            coarse_grid=(16, 24, 8),
+            fine_grid=(32, 64, 12),
+            target_pumping_power_w=0.03,
+            max_workers=None,
+        )
+
+        # On multi-CPU hosts, refined grid (32*64*12 = 24,576 > DIRECT_LU_MAX_CELLS)
+        # automatically uses ProcessPoolExecutor bounded by candidate & CPU counts.
+        expected_workers = min(len(candidates), cht_gate.os.cpu_count() or 1)
+        if expected_workers > 1:
+            assert len(pool_invocations) == 1
+            assert pool_invocations[0][1]["max_workers"] == expected_workers
+            assert (
+                pool_invocations[0][1]["initializer"] is cht_gate._init_cht_gate_worker
+            )
+
+        assert [c["candidate_id"] for c in res_auto["candidates"]] == list(candidates)
+        max_abs_diff_c = 0.0
+        for c_seq, c_auto in zip(res_seq["candidates"], res_auto["candidates"]):
+            for m, t_seq in c_seq["per_map_peak_temperatures_c"].items():
+                max_abs_diff_c = max(
+                    max_abs_diff_c,
+                    abs(c_auto["per_map_peak_temperatures_c"][m] - t_seq),
+                )
+        assert max_abs_diff_c == 0.0
+        assert res_auto["grid_independence"] == res_seq["grid_independence"]
+        assert res_auto["candidates"] == res_seq["candidates"]
+        assert res_auto["decision"] == res_seq["decision"]
+
+    def test_small_grid_default_and_single_candidate_stay_in_process(self, monkeypatch):
+        def fail_if_pool_called(*args, **kwargs):
+            raise AssertionError("ProcessPoolExecutor should not be invoked")
+
+        monkeypatch.setattr(cht_gate, "ProcessPoolExecutor", fail_if_pool_called)
+
+        # Small direct-LU grid (<= DIRECT_LU_MAX_CELLS) with max_workers=None stays in-process
+        res_small = cht_gate.run_matched_power_cht_gate_benchmark(
+            candidates=("straight_ch_12_d50", "straight_ch_20_d50"),
+            coarse_grid=(12, 24, 4),
+            fine_grid=(16, 24, 8),
+            target_pumping_power_w=0.03,
+        )
+        assert res_small["status"] == "COMPLETED"
+        assert len(res_small["candidates"]) == 2
+
+        # Single candidate stays in-process even when max_workers > 1
+        res_single = cht_gate.run_matched_power_cht_gate_benchmark(
+            candidates=("straight_ch_20_d50",),
+            coarse_grid=(12, 24, 4),
+            fine_grid=(16, 24, 8),
+            target_pumping_power_w=0.03,
+            max_workers=4,
+        )
+        assert res_single["status"] == "COMPLETED"
+        assert len(res_single["candidates"]) == 1
+
+    @pytest.mark.parametrize("bad_workers", [0, -1, -4, False, True])
+    def test_invalid_max_workers_raises_value_error(self, bad_workers):
+        with pytest.raises(ValueError, match="max_workers"):
+            cht_gate.run_matched_power_cht_gate_benchmark(
+                candidates=("straight_ch_12_d50", "straight_ch_20_d50"),
+                coarse_grid=(12, 24, 4),
+                fine_grid=(16, 24, 8),
+                max_workers=bad_workers,
+            )
+
+    @pytest.mark.parametrize("exc_cls", [PermissionError, OSError])
+    def test_process_pool_restricted_env_falls_back_sequentially(
+        self, monkeypatch, exc_cls
+    ):
+        candidates = ("straight_ch_12_d50", "straight_ch_20_d50")
+        res_seq = cht_gate.run_matched_power_cht_gate_benchmark(
+            candidates=candidates,
+            coarse_grid=(12, 24, 4),
+            fine_grid=(16, 24, 8),
+            target_pumping_power_w=0.03,
+            max_workers=1,
+        )
+
+        def raising_executor(*args, **kwargs):
+            raise exc_cls("ProcessPoolExecutor blocked in restricted sandbox")
+
+        monkeypatch.setattr(cht_gate, "ProcessPoolExecutor", raising_executor)
+        res_fallback = cht_gate.run_matched_power_cht_gate_benchmark(
+            candidates=candidates,
+            coarse_grid=(12, 24, 4),
+            fine_grid=(16, 24, 8),
+            target_pumping_power_w=0.03,
+            max_workers=2,
+        )
+
+        assert res_fallback["status"] == "COMPLETED"
+        assert res_fallback["grid_independence"] == res_seq["grid_independence"]
+        assert res_fallback["candidates"] == res_seq["candidates"]
+        assert res_fallback["decision"] == res_seq["decision"]
+
+    def test_worker_initializer_sets_single_thread_blas_env_vars(self, monkeypatch):
+        for var in cht_gate._WORKER_BLAS_ENV_VARS:
+            monkeypatch.setenv(var, "8")
+
+        cht_gate._init_cht_gate_worker()
+
+        for var in (
+            "OMP_NUM_THREADS",
+            "OPENBLAS_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "NUMEXPR_NUM_THREADS",
+        ):
+            assert cht_gate.os.environ[var] == "1"

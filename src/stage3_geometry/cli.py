@@ -36,6 +36,9 @@ def _run_promotion_pipeline(
     write_validation_report: bool,
     completion_label: str,
     log_summary_path: bool,
+    baseplate_voxels=None,
+    baseplate_thickness_mm=None,
+    top_cap_voxels=None,
 ):
     """Execute the shared Stage 3 promotion, validation, export, and provenance pipeline."""
     io.ensure_output_dir(output_dir)
@@ -49,8 +52,26 @@ def _run_promotion_pipeline(
     for candidate in selected:
         print(f"\n--- Candidate {candidate['rank']}: {candidate['family']} ---")
 
+        # Thread envelope parameters via a shallow copy of candidate['params'] so
+        # callers (and tests monkeypatching promote_candidate_to_3d(candidate, height_mm, resolution))
+        # remain fully compatible without mutating the input candidate.
+        cand_for_promote = dict(candidate)
+        cand_params = dict(candidate.get("params", {}))
+        if voxel_size_mm is not None and cand_params.get("voxel_size_mm") is None:
+            cand_params["voxel_size_mm"] = voxel_size_mm
+        if baseplate_voxels is not None and cand_params.get("baseplate_voxels") is None:
+            cand_params["baseplate_voxels"] = baseplate_voxels
+        elif (
+            baseplate_thickness_mm is not None
+            and cand_params.get("baseplate_thickness_mm") is None
+        ):
+            cand_params["baseplate_thickness_mm"] = baseplate_thickness_mm
+        if top_cap_voxels is not None and cand_params.get("top_cap_voxels") is None:
+            cand_params["top_cap_voxels"] = top_cap_voxels
+        cand_for_promote["params"] = cand_params
+
         volume, metadata, error = promote.promote_candidate_to_3d(
-            candidate,
+            cand_for_promote,
             height_mm=height_mm,
             resolution=resolution,
         )
@@ -165,7 +186,11 @@ def run_smoke(args):
     config = {
         "resolution": smoke_cfg["resolution"],  # Remediation: 20 (was 50)
         "height_mm": smoke_cfg["height_mm"],
-        "voxel_size_mm": smoke_cfg["voxel_size_mm"],  # Remediation: 0.25mm (was 0.1mm)
+        "voxel_size_mm": smoke_cfg["voxel_size_mm"],
+        "baseplate_voxels": smoke_cfg["baseplate_voxels"],
+        "baseplate_thickness_mm": smoke_cfg["baseplate_thickness_mm"],
+        "top_cap_voxels": smoke_cfg["top_cap_voxels"],
+        "envelope_size_mm": smoke_cfg["envelope_size_mm"],
         "top_k": 2,
         "source_file": stage2_results,
         "remediation": geom_config.get_remediation_info(),  # Provenance tracking
@@ -178,6 +203,9 @@ def run_smoke(args):
         height_mm=config["height_mm"],
         resolution=config["resolution"],
         voxel_size_mm=config["voxel_size_mm"],
+        baseplate_voxels=config["baseplate_voxels"],
+        baseplate_thickness_mm=config["baseplate_thickness_mm"],
+        top_cap_voxels=config["top_cap_voxels"],
         log_porosity=True,
         log_validation_errors=True,
         write_validation_report=False,
@@ -213,6 +241,12 @@ def run_promote(args):
     resolution = config.get("resolution", full_cfg["resolution"])
     height_mm = config.get("height_mm", full_cfg["height_mm"])
     voxel_size_mm = config.get("voxel_size_mm", full_cfg["voxel_size_mm"])
+    baseplate_voxels = config.get("baseplate_voxels", None)
+    baseplate_thickness_mm = config.get(
+        "baseplate_thickness_mm",
+        None if baseplate_voxels is not None else full_cfg["baseplate_thickness_mm"],
+    )
+    top_cap_voxels = config.get("top_cap_voxels", full_cfg["top_cap_voxels"])
 
     if "remediation" not in config:
         config["remediation"] = geom_config.get_remediation_info()
@@ -225,6 +259,9 @@ def run_promote(args):
         height_mm=height_mm,
         resolution=resolution,
         voxel_size_mm=voxel_size_mm,
+        baseplate_voxels=baseplate_voxels,
+        baseplate_thickness_mm=baseplate_thickness_mm,
+        top_cap_voxels=top_cap_voxels,
         log_porosity=False,
         log_validation_errors=False,
         write_validation_report=True,

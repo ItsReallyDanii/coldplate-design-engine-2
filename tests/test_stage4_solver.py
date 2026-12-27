@@ -795,7 +795,7 @@ class TestReusableCsrInexactCgAndAnderson:
         np.testing.assert_allclose(x_cur, x_star, rtol=1e-10, atol=1e-10)
 
     def test_inexact_cg_runs_final_full_tol_polish_on_convergence(self, monkeypatch):
-        """Converged multi-iteration turbulent CG solve runs a final warm-started polish at full tol."""
+        """Converged multi-iteration turbulent CG solve caps Anderson inexact CG at 1e-6 and polishes at tol."""
         vol = TestWarmStartedSpdCg._create_24_cube_channel()
         grid = mesh_or_grid.setup_simulation_grid(vol, voxel_size_mm=0.25)
         bc = boundary_conditions.get_matched_boundary_conditions(
@@ -811,18 +811,191 @@ class TestReusableCsrInexactCgAndAnderson:
             return orig_cg(*args, **kwargs)
 
         monkeypatch.setattr(solver.splinalg, "cg", _spy_cg)
-        tol = 1e-6
+        tol = 1e-8
         res = solver.run_flow_simulation(
             grid, bc, solver_params={"tol": tol, "direct_threshold": 1000}
         )
 
         assert res["converged"] is True
         assert res["outer_iterations"] > 1
-        # Intermediate solves used relaxed tolerances (> tol) bounded above by 1e-4
+        # Intermediate solves used relaxed tolerances (> tol) bounded above by 1e-6 under Anderson
         assert any(r > tol for r in recorded_rtols[:-1])
-        assert all(r <= 1e-4 + 1e-15 for r in recorded_rtols)
+        assert all(r <= 1e-6 + 1e-15 for r in recorded_rtols)
         # Final solve (either converged step or polish) ran at exact full tol
         assert recorded_rtols[-1] == pytest.approx(tol, rel=0.0, abs=1e-15)
+
+    def test_anderson_accelerator_reset_clears_history_and_restarts(self):
+        """_AndersonAccelerator.reset() clears secant history and falls back to Picard on the next step."""
+        omega = 0.5
+        aa = solver._AndersonAccelerator(m=2)
+        target_offset = np.array([1.0, -0.5, 0.25])
+        x_cur = np.array([2.0, -3.0, 1.5])
+
+        used_flags = []
+        for _ in range(3):
+            g_cur = 0.4 * x_cur + target_offset
+            x_cur, used = aa.step(x_cur, g_cur, omega)
+            used_flags.append(used)
+
+        assert used_flags[0] is False
+        assert any(used_flags[1:])
+        assert aa._x_prev is not None
+        assert aa._f_prev is not None
+        assert len(aa._dx_hist) > 0
+        assert len(aa._df_hist) > 0
+
+        aa.reset()
+        assert aa._x_prev is None
+        assert aa._f_prev is None
+        assert aa._dx_hist == []
+        assert aa._df_hist == []
+
+        # Immediate post-reset step must take damped Picard and rebuild history cleanly
+        x_restart = np.array([-1.0, 2.5, -0.5])
+        g_restart = 0.4 * x_restart + target_offset
+        x_after_reset, used_after_reset = aa.step(x_restart, g_restart, omega)
+        assert used_after_reset is False
+        np.testing.assert_allclose(
+            x_after_reset, x_restart + omega * (g_restart - x_restart)
+        )
+
+        # Subsequent steps resume Anderson acceleration and converge to the fixed point
+        x_cur = x_after_reset
+        used_again = False
+        for _ in range(5):
+            g_cur = 0.4 * x_cur + target_offset
+            x_cur, used = aa.step(x_cur, g_cur, omega)
+            used_again = used_again or used
+        assert used_again is True
+        np.testing.assert_allclose(x_cur, target_offset / 0.6, rtol=1e-10, atol=1e-10)
+
+    @pytest.mark.parametrize(
+        "residual_schedule,expected_reset_iter",
+        [
+            # Rises above best_outer_residual on iter 2 -> immediate reset + Picard + tol tightening
+            ([0.5, 0.6, 0.0], 2),
+            # Flat plateau for 2 consecutive non-decreasing steps (2x is IEEE-754 exact) -> reset on iter 3
+            ([1.0, 1.0, 1.0, 0.0], 3),
+        ],
+    )
+    def test_anderson_stall_reset_tightens_inner_tol_and_takes_picard(
+        self, monkeypatch, residual_schedule, expected_reset_iter
+    ):
+        """Stalling or rising outer_residual resets Anderson, locks inner_tol=tol, and takes Picard."""
+        vol = np.ones((12, 12, 12), dtype=np.uint8)
+        grid = mesh_or_grid.setup_simulation_grid(vol, voxel_size_mm=0.5)
+        bc = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=1000.0,
+            friction_model="turbulent_dw",
+        )
+
+        tol = 1e-8
+        omega = 0.5
+        k_lam = float(grid["k_fluid_m2"])
+        n_fluid = int(np.sum(grid["fluid_mask"]))
+
+        # Track k_fluid_vals seen via permeability updates and spy on CG/Anderson calls
+        recorded_rtols = []
+        reset_iters = []
+        step_iters = []
+        iter_state = {"k_cur": np.full(n_fluid, k_lam, dtype=np.float64), "idx": 0}
+
+        orig_cg = solver.splinalg.cg
+        orig_reset = solver._AndersonAccelerator.reset
+        orig_step = solver._AndersonAccelerator.step
+
+        def _spy_cg(*args, **kwargs):
+            recorded_rtols.append(float(kwargs.get("rtol", 0.0)))
+            return orig_cg(*args, **kwargs)
+
+        def _spy_reset(self):
+            reset_iters.append(iter_state["idx"])
+            return orig_reset(self)
+
+        def _spy_step(self, x, g, om):
+            step_iters.append(iter_state["idx"])
+            x_next, used = orig_step(self, x, g, om)
+            iter_state["k_cur"] = np.exp(x_next)
+            return x_next, used
+
+        def _fake_k_eff(**kwargs):
+            idx = iter_state["idx"]
+            iter_state["idx"] += 1
+            rel_err = residual_schedule[min(idx, len(residual_schedule) - 1)]
+            # Return target with exact relative difference rel_err from current k_fluid_vals
+            k_cur = iter_state["k_cur"]
+            k_tgt = k_cur * (1.0 + rel_err)
+            if idx + 1 == expected_reset_iter:
+                # Mirror damped Picard update that run_flow_simulation will take on stall
+                log_k_next = (1.0 - omega) * np.log(k_cur) + omega * np.log(k_tgt)
+                iter_state["k_cur"] = np.exp(log_k_next)
+            return k_tgt
+
+        monkeypatch.setattr(solver.splinalg, "cg", _spy_cg)
+        monkeypatch.setattr(solver._AndersonAccelerator, "reset", _spy_reset)
+        monkeypatch.setattr(solver._AndersonAccelerator, "step", _spy_step)
+        monkeypatch.setattr(
+            mesh_or_grid, "compute_effective_turbulent_permeability", _fake_k_eff
+        )
+
+        res = solver.run_flow_simulation(
+            grid,
+            bc,
+            solver_params={
+                "tol": tol,
+                "omega": omega,
+                "direct_threshold": 1000,
+                "max_outer_iter": 10,
+            },
+        )
+
+        assert res["converged"] is True
+        assert reset_iters == [expected_reset_iter]
+        # Anderson.step must be skipped on the stalled iteration (damped Picard taken instead)
+        assert expected_reset_iter not in step_iters
+        # Before stall, inexact CG ran at 1e-6 (> tol); after stall reset, CG tightened to exact tol
+        assert recorded_rtols[0] == pytest.approx(1e-6, rel=0.0, abs=1e-15)
+        assert recorded_rtols[expected_reset_iter] == pytest.approx(
+            tol, rel=0.0, abs=1e-15
+        )
+
+    @pytest.mark.parametrize(
+        "candidate_id,periods,geom_type",
+        [
+            ("primitive_p4_t00", 4.0, "tpms_primitive"),
+            ("gyroid_p3_t00", 3.0, "tpms_gyroid"),
+        ],
+    )
+    @pytest.mark.parametrize("target_power_w", [0.03, 0.15])
+    def test_tpms_turbulent_convergence_within_outer_iteration_budget(
+        self, candidate_id, periods, geom_type, target_power_w
+    ):
+        """Tortuous TPMS geometries on (8, 40, 40) 0.5 mm domain converge reliably in <= 15 outer iterations."""
+        x = (np.arange(8) + 0.5) * 0.5
+        y = (np.arange(40) + 0.5) * 0.5
+        z = (np.arange(40) + 0.5) * 0.5
+        xx, yy, zz = np.meshgrid(x, y, z, indexing="ij")
+        k = 2.0 * np.pi * periods / 20.0
+        if candidate_id == "primitive_p4_t00":
+            phi = np.cos(k * xx) + np.cos(k * yy) + np.cos(k * zz)
+        else:
+            phi = (
+                np.sin(k * xx) * np.cos(k * yy)
+                + np.sin(k * yy) * np.cos(k * zz)
+                + np.sin(k * zz) * np.cos(k * xx)
+            )
+        vol = (phi > 0.0).astype(np.uint8)
+        grid = mesh_or_grid.setup_simulation_grid(
+            vol, voxel_size_mm=0.5, geometry_metadata={"type": geom_type}
+        )
+        bc = boundary_conditions.get_equal_pumping_power_boundary_conditions(
+            target_pumping_power_w=target_power_w,
+            friction_model="turbulent_dw",
+        )
+        res = solver.run_flow_simulation(grid, bc)
+
+        assert res["converged"] is True
+        assert res["outer_iterations"] <= 15
 
     def test_reusable_csr_skipped_for_laminar_small_and_empty_interior(
         self, monkeypatch

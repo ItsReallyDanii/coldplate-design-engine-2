@@ -15,26 +15,26 @@
 - Std: 0.00 Pa
 
 ## Flow Rate (SIMULATED)
-- Best: candidate_02_diamond_2d_s1045 = 14.8610 mL/s
-- Worst: 14.1036 mL/s
-- Mean: 14.4823 mL/s
-- Std: 0.3787 mL/s
+- Best: candidate_02_diamond_2d_s1045 = 12.6036 mL/s
+- Worst: 11.9773 mL/s
+- Mean: 12.2904 mL/s
+- Std: 0.3132 mL/s
 
 ## Hydraulic Resistance (SIMULATED)
-- Best: candidate_02_diamond_2d_s1045 = 6.73e+07 Pa·s/m³
-- Worst: 7.09e+07 Pa·s/m³
-- Mean: 6.91e+07 Pa·s/m³
-- Std: 1.81e+06 Pa·s/m³
+- Best: candidate_02_diamond_2d_s1045 = 7.93e+07 Pa·s/m³
+- Worst: 8.35e+07 Pa·s/m³
+- Mean: 8.14e+07 Pa·s/m³
+- Std: 2.07e+06 Pa·s/m³
 
 ## Hydraulic Pumping Power (SIMULATED)
-- Min: 0.014104 W
-- Max: 0.014861 W
-- Mean: 0.014482 W
-- Std: 0.000379 W
+- Min: 0.011977 W
+- Max: 0.012604 W
+- Mean: 0.012290 W
+- Std: 0.000313 W
 
 ## Porosity (GEOMETRIC)
-- Mean: 0.560
-- Std: 0.004
+- Mean: 0.426
+- Std: 0.003
 
 ## Quantity Labels
 - **SIMULATED**: Computed from actual flow solver

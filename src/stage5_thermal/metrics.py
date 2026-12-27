@@ -8,6 +8,8 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 
+from ._pressure_cap import extract_candidate_pressure_cap_status
+
 
 def _compute_total_heat_input_w(
     volume_shape: tuple, voxel_size_mm: float, boundary_conditions: Dict[str, Any]
@@ -373,36 +375,7 @@ def compute_all_thermal_metrics(
 
     # Carry forward pressure-cap feasibility status from Stage 4
     s4_solver_info = candidate.get("solver_info", {})
-    s4_scaling = (
-        s4_solver_info.get("pumping_power_scaling", {})
-        if isinstance(s4_solver_info, dict)
-        else {}
-    )
-    if not isinstance(s4_scaling, dict):
-        s4_scaling = {}
-    max_dp_pa = candidate.get(
-        "max_pressure_drop_pa", s4_scaling.get("max_pressure_drop_pa")
-    )
-    if max_dp_pa is None:
-        max_dp_pa = flow_simulated.get("pressure_drop", {}).get("max_pressure_drop_pa")
-    if max_dp_pa is not None:
-        max_dp_pa = float(max_dp_pa)
-    raw_exceeds = candidate.get(
-        "exceeds_max_pressure_drop",
-        s4_scaling.get(
-            "exceeds_max_pressure_drop",
-            flow_simulated.get("pressure_drop", {}).get("exceeds_max_pressure_drop"),
-        ),
-    )
-    raw_feasible = candidate.get(
-        "pressure_cap_feasible",
-        s4_scaling.get(
-            "pressure_cap_feasible",
-            flow_simulated.get("pressure_drop", {}).get("pressure_cap_feasible"),
-        ),
-    )
-    exceeds_max_dp = bool((raw_exceeds is True) or (raw_feasible is False))
-    pressure_cap_feasible = not exceeds_max_dp
+    cap_status = extract_candidate_pressure_cap_status(candidate)
 
     return {
         "thermal_simulated_quantities": {
@@ -421,17 +394,26 @@ def compute_all_thermal_metrics(
             "flow_converged": s4_solver_info.get("converged", False)
             if isinstance(s4_solver_info, dict)
             else False,
-            "max_pressure_drop_pa": max_dp_pa,
-            "exceeds_max_pressure_drop": exceeds_max_dp,
-            "pressure_cap_feasible": pressure_cap_feasible,
+            "max_pressure_drop_pa": cap_status["max_pressure_drop_pa"],
+            "exceeds_max_pressure_drop": cap_status["exceeds_max_pressure_drop"],
+            "pressure_cap_feasible": cap_status["pressure_cap_feasible"],
             "heated_face_fluid_frac": thermal_result.get("heated_face_fluid_frac"),
+            "existing_baseplate_voxels": thermal_result.get(
+                "existing_baseplate_voxels", 0
+            ),
             "baseplate_voxels_prepended": thermal_result.get(
                 "baseplate_voxels_prepended", 0
             ),
             "baseplate_thickness_mm": thermal_result.get("baseplate_thickness_mm", 0.0),
+            "total_baseplate_thickness_mm": thermal_result.get(
+                "total_baseplate_thickness_mm", 0.0
+            ),
+            "total_package_height_mm": thermal_result.get("total_package_height_mm"),
+            "envelope_mode": thermal_result.get("envelope_mode"),
             "allow_fluid_on_heated_face": thermal_result.get(
                 "allow_fluid_on_heated_face", False
             ),
             "boundary_warning": thermal_result.get("boundary_warning"),
+            "interfacial_area_scale": thermal_result.get("interfacial_area_scale", 1.0),
         },
     }

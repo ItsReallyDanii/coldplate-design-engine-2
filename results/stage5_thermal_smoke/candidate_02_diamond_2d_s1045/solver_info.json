@@ -1,11 +1,20 @@
 {
   "converged": true,
-  "solve_time_s": 0.32790327072143555,
-  "residual": 0.05467399470388981,
-  "solver": "direct_sparse",
+  "solve_time_s": 0.06836915016174316,
+  "residual": 16403403.267188393,
+  "solver": "bicgstab_jacobi",
   "matrix_shape": [
     8000,
     8000
   ],
-  "matrix_nnz": 53600
+  "matrix_nnz": 53600,
+  "heated_face_fluid_frac": 0.0,
+  "existing_baseplate_voxels": 5,
+  "baseplate_voxels_prepended": 0,
+  "baseplate_thickness_mm": 0.0,
+  "total_baseplate_thickness_mm": 1.0,
+  "total_package_height_mm": 4.0,
+  "envelope_mode": "internal_carved",
+  "allow_fluid_on_heated_face": false,
+  "boundary_warning": null
 }

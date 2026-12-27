@@ -4,20 +4,26 @@
     {
       "candidate_id": "candidate_02_diamond_2d_s1045",
       "thermal_converged": true,
-      "thermal_solve_time_s": 0.32790327072143555,
-      "thermal_resistance_k_w": 11.265617018419787,
-      "T_max_c": 70.06246807367916,
-      "T_mean_c": 29.52302475310927,
-      "T_spread_c": 45.06243910549751
+      "thermal_solve_time_s": 0.06836915016174316,
+      "thermal_resistance_k_w": 1.5754001885044717,
+      "T_max_c": 50.20640301607155,
+      "T_mean_c": 33.290073334654416,
+      "T_spread_c": 25.206402985477755,
+      "T_out_c": 25.22810348494474,
+      "energy_balance_error_pct": 0.005848989335477395,
+      "h_clamped_fraction": 0.0
     },
     {
       "candidate_id": "candidate_01_diamond_2d_s1127",
       "thermal_converged": true,
-      "thermal_solve_time_s": 0.28880786895751953,
-      "thermal_resistance_k_w": 11.265617209376499,
-      "T_max_c": 70.062468837506,
-      "T_mean_c": 29.573489885550835,
-      "T_spread_c": 45.06243895712045
+      "thermal_solve_time_s": 0.07790350914001465,
+      "thermal_resistance_k_w": 1.57022855764765,
+      "T_max_c": 50.1236569223624,
+      "T_mean_c": 33.3258709203359,
+      "T_spread_c": 25.123656895862567,
+      "T_out_c": 25.235187464096864,
+      "energy_balance_error_pct": 0.00573051370058586,
+      "h_clamped_fraction": 0.0
     }
   ]
 }

@@ -506,6 +506,319 @@ class TestThermalSolver:
             assert auto_small_res["uniform"]["converged"] is True
             assert mock_build.call_count == 0
 
+    def test_build_preconditioner_left_scaled_csr_and_near_zero_diag(self):
+        """_build_preconditioner returns left-scaled CSR and keeps scale 1.0 for near-zero diagonals."""
+        from scipy import sparse
+
+        A = sparse.csr_matrix(
+            np.array(
+                [
+                    [4.0, -1.0, 0.0],
+                    [-2.0, 1e-35, 1.0],
+                    [0.0, 3.0, -5.0],
+                ],
+                dtype=np.float64,
+            )
+        )
+        (inv_diag, A_scaled), name = thermal_solver._build_preconditioner(A)
+
+        assert name == "jacobi"
+        assert sparse.isspmatrix_csr(A_scaled)
+        np.testing.assert_allclose(inv_diag, [0.25, 1.0, -0.2], rtol=0.0, atol=1e-15)
+        expected = np.array(
+            [
+                [1.0, -0.25, 0.0],
+                [-2.0, 1e-35, 1.0],
+                [0.0, -0.6, 1.0],
+            ],
+            dtype=np.float64,
+        )
+        np.testing.assert_allclose(A_scaled.toarray(), expected, rtol=0.0, atol=1e-15)
+
+    def test_batch_concurrent_matches_sequential_and_preserves_order(self):
+        """Concurrent multi-map batch solve is deterministic, preserves key order, and matches sequential."""
+        volume, k_field, velocity, bc, h_field, base_maps = (
+            self._create_coupled_test_problem(nx=8, ny=8, nz=8)
+        )
+        ordered_maps = {
+            "z_last": base_maps["linear_gradient"],
+            "a_first": base_maps["uniform"],
+            "m_middle": base_maps["center_hotspot"],
+            "b_second": base_maps["corner_hotspot"],
+        }
+        seq_params = {
+            "method": "bicgstab",
+            "tol": 1e-8,
+            "max_iter": 1000,
+            "max_workers": 1,
+        }
+        par_params = {
+            "method": "bicgstab",
+            "tol": 1e-8,
+            "max_iter": 1000,
+            "max_workers": 4,
+        }
+
+        res_seq = thermal_solver.solve_thermal_fields_batch(
+            volume=volume,
+            thermal_conductivity=k_field,
+            voxel_size_mm=0.1,
+            boundary_conditions=bc,
+            heat_flux_maps=ordered_maps,
+            convective_coefficient=h_field,
+            solver_params=seq_params,
+            velocity=velocity,
+        )
+        res_par_1 = thermal_solver.solve_thermal_fields_batch(
+            volume=volume,
+            thermal_conductivity=k_field,
+            voxel_size_mm=0.1,
+            boundary_conditions=bc,
+            heat_flux_maps=ordered_maps,
+            convective_coefficient=h_field,
+            solver_params=par_params,
+            velocity=velocity,
+        )
+        res_par_2 = thermal_solver.solve_thermal_fields_batch(
+            volume=volume,
+            thermal_conductivity=k_field,
+            voxel_size_mm=0.1,
+            boundary_conditions=bc,
+            heat_flux_maps=ordered_maps,
+            convective_coefficient=h_field,
+            solver_params=par_params,
+            velocity=velocity,
+        )
+
+        assert list(res_par_1.keys()) == list(ordered_maps.keys())
+        assert list(res_par_2.keys()) == list(ordered_maps.keys())
+        for map_id in ordered_maps:
+            assert res_par_1[map_id]["converged"] is True
+            assert res_par_1[map_id]["solver"] == "bicgstab_jacobi"
+            assert np.isfinite(res_par_1[map_id]["residual"])
+            np.testing.assert_allclose(
+                res_par_1[map_id]["temperature"],
+                res_seq[map_id]["temperature"],
+                rtol=0.0,
+                atol=1e-12,
+            )
+            np.testing.assert_allclose(
+                res_par_1[map_id]["temperature"],
+                res_par_2[map_id]["temperature"],
+                rtol=0.0,
+                atol=1e-12,
+            )
+
+    def test_batch_concurrent_spilu_fallback_builds_once_and_skips_tier1_when_cached(
+        self,
+    ):
+        """Simultaneous fallback across threads builds spilu once, and cached M_ilu skips Tier 1 Jacobi."""
+        import threading
+        from unittest.mock import patch
+
+        volume, k_field, velocity, bc, h_field, heat_flux_maps = (
+            self._create_coupled_test_problem(nx=12, ny=12, nz=20)
+        )
+        solver_params = {
+            "method": "bicgstab",
+            "tol": 1e-8,
+            "max_iter": 2,
+            "max_workers": 4,
+        }
+
+        # Synchronize all 4 worker threads right before Tier 2 spilu check
+        barrier = threading.Barrier(len(heat_flux_maps))
+        orig_gmres = thermal_solver.splinalg.gmres
+
+        def _sync_gmres(mat, b, *args, **kwargs):
+            x, info = orig_gmres(mat, b, *args, **kwargs)
+            if kwargs.get("M") is None:
+                barrier.wait(timeout=10.0)
+            return x, info
+
+        with patch.object(
+            thermal_solver.splinalg, "gmres", side_effect=_sync_gmres
+        ), patch.object(
+            thermal_solver.splinalg, "spilu", wraps=thermal_solver.splinalg.spilu
+        ) as mock_spilu:
+            batch_results = thermal_solver.solve_thermal_fields_batch(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=bc,
+                heat_flux_maps=heat_flux_maps,
+                convective_coefficient=h_field,
+                solver_params=solver_params,
+                velocity=velocity,
+            )
+            assert mock_spilu.call_count == 1
+
+        assert list(batch_results.keys()) == list(heat_flux_maps.keys())
+        for map_id, flux_map in heat_flux_maps.items():
+            assert batch_results[map_id]["converged"] is True
+            assert batch_results[map_id]["solver"] in (
+                "bicgstab_spilu",
+                "gmres_spilu",
+                "direct_sparse_fallback",
+            )
+            map_bc = dict(bc)
+            map_bc["heat_flux_map_w_m2"] = flux_map
+            res_single = thermal_solver.solve_thermal_field(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=map_bc,
+                convective_coefficient=h_field,
+                solver_params={"method": "bicgstab", "tol": 1e-8, "max_iter": 2},
+                velocity=velocity,
+            )
+            np.testing.assert_allclose(
+                batch_results[map_id]["temperature"],
+                res_single["temperature"],
+                rtol=0.0,
+                atol=1e-12,
+            )
+
+        # Verify a pre-populated ilu_cache['M_ilu'] skips Tier 1 Jacobi completely
+        ctx = thermal_solver._prepare_thermal_solve_context(
+            volume=volume,
+            thermal_conductivity=k_field,
+            voxel_size_mm=0.1,
+            boundary_conditions=bc,
+            convective_coefficient=h_field,
+            solver_params={"method": "bicgstab", "tol": 1e-8, "max_iter": 2},
+            velocity=velocity,
+            zero_flux_base=False,
+        )
+        A = ctx["A"]
+        rhs = ctx["rhs"]
+        x0 = np.full(ctx["fluid"].size, ctx["T_inlet"], dtype=np.float64)
+        precond = thermal_solver._build_preconditioner(A)
+        M_ilu = thermal_solver._build_spilu_preconditioner(A, thread_safe=True)
+        assert M_ilu is not None
+        ilu_cache = {"lock": threading.Lock(), "M_ilu": M_ilu}
+
+        bicgstab_Ms = []
+        orig_bicgstab = thermal_solver.splinalg.bicgstab
+
+        def _record_bicgstab(mat, b, *args, **kwargs):
+            bicgstab_Ms.append(kwargs.get("M"))
+            return orig_bicgstab(mat, b, *args, **kwargs)
+
+        with patch.object(
+            thermal_solver.splinalg, "bicgstab", side_effect=_record_bicgstab
+        ):
+            _, ok, used_solver, _ = thermal_solver._solve_linear_system(
+                A,
+                rhs,
+                x0,
+                solver_method="bicgstab",
+                tol=1e-8,
+                max_iter=200,
+                preconditioner=precond,
+                ilu_cache=ilu_cache,
+            )
+        assert ok is True
+        assert used_solver == "bicgstab_spilu"
+        assert bicgstab_Ms == [M_ilu]
+
+    def test_batch_concurrent_spilu_failure_caches_none_once(self):
+        """Simultaneous spilu failure across worker threads calls spilu once and falls back to direct."""
+        import threading
+        from unittest.mock import patch
+
+        volume, k_field, velocity, bc, h_field, heat_flux_maps = (
+            self._create_coupled_test_problem(nx=12, ny=12, nz=20)
+        )
+        solver_params = {
+            "method": "bicgstab",
+            "tol": 1e-8,
+            "max_iter": 2,
+            "max_workers": 4,
+        }
+
+        barrier = threading.Barrier(len(heat_flux_maps))
+        orig_gmres = thermal_solver.splinalg.gmres
+
+        def _sync_gmres(mat, b, *args, **kwargs):
+            x, info = orig_gmres(mat, b, *args, **kwargs)
+            if kwargs.get("M") is None:
+                barrier.wait(timeout=10.0)
+            return x, info
+
+        with patch.object(
+            thermal_solver.splinalg, "gmres", side_effect=_sync_gmres
+        ), patch.object(
+            thermal_solver.splinalg, "spilu", side_effect=RuntimeError("spilu failed")
+        ) as mock_spilu:
+            batch_results = thermal_solver.solve_thermal_fields_batch(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=bc,
+                heat_flux_maps=heat_flux_maps,
+                convective_coefficient=h_field,
+                solver_params=solver_params,
+                velocity=velocity,
+            )
+            assert mock_spilu.call_count == 1
+
+        for map_id in heat_flux_maps:
+            assert batch_results[map_id]["converged"] is True
+            assert batch_results[map_id]["solver"] == "direct_sparse_fallback"
+
+    def test_batch_single_map_and_direct_paths_stay_sequential(self):
+        """Single-map, max_workers=1, and direct-LU batches do not spawn ThreadPoolExecutor."""
+        from unittest.mock import patch
+
+        volume, k_field, velocity, bc, h_field, heat_flux_maps = (
+            self._create_coupled_test_problem(nx=8, ny=8, nz=8)
+        )
+
+        with patch.object(
+            thermal_solver.concurrent.futures,
+            "ThreadPoolExecutor",
+            side_effect=AssertionError("ThreadPoolExecutor should not be used"),
+        ):
+            # Single-map iterative batch
+            res_single_map = thermal_solver.solve_thermal_fields_batch(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=bc,
+                heat_flux_maps={"uniform": heat_flux_maps["uniform"]},
+                convective_coefficient=h_field,
+                solver_params={"method": "bicgstab", "tol": 1e-6, "max_workers": 4},
+                velocity=velocity,
+            )
+            assert res_single_map["uniform"]["converged"] is True
+
+            # Explicit max_workers=1 multi-map iterative batch
+            res_mw1 = thermal_solver.solve_thermal_fields_batch(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=bc,
+                heat_flux_maps=heat_flux_maps,
+                convective_coefficient=h_field,
+                solver_params={"method": "bicgstab", "tol": 1e-6, "max_workers": 1},
+                velocity=velocity,
+            )
+            assert all(r["converged"] for r in res_mw1.values())
+
+            # Direct-LU multi-map batch
+            res_direct = thermal_solver.solve_thermal_fields_batch(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=bc,
+                heat_flux_maps=heat_flux_maps,
+                convective_coefficient=h_field,
+                solver_params={"method": "direct", "tol": 1e-6, "max_workers": 4},
+                velocity=velocity,
+            )
+            assert all(r["converged"] for r in res_direct.values())
+
 
 class TestMetrics:
     """Test thermal metrics."""
@@ -675,8 +988,8 @@ class TestIntegration:
 
         candidate = candidates[0]
 
-        # Get boundary conditions with solid baseplate prepended for raw TPMS core
-        bc = bc_module.get_matched_thermal_boundary_conditions(baseplate_voxels=2)
+        # Get strict default boundary conditions (stage4_sim_smoke has internally carved baseplate)
+        bc = bc_module.get_matched_thermal_boundary_conditions()
 
         # Run thermal simulation
         thermal_result = coupling.run_coupled_thermal_simulation(
@@ -685,9 +998,12 @@ class TestIntegration:
 
         assert thermal_result["converged"]
         nx, ny, nz = candidate["geometry"].shape
-        assert thermal_result["temperature"].shape == (nx + 2, ny, nz)
+        assert thermal_result["temperature"].shape == (nx, ny, nz)
         assert thermal_result["heated_face_fluid_frac"] == 0.0
-        assert thermal_result["baseplate_voxels_prepended"] == 2
+        assert thermal_result["baseplate_voxels_prepended"] == 0
+        assert thermal_result["existing_baseplate_voxels"] > 0
+        assert thermal_result["total_package_height_mm"] == pytest.approx(4.0)
+        assert thermal_result["envelope_mode"] == "internal_carved"
 
         # Compute metrics
         cand_metrics = metrics_module.compute_all_thermal_metrics(
@@ -1272,7 +1588,6 @@ class TestUnifiedHotspotSuiteBatch:
                 mode="smoke",
                 heat_flux_mode="hotspot_suite",
                 heat_flux_w_m2=1e6,
-                baseplate_voxels=2,
             )
 
         assert res["status"] == "success"
@@ -1311,7 +1626,6 @@ class TestUnifiedHotspotSuiteBatch:
                 mode="smoke",
                 heat_flux_mode="uniform",
                 heat_flux_w_m2=1e6,
-                baseplate_voxels=2,
             )
         assert res_uni["status"] == "success"
         assert mock_standalone_uni.call_count == 1
