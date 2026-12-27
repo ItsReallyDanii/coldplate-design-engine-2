@@ -5,8 +5,7 @@ Proxy metrics are clearly labeled and limitations documented.
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Any, Callable
-import numpy as np
+from typing import Dict, List, Any
 from stage1_2d.schemas import MetricResult
 
 

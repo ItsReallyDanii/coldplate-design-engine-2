@@ -98,7 +98,6 @@ def main():
     # volume is (nz, ny, nx), values: 1=fluid, 0=solid
     n_total = volume.size
     n_fluid = int(np.sum(volume == 1))
-    n_solid = int(np.sum(volume == 0))
     vol_porosity = n_fluid / n_total
     print(f"  Volume shape: {volume.shape}")
     print(f"  3D porosity (fluid fraction): {vol_porosity:.4f}")

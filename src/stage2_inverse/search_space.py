@@ -5,7 +5,6 @@ Defines parameter bounds and families for optimization.
 
 from dataclasses import dataclass, field
 from typing import Dict, List, Any, Tuple
-from enum import Enum
 from stage1_2d.schemas import BaselineFamily, GridConfig
 
 

@@ -5,7 +5,7 @@ Provenance tracking for Stage 4 simulation.
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 
 from common.provenance import get_git_sha
 

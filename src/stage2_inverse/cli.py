@@ -11,7 +11,7 @@ from stage2_inverse.sampler import RandomSearchSampler
 from stage2_inverse.optimize import GeneticOptimizer
 from stage2_inverse.compare import compare_methods
 from stage2_inverse import io
-from stage2_inverse.provenance import get_git_sha, get_git_status
+from stage2_inverse.provenance import get_git_sha
 
 
 def load_config(config_path: str) -> dict:

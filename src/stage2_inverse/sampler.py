@@ -6,7 +6,7 @@ Provides random search baseline for fair comparison.
 import numpy as np
 from typing import List, Dict, Any, Tuple
 from datetime import datetime, timezone
-from stage1_2d.schemas import BaselineFamily, BaselineParams, GridConfig, EvaluationResult
+from stage1_2d.schemas import BaselineFamily, BaselineParams
 from stage1_2d.generators import generate_baseline_mask
 from stage1_2d.evaluate import evaluate_mask
 from .search_space import Stage2SearchSpace
