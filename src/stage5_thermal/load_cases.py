@@ -807,7 +807,15 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
     
     # Load Stage 4 flow results
     pressure = np.load(os.path.join(cand_dir, 'pressure_field.npy'))
-    velocity = np.load(os.path.join(cand_dir, 'velocity_field.npz'))
+    with np.load(os.path.join(cand_dir, 'velocity_field.npz')) as velocity_npz:
+        velocity_dict = {
+            'vx': velocity_npz['vx'],
+            'vy': velocity_npz['vy'],
+            'vz': velocity_npz['vz'],
+        }
+        for face_key in ('vx_f', 'vy_f', 'vz_f', 'vz_in', 'vz_out'):
+            if face_key in velocity_npz.files:
+                velocity_dict[face_key] = velocity_npz[face_key]
     
     # Load metrics
     with open(os.path.join(cand_dir, 'metrics.json'), 'r') as f:
@@ -859,11 +867,7 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
         'candidate_id': candidate_id,
         'geometry': volume,
         'pressure': pressure,
-        'velocity': {
-            'vx': velocity['vx'],
-            'vy': velocity['vy'],
-            'vz': velocity['vz']
-        },
+        'velocity': velocity_dict,
         'metrics': metrics,
         'provenance': provenance,
         'solver_info': solver_info,
