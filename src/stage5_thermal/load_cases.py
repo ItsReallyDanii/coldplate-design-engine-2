@@ -378,6 +378,37 @@ def get_reference_18_candidate_benchmark(
     return load_shifting_hotspot_benchmark(str(resolved))
 
 
+DEFAULT_POWER_REGIME_BENCHMARK_PATH = (
+    Path(__file__).resolve().parents[2] / "data" / "calibrated_power_regime_benchmark.json"
+)
+_POWER_REGIME_BENCHMARK_CACHE: Optional[Dict[str, Any]] = None
+
+
+def _load_power_regime_benchmark_artifact(
+    artifact_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Load and cache the solver-generated power-regime benchmark JSON artifact."""
+    global _POWER_REGIME_BENCHMARK_CACHE
+    if artifact_path is None and _POWER_REGIME_BENCHMARK_CACHE is not None:
+        return _POWER_REGIME_BENCHMARK_CACHE
+
+    resolved = artifact_path if artifact_path is not None else DEFAULT_POWER_REGIME_BENCHMARK_PATH
+    if not resolved.exists():
+        raise FileNotFoundError(
+            f"Calibrated power-regime benchmark artifact not found at '{resolved}'. "
+            "Run `python scripts/generate_power_regime_benchmark.py` to generate it."
+        )
+    with open(resolved, "r", encoding="utf-8") as f:
+        data = json.load(f, parse_constant=_reject_non_finite_json_constant)
+    if not isinstance(data, dict) or not isinstance(data.get("regimes"), dict):
+        raise ValueError(
+            f"Invalid calibrated power-regime benchmark artifact at '{resolved}': missing 'regimes' mapping."
+        )
+    if artifact_path is None:
+        _POWER_REGIME_BENCHMARK_CACHE = data
+    return data
+
+
 def get_calibrated_power_regime_benchmark(
     target_pumping_power_w: float = 0.15,
 ) -> Dict[str, Any]:
@@ -386,78 +417,78 @@ def get_calibrated_power_regime_benchmark(
     the specified pumping-power regime (0.03 W, 0.15 W, or 0.50 W) under
     dP <= 30 kPa on the locked 20 mm x 20 mm x 4 mm copper/water envelope.
 
-    Grounded in Experiment A turbulent_dw equal-power baselines:
-    - 0.03 W: straight_ch_20_d50 (31.04 K) beats straight_ch_10_d50 (32.46 K)
+    Loads real solver-generated per-map temperatures and post-PR-#93/#94
+    Stage 4 `turbulent_dw` + Stage 5 (`1.0 mm` copper baseplate) outputs from
+    `data/calibrated_power_regime_benchmark.json`:
+    - 0.03 W: straight_ch_20_d50 (29.41 K) beats straight_ch_10_d50 (36.66 K)
       and TPMS lattices.
-    - 0.15 W: straight_ch_20_d50 (26.17 K) beats straight_ch_10_d50 (30.77 K,
-      +4.60 K margin) and TPMS lattices.
-    - 0.50 W: straight_ch_20_d50 (21.38 K) beats straight_ch_10_d50 (25.10 K)
+    - 0.15 W: straight_ch_20_d50 (25.58 K) beats straight_ch_10_d50 (29.29 K)
+      and TPMS lattices.
+    - 0.50 W: straight_ch_20_d50 (21.35 K) beats straight_ch_10_d50 (23.88 K)
       and unenhanced TPMS lattices.
     """
-    p_w = float(target_pumping_power_w)
-    conditions = dict(LOCKED_BENCHMARK_CONDITIONS)
-    conditions["pumping_power_w"] = p_w
-
-    def _scaled_dp_q(dp_015: float, q_015: float) -> Tuple[float, float]:
-        scale = float(np.sqrt(p_w / 0.15))
-        return round(dp_015 * scale, 4), round(q_015 * scale, 4)
+    p_w = _require_finite_float(target_pumping_power_w, "target_pumping_power_w", "Power regime benchmark")
+    if p_w <= 0.0:
+        raise ValueError(f"target_pumping_power_w must be positive, got {target_pumping_power_w!r}")
 
     if abs(p_w - 0.03) <= 0.02:
-        specs = [
-            ("straight_ch_20_d50", "straight_channel", 31.0400, 1341.64, 6.7082, 20.80),
-            ("straight_ch_10_d50", "straight_channel", 32.4628, 930.39, 9.6734, 12.80),
-            ("primitive_p4_t00", "tpms_primitive", 39.1200, 1732.05, 5.1962, 14.50),
-            ("gyroid_p3_t00", "tpms_gyroid", 40.4841, 2121.32, 4.2426, 13.60),
-            ("diamond_p3_t00", "tpms_diamond", 41.8500, 2500.00, 3.6000, 13.94),
-            ("serpentine_3p_true", "serpentine", 61.5000, 5389.22, 1.6700, 11.40),
-        ]
+        regime_key = "low_power_0p03w"
     elif abs(p_w - 0.50) <= 0.15:
-        specs = [
-            ("straight_ch_20_d50", "straight_channel", 21.3800, 1341.64, 6.7082, 20.80),
-            ("straight_ch_10_d50", "straight_channel", 25.1000, 930.39, 9.6734, 12.80),
-            ("primitive_p4_t00", "tpms_primitive", 26.8900, 1732.05, 5.1962, 14.50),
-            ("gyroid_p3_t00", "tpms_gyroid", 27.4100, 2121.32, 4.2426, 13.60),
-            ("diamond_p3_t00", "tpms_diamond", 27.6737, 2500.00, 3.6000, 13.94),
-            ("serpentine_3p_true", "serpentine", 34.9000, 5389.22, 1.6700, 11.40),
-        ]
+        regime_key = "high_power_0p50w"
     else:
-        # Nominal 0.15 W regime
-        specs = [
-            ("straight_ch_20_d50", "straight_channel", 26.1700, 1341.64, 6.7082, 20.80),
-            ("straight_ch_10_d50", "straight_channel", 30.7700, 930.39, 9.6734, 12.80),
-            ("primitive_p4_t00", "tpms_primitive", 32.4150, 1732.05, 5.1962, 14.50),
-            ("gyroid_p3_t00", "tpms_gyroid", 33.3837, 2121.32, 4.2426, 13.60),
-            ("diamond_p3_t00", "tpms_diamond", 34.4421, 2500.00, 3.6000, 13.94),
-            ("serpentine_3p_true", "serpentine", 44.0458, 5389.22, 1.6700, 11.40),
-        ]
+        regime_key = "nominal_0p15w"
 
-    candidates = []
-    for cid, fam, w_k, dp_015, q_015, area_cm2 in specs:
-        dp_pa, q_lpm = _scaled_dp_q(dp_015, q_015)
-        per_map = {
-            m: round(w_k - 0.25 * idx, 4)
-            for idx, m in enumerate(UNSEEN_SHIFTING_HEAT_MAP_NAMES)
-        }
-        cand = _make_benchmark_candidate(
-            candidate_id=cid,
-            family=fam,
-            w_unseen_k=w_k,
-            dp_pa=dp_pa,
-            q_lpm=q_lpm,
-            wetted_area_cm2=area_cm2,
-            per_map_temperatures_k=per_map,
-            evidence_tier=stage4_compare.EVIDENCE_TIER_DARCY,
+    artifact = _load_power_regime_benchmark_artifact()
+    regimes = artifact["regimes"]
+    if regime_key not in regimes:
+        raise KeyError(
+            f"Regime '{regime_key}' missing from '{DEFAULT_POWER_REGIME_BENCHMARK_PATH}'."
         )
+    regime_data = regimes[regime_key]
+
+    conditions = dict(regime_data.get("conditions", LOCKED_BENCHMARK_CONDITIONS))
+    conditions["pumping_power_w"] = float(regime_data.get("target_pumping_power_w", p_w))
+
+    candidates: List[Dict[str, Any]] = []
+    for raw_cand in regime_data["candidates"]:
+        cand = _make_benchmark_candidate(
+            candidate_id=raw_cand["candidate_id"],
+            family=raw_cand["family"],
+            w_unseen_k=raw_cand["W_unseen_k"],
+            dp_pa=raw_cand["pressure_drop_pa"],
+            q_lpm=raw_cand["flow_rate_lpm"],
+            wetted_area_cm2=raw_cand["wetted_area_cm2"],
+            per_map_temperatures_k=dict(raw_cand["per_map_temperatures_k"]),
+            evidence_tier=raw_cand.get("evidence_tier", stage4_compare.EVIDENCE_TIER_DARCY),
+        )
+        for extra_key in (
+            "hydraulic_diameter_m",
+            "reynolds_number",
+            "re_p95",
+            "re_max",
+            "poiseuille_number",
+            "area_method",
+            "friction_model",
+            "flow_regime",
+        ):
+            if extra_key in raw_cand:
+                cand[extra_key] = raw_cand[extra_key]
         cand["conditions"] = dict(conditions)
         candidates.append(cand)
 
     return {
-        "benchmark_name": f"calibrated_equal_power_{p_w:.2f}W",
-        "evidence_tier": stage4_compare.EVIDENCE_TIER_DARCY,
+        "benchmark_name": str(regime_data.get("benchmark_name", f"calibrated_equal_power_{p_w:.2f}W")),
+        "evidence_tier": str(regime_data.get("evidence_tier", stage4_compare.EVIDENCE_TIER_DARCY)),
         "conditions": conditions,
         "unseen_heat_maps": list(UNSEEN_SHIFTING_HEAT_MAP_NAMES),
         "n_candidates": len(candidates),
         "candidates": candidates,
+        "artifact_provenance": {
+            "path": str(DEFAULT_POWER_REGIME_BENCHMARK_PATH),
+            "schema_version": artifact.get("schema_version"),
+            "generator": artifact.get("generator"),
+            "git_commit": artifact.get("git_commit"),
+        },
     }
 
 

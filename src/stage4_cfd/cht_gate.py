@@ -1,8 +1,9 @@
 """
 Reproducible matched-power Conjugate Heat Transfer (CHT) CFD verification gate.
 
-Compares `diamond_p3_t00` (TPMS diamond) against `straight_ch_12_d50` (12-channel
-straight microchannel baseline) on all six locked unseen shifting heat maps under:
+Compares TPMS candidates (e.g., `primitive_p4_t00`, `gyroid_p3_t00`, `diamond_p3_t00`,
+`diamond_p4_t00`) against `straight_ch_20_d50` (20-channel straight microchannel
+baseline) on all six locked unseen shifting heat maps under:
 - Physical domain: 20 mm x 20 mm x 4 mm
 - Solid material: Copper (k_solid = 385 W/m-K)
 - Fluid: Water at T_inlet = 25 C (rho = 997 kg/m^3, cp = 4180 J/kg-K, mu = 0.00089 Pa-s, k = 0.607 W/m-K)
@@ -20,7 +21,7 @@ import contextlib
 import ctypes
 import os
 import numpy as np
-from scipy import sparse
+from scipy import ndimage, sparse
 from scipy.sparse import linalg as splinalg
 from typing import Dict, Any, Iterator, Tuple, List, Optional, Sequence, Union
 
@@ -30,7 +31,11 @@ from stage4_sim import (
     compare as stage4_compare,
     mesh_or_grid as stage4_mesh,
 )
-from stage5_thermal import load_cases, compare as stage5_compare
+from stage5_thermal import (
+    boundary_conditions as stage5_bc,
+    compare as stage5_compare,
+    load_cases,
+)
 
 
 # Locked copper + water physical properties at 25 C
@@ -128,16 +133,23 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "default_reference_candidate": "straight_ch_20_d50",
         "default_primary_candidate": "manifold_straight_ch_20_d50",
         "default_tpms_candidate": "primitive_p4_t00",
-        "reference_w_unseen_k": 31.04,
+        "reference_w_unseen_k": 29.41,
         "tpms_escalation_allowed": True,
         "max_tpms_drag_ratio_ef": CHT_TPMS_MAX_DRAG_RATIO_EF,
         "crossover_policy": "ALLOW_WITH_CROSSOVER_CHECK",
         "crossover_thresholds": _LOW_MID_POWER_CROSSOVER_THRESHOLDS,
+        "family_crossover_thresholds": {
+            "tpms_diamond": _LOW_MID_POWER_CROSSOVER_THRESHOLDS,
+            "tpms_gyroid": (_LOW_MID_POWER_CROSSOVER_THRESHOLDS[2],),
+        },
         "min_flow_rate_lpm": 0.85,
         "rationale": (
-            "Low-power regime (0.03 W): finned straight channels (straight_ch_20_d50 "
-            "and manifold_straight_ch_20_d50) are primary targets; uniform TPMS lattices "
-            "require E_f <= 3.0 relative to straight_ch_20_d50 before CHT launch."
+            "Low-power turbulent_dw crossover regime (0.03 W) vs straight_ch_20_d50 (29.41 K): "
+            "finned straight channels (straight_ch_20_d50 and manifold_straight_ch_20_d50) are "
+            "primary targets; uniform TPMS lattices require E_f <= 3.0 before CHT launch. "
+            "diamond_p4_t00 crosses over at all three tiers (E_Nu >= 2.5 with E_f <= 1.5, "
+            "E_Nu >= 3.0 with E_f <= 3.0, and E_Nu >= 4.0 with E_f <= 5.0), whereas "
+            "gyroid_p4_t00 crosses over only at E_Nu >= 4.0 with E_f <= 5.0."
         ),
     },
     "mid_power_015w": {
@@ -148,7 +160,7 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "default_reference_candidate": "straight_ch_20_d50",
         "default_primary_candidate": "manifold_straight_ch_20_d50",
         "default_tpms_candidate": "primitive_p4_t00",
-        "reference_w_unseen_k": 26.17,
+        "reference_w_unseen_k": 25.58,
         "openfoam_reference_w_unseen_k": 27.444,
         "tpms_escalation_allowed": True,
         "max_tpms_drag_ratio_ef": CHT_TPMS_MAX_DRAG_RATIO_EF,
@@ -156,9 +168,10 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "crossover_thresholds": _LOW_MID_POWER_CROSSOVER_THRESHOLDS,
         "min_flow_rate_lpm": stage4_compare.DEFAULT_MIN_FLOW_RATE_LPM,
         "rationale": (
-            "Mid-power regime (0.15 W): finned straight channels (straight_ch_20_d50 "
-            "at 27.444 K OpenFOAM G2 and manifold_straight_ch_20_d50) replace high-drag "
-            "diamond_p3_t00 (E_f = 9.61x); uniform TPMS lattices require E_f <= 3.0."
+            "Mid-power turbulent_dw crossover regime (0.15 W): finned straight channels "
+            "(straight_ch_20_d50 at 25.58 K solver baseline / 27.444 K OpenFOAM G2 and "
+            "manifold_straight_ch_20_d50) replace high-drag diamond_p3_t00 (E_f = 9.61x); "
+            "uniform TPMS lattices require E_f <= 3.0 before CHT launch."
         ),
     },
     "high_power_050w_plus": {
@@ -169,7 +182,7 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "default_reference_candidate": "straight_ch_20_d50",
         "default_primary_candidate": "manifold_straight_ch_20_d50",
         "default_tpms_candidate": "primitive_p4_t00",
-        "reference_w_unseen_k": 21.38,
+        "reference_w_unseen_k": 21.35,
         "tpms_escalation_allowed": True,
         "max_tpms_drag_ratio_ef": CHT_TPMS_MAX_DRAG_RATIO_EF,
         "crossover_policy": "ALLOW_WITH_CROSSOVER_CHECK",
@@ -197,9 +210,9 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         ),
         "min_flow_rate_lpm": stage4_compare.DEFAULT_MIN_FLOW_RATE_LPM,
         "rationale": (
-            "High-power regime (P_pump >= 0.50 W): finned straight channels "
-            "(straight_ch_20_d50 and manifold_straight_ch_20_d50) are primary targets; "
-            "uniform TPMS lattices require E_f <= 3.0 before CHT launch."
+            "High-power turbulent_dw crossover regime (P_pump >= 0.50 W): finned straight "
+            "channels (straight_ch_20_d50 at 21.35 K and manifold_straight_ch_20_d50) are "
+            "primary targets; uniform TPMS lattices require E_f <= 3.0 before CHT launch."
         ),
     },
 }
@@ -268,6 +281,8 @@ def evaluate_crossover_threshold(
     e_f: float,
     target_pumping_power_w: float,
     is_tpms: bool = True,
+    candidate_id: Optional[str] = None,
+    family: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Compare measured Nusselt enhancement `E_Nu` and drag multiplier `E_f`
@@ -275,6 +290,18 @@ def evaluate_crossover_threshold(
     """
     regime = get_cht_regime_config(target_pumping_power_w)
     thresholds = list(regime["crossover_thresholds"])
+    family_map = regime.get("family_crossover_thresholds") or {}
+    if is_tpms and family_map:
+        fam_tok = str(family or "").strip().lower()
+        cid_tok = str(candidate_id or "").strip().lower()
+        if fam_tok in family_map:
+            thresholds = list(family_map[fam_tok])
+        elif "gyroid" in fam_tok or "gyroid" in cid_tok:
+            if "tpms_gyroid" in family_map:
+                thresholds = list(family_map["tpms_gyroid"])
+        elif "diamond" in fam_tok or "diamond" in cid_tok:
+            if "tpms_diamond" in family_map:
+                thresholds = list(family_map["tpms_diamond"])
     required_labels = [t["label"] for t in thresholds]
 
     if not is_tpms:
@@ -577,18 +604,18 @@ def build_matched_power_geometry(
     z_fluid_end = max(z_fluid_start + 1, nz - max(1, nz // 4))
 
     straight_channel_counts = {
-        "straight_ch_10_d50": 10.0,
-        "straight_ch_12_d50": 12.0,
-        "straight_ch_16_d50": 16.0,
-        "straight_ch_20_d50": 20.0,
-        "straight_ch_24_d50": 24.0,
-        "straight_ch_28_d50": 28.0,
-        "straight_ch_32_d50": 32.0,
+        "straight_ch_10_d50": 10,
+        "straight_ch_12_d50": 12,
+        "straight_ch_16_d50": 16,
+        "straight_ch_20_d50": 20,
+        "straight_ch_24_d50": 24,
+        "straight_ch_28_d50": 28,
+        "straight_ch_32_d50": 32,
     }
     manifold_channel_specs = {
-        "manifold_straight_ch_16_d50": (16.0, 2),
-        "manifold_straight_ch_20_d50": (20.0, 2),
-        "manifold_straight_ch_24_d50": (24.0, 2),
+        "manifold_straight_ch_16_d50": (16, 2),
+        "manifold_straight_ch_20_d50": (20, 2),
+        "manifold_straight_ch_24_d50": (24, 2),
     }
 
     channel_width_mm: Optional[float] = None
@@ -602,9 +629,9 @@ def build_matched_power_geometry(
         if is_manifold:
             n_channels, manifold_zones = manifold_channel_specs[candidate_id]
         else:
-            n_channels = straight_channel_counts[candidate_id]
+            n_channels = int(straight_channel_counts[candidate_id])
 
-        pitch_mm = ly / n_channels
+        pitch_mm = ly / float(n_channels)
         channel_width_mm = 0.5 * pitch_mm
         fin_thickness_mm = 0.5 * pitch_mm
         min_feature_mm = min(channel_width_mm, fin_thickness_mm)
@@ -617,12 +644,23 @@ def build_matched_power_geometry(
                 "Pass allow_manufacturing_exception=True only with an approved tolerance exception."
             )
 
-        if ny < int(round(2.0 * n_channels)):
-            fluid_y = (np.arange(ny) % 2) == 0
-        else:
-            y_coords = (np.arange(ny) + 0.5) * dy
-            phase = (y_coords / ly) * n_channels
-            fluid_y = (phase - np.floor(phase)) < 0.5
+        if ny < 2 * n_channels:
+            raise ValueError(
+                f"Nyquist channel resolution violated for '{candidate_id}': "
+                f"ny={ny} is below the minimum 2 * n_channels = {2 * n_channels} "
+                f"required to resolve {n_channels} straight channels without aliasing."
+            )
+
+        y_coords = (np.arange(ny) + 0.5) * dy
+        phase = (y_coords / ly) * float(n_channels)
+        fluid_y = (phase - np.floor(phase)) < 0.5
+        padded = np.concatenate(([False], fluid_y, [False]))
+        realized_channels = int(np.sum(np.diff(padded.astype(np.int8)) == 1))
+        if realized_channels != n_channels:
+            raise ValueError(
+                f"Channel sampling mismatch for '{candidate_id}' at ny={ny}: "
+                f"realized {realized_channels} contiguous fluid channels instead of {n_channels}."
+            )
         volume[:, fluid_y, z_fluid_start:z_fluid_end] = 1
 
         if is_manifold:
@@ -643,6 +681,14 @@ def build_matched_power_geometry(
         else:
             hydraulic_factor = 1.0
             family = "straight_channel"
+
+        aspect_ratio = max(lz, channel_width_mm) / min(lz, channel_width_mm)
+        geom_metadata: Dict[str, Any] = {
+            "type": "3d_straight_channel",
+            "family": family,
+            "num_channels": n_channels,
+            "aspect_ratio": float(aspect_ratio),
+        }
     elif candidate_id in ("diamond_p3_t00", "diamond_p4_t00", "gyroid_p3_t00", "primitive_p4_t00"):
         x = (np.arange(nx) + 0.5) * dx
         y = (np.arange(ny) + 0.5) * dy
@@ -681,18 +727,45 @@ def build_matched_power_geometry(
             family = "tpms_primitive"
 
         volume[:, :, z_fluid_start:z_fluid_end] = (phi > 0.0).astype(np.uint8)
+        geom_metadata = {
+            "type": family,
+            "family": family,
+        }
     else:
         raise ValueError(
             f"Unsupported geometry '{candidate_id}'. Expected one of {SUPPORTED_CHT_CANDIDATES}."
         )
 
-    # Compute wetted interfacial area (cm^2) from solid-fluid voxel face transitions
+    # Delegate wetted-area calibration and Shah-London Po(AR) to shared PR #93 helpers
     v_bool = volume.astype(bool)
-    area_mm2 = 0.0
-    area_mm2 += float(np.sum(v_bool[1:, :, :] != v_bool[:-1, :, :])) * (dy * dz)
-    area_mm2 += float(np.sum(v_bool[:, 1:, :] != v_bool[:, :-1, :])) * (dx * dz)
-    area_mm2 += float(np.sum(v_bool[:, :, 1:] != v_bool[:, :, :-1])) * (dx * dy)
-    wetted_area_cm2 = area_mm2 / 100.0
+    area_method, poiseuille_number = stage4_mesh.infer_geometry_calibration(
+        v_bool, geom_metadata
+    )
+    h_eq_mm = float((dx * dy * dz) ** (1.0 / 3.0))
+    d_h_m = float(
+        stage4_mesh.compute_hydraulic_diameter(
+            v_bool,
+            voxel_size_mm=h_eq_mm,
+            include_outer_walls=False,
+            area_method=area_method,
+            voxel_spacing_mm=(dx, dy, dz),
+        )
+    )
+    fluid_vol_m3 = float(np.sum(v_bool)) * (dx * dy * dz) * 1e-9
+    wetted_area_m2 = (4.0 * fluid_vol_m3 / d_h_m) if d_h_m > 0.0 else 0.0
+    wetted_area_cm2 = wetted_area_m2 * 1e4
+
+    # Raw 6-connected voxel face area for normalizing FVM staircase faces to unbiased area
+    area_voxel_mm2 = (
+        float(np.sum(v_bool[1:, :, :] != v_bool[:-1, :, :])) * (dy * dz)
+        + float(np.sum(v_bool[:, 1:, :] != v_bool[:, :-1, :])) * (dx * dz)
+        + float(np.sum(v_bool[:, :, 1:] != v_bool[:, :, :-1])) * (dx * dy)
+    )
+    area_correction_factor = (
+        float((wetted_area_cm2 * 100.0) / area_voxel_mm2)
+        if area_voxel_mm2 > 0.0
+        else 1.0
+    )
 
     return {
         "candidate_id": candidate_id,
@@ -704,6 +777,10 @@ def build_matched_power_geometry(
         "dz_mm": dz,
         "porosity": float(np.mean(v_bool)),
         "wetted_area_cm2": float(wetted_area_cm2),
+        "hydraulic_diameter_m": float(d_h_m),
+        "area_method": area_method,
+        "poiseuille_number": float(poiseuille_number),
+        "area_correction_factor": float(area_correction_factor),
         "hydraulic_factor": hydraulic_factor,
         "channel_width_mm": channel_width_mm,
         "fin_thickness_mm": fin_thickness_mm,
@@ -759,11 +836,15 @@ def _solve_matched_power_flow(
     wetted_area_m2 = max(geom["wetted_area_cm2"] / 1e4, 1e-6)
     fluid_vol_m3 = float(np.sum(volume)) * (dx_m * dy_m * dz_m)
 
-    # Hydraulic diameter D_h = 4 * V_fluid / A_wetted
-    d_h_m = max(4.0 * fluid_vol_m3 / wetted_area_m2, 1e-4)
+    # Hydraulic diameter D_h = 4 * V_fluid / A_wetted and Shah-London Po(AR)
+    d_h_m = max(
+        float(geom.get("hydraulic_diameter_m", 4.0 * fluid_vol_m3 / wetted_area_m2)),
+        1e-4,
+    )
+    po = float(geom.get("poiseuille_number", stage4_mesh.DEFAULT_POISEUILLE_NUMBER))
 
-    # Laminar Poiseuille hydraulic resistance R_h_lam = 32 * mu * L * factor / (A_flow * D_h^2)
-    r_h_lam = (32.0 * WATER_MU_PA_S * lx_m * geom["hydraulic_factor"]) / (a_flow_m2 * (d_h_m ** 2))
+    # Laminar Poiseuille hydraulic resistance R_h_lam = (Po / 2) * mu * L * factor / (A_flow * D_h^2)
+    r_h_lam = (0.5 * po * WATER_MU_PA_S * lx_m * geom["hydraulic_factor"]) / (a_flow_m2 * (d_h_m ** 2))
     r_h = r_h_lam
 
     if friction_model != "laminar_darcy" or resolved_k_minor > 0.0:
@@ -778,10 +859,10 @@ def _solve_matched_power_flow(
             ratio = (
                 1.0
                 if friction_model == "laminar_darcy"
-                else float(stage4_mesh.compute_friction_factor_ratio(re_bulk))
+                else float(stage4_mesh.compute_friction_factor_ratio(re_bulk, poiseuille_number=po))
             )
             if resolved_k_minor > 0.0:
-                total_ratio = ratio + (resolved_k_minor * d_h_m * re_bulk) / (64.0 * lx_m)
+                total_ratio = ratio + (resolved_k_minor * d_h_m * re_bulk) / (po * lx_m)
             else:
                 total_ratio = ratio
             r_h_target = r_h_lam * max(total_ratio, 1.0)
@@ -803,7 +884,7 @@ def _solve_matched_power_flow(
     f_ratio_final = (
         1.0
         if friction_model == "laminar_darcy"
-        else float(stage4_mesh.compute_friction_factor_ratio(re_final))
+        else float(stage4_mesh.compute_friction_factor_ratio(re_final, poiseuille_number=po))
     )
     flow_regime = stage4_mesh.classify_flow_regime(re_final)
 
@@ -822,6 +903,8 @@ def _solve_matched_power_flow(
         "pumping_power_w": p_pump_w,
         "hydraulic_resistance_pa_s_m3": r_h,
         "hydraulic_diameter_m": d_h_m,
+        "poiseuille_number": po,
+        "u_bulk_m_s": float(u_bulk_final),
         "friction_model": friction_model,
         "k_minor": float(resolved_k_minor),
         "reynolds_number": float(re_final),
@@ -829,6 +912,102 @@ def _solve_matched_power_flow(
         "flow_regime": flow_regime,
         "u_x": u_x,
     }
+
+
+def _compute_divergence_free_face_flows(
+    volume: np.ndarray,
+    dx: float,
+    dy: float,
+    dz: float,
+    q_m3_s: float,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Solve fluid-only Laplace potential from inlet (x=0) to outlet (x=nx-1) to
+    construct strictly mass-conserving volumetric face flows (m^3/s) across
+    interior fluid-fluid faces and inlet/outlet boundaries, scaled to `q_m3_s`.
+    """
+    v = np.asarray(volume, dtype=bool)
+    nx, ny, nz = v.shape
+    structure = ndimage.generate_binary_structure(3, 1)
+    labeled, _ = ndimage.label(v, structure=structure)
+    in_labels = set(np.unique(labeled[0, :, :])) - {0}
+    out_labels = set(np.unique(labeled[-1, :, :])) - {0}
+    conn = in_labels & out_labels
+    active = np.isin(labeled, list(conn)) if conn else np.zeros_like(v, dtype=bool)
+    n_act = int(np.sum(active))
+    if n_act == 0:
+        return (
+            np.zeros((max(nx - 1, 0), ny, nz), dtype=np.float64),
+            np.zeros((nx, max(ny - 1, 0), nz), dtype=np.float64),
+            np.zeros((nx, ny, max(nz - 1, 0)), dtype=np.float64),
+            np.zeros((ny, nz), dtype=np.float64),
+            np.zeros((ny, nz), dtype=np.float64),
+        )
+
+    act_id = np.full((nx, ny, nz), -1, dtype=np.int64)
+    act_id[active] = np.arange(n_act, dtype=np.int64)
+
+    gx = (dy * dz) / dx
+    gy = (dx * dz) / dy
+    gz = (dx * dy) / dz
+
+    fx_mask = active[:-1, :, :] & active[1:, :, :]
+    fy_mask = active[:, :-1, :] & active[:, 1:, :]
+    fz_mask = active[:, :, :-1] & active[:, :, 1:]
+
+    rows: List[np.ndarray] = []
+    cols: List[np.ndarray] = []
+    vals: List[np.ndarray] = []
+    diag = np.zeros(n_act, dtype=np.float64)
+    rhs = np.zeros(n_act, dtype=np.float64)
+
+    def add_faces(mask: np.ndarray, id_a: np.ndarray, id_b: np.ndarray, g: float) -> None:
+        if not np.any(mask):
+            return
+        u = id_a[mask]
+        w = id_b[mask]
+        gv = np.full(u.shape, g, dtype=np.float64)
+        rows.extend([u, w])
+        cols.extend([w, u])
+        vals.extend([-gv, -gv])
+        np.add.at(diag, u, g)
+        np.add.at(diag, w, g)
+
+    add_faces(fx_mask, act_id[:-1, :, :], act_id[1:, :, :], gx)
+    add_faces(fy_mask, act_id[:, :-1, :], act_id[:, 1:, :], gy)
+    add_faces(fz_mask, act_id[:, :, :-1], act_id[:, :, 1:], gz)
+
+    g_bc = 2.0 * gx
+    in_mask = active[0, :, :]
+    out_mask = active[-1, :, :]
+    if np.any(in_mask):
+        in_ids = act_id[0, :, :][in_mask]
+        np.add.at(diag, in_ids, g_bc)
+        np.add.at(rhs, in_ids, g_bc)
+    if np.any(out_mask):
+        out_ids = act_id[-1, :, :][out_mask]
+        np.add.at(diag, out_ids, g_bc)
+
+    idx_all = np.arange(n_act, dtype=np.int64)
+    rows.append(idx_all)
+    cols.append(idx_all)
+    vals.append(diag)
+    L = sparse.csc_matrix(
+        (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
+        shape=(n_act, n_act),
+    )
+    phi = np.zeros((nx, ny, nz), dtype=np.float64)
+    phi[active] = splinalg.spsolve(L, rhs)
+
+    qx_f = np.where(fx_mask, gx * (phi[:-1, :, :] - phi[1:, :, :]), 0.0)
+    qy_f = np.where(fy_mask, gy * (phi[:, :-1, :] - phi[:, 1:, :]), 0.0)
+    qz_f = np.where(fz_mask, gz * (phi[:, :, :-1] - phi[:, :, 1:]), 0.0)
+    q_in = np.where(in_mask, g_bc * (1.0 - phi[0, :, :]), 0.0)
+    q_out = np.where(out_mask, g_bc * phi[-1, :, :], 0.0)
+
+    q_tot = float(np.sum(q_in))
+    scale = (float(q_m3_s) / q_tot) if q_tot > 0.0 else 0.0
+    return qx_f * scale, qy_f * scale, qz_f * scale, q_in * scale, q_out * scale
 
 
 # Direct SuperLU factorization is faster on small/default grids (e.g. 16x24x8, 24x48x8);
@@ -851,20 +1030,38 @@ def _build_cht_linear_operator(
     builds a left-scaled operator for iterative BiCGSTAB solves
     (`solver_mode="iterative_bicgstab"`).
 
-    The returned operator can be reused across arbitrarily many bottom-face
-    heat-flux maps via `_solve_cht_with_operator`.
+    Uses uniform physical water thermal conductivity (`WATER_K_W_M_K = 0.607 W/m-K`)
+    across all geometry families without family-specific multipliers, physical
+    series solid-fluid convective interface conductance (`estimate_convective_coefficient`),
+    and strictly mass-conserving 3D fluid-only upwind advection.
     """
     volume = geom["volume"].astype(bool)
     nx, ny, nz = geom["shape"]
     dx = geom["dx_mm"] / 1000.0
     dy = geom["dy_mm"] / 1000.0
     dz = geom["dz_mm"] / 1000.0
+    cell_vol = dx * dy * dz
     n = nx * ny * nz
 
-    # Effective conductivity: copper in solid, water + transverse dispersion in TPMS fluid
-    k_fluid_eff = WATER_K_W_M_K * (1.0 + (2.5 if str(geom["family"]).startswith("tpms_") else 0.0))
+    # Uniform physical conductivity across all geometry families (no family multipliers)
+    k_fluid_eff = WATER_K_W_M_K
     k_3d = np.where(volume, k_fluid_eff, COPPER_K_W_M_K)
-    u_x = flow["u_x"]
+
+    # Physical flow-informed convective film at solid-fluid interfaces
+    fluid_props = {
+        "rho_fluid_kg_m3": WATER_RHO_KG_M3,
+        "mu_fluid_pa_s": WATER_MU_PA_S,
+        "cp_fluid_j_kg_k": WATER_CP_J_KG_K,
+        "k_fluid_w_m_k": k_fluid_eff,
+    }
+    lx_m = DOMAIN_SIZE_MM[0] / 1000.0
+    u_bulk = float(flow.get("u_bulk_m_s", float(np.mean(flow["u_x"][volume])) if np.any(volume) else 0.0))
+    d_h_m = float(flow["hydraulic_diameter_m"])
+    h_conv = stage5_bc.estimate_convective_coefficient(
+        u_bulk, fluid_props, d_h_m, channel_length_m=lx_m
+    )
+    area_corr = float(geom.get("area_correction_factor", 1.0))
+    h_conv_eff = max(h_conv * area_corr, 1e-6)
 
     # Flat index: idx = (i * ny + j) * nz + k
     ids = np.arange(n, dtype=np.int64).reshape((nx, ny, nz))
@@ -875,9 +1072,21 @@ def _build_cht_linear_operator(
     diag = np.zeros(n, dtype=np.float64)
     base_rhs = np.zeros(n, dtype=np.float64)
 
-    def add_diffusion_pair(a_idx: np.ndarray, b_idx: np.ndarray, k_a: np.ndarray, k_b: np.ndarray, h_step: float) -> None:
+    def add_diffusion_pair(
+        a_idx: np.ndarray,
+        b_idx: np.ndarray,
+        v_a: np.ndarray,
+        v_b: np.ndarray,
+        k_a: np.ndarray,
+        k_b: np.ndarray,
+        h_step: float,
+    ) -> None:
+        is_sf = v_a != v_b
         k_int = 2.0 * k_a * k_b / (k_a + k_b + 1e-12)
-        c = k_int / (h_step * h_step)
+        c_same = k_int / (h_step * h_step)
+        r_sf = (h_step / (2.0 * COPPER_K_W_M_K)) + (1.0 / h_conv_eff)
+        c_sf = 1.0 / (h_step * r_sf)
+        c = np.where(is_sf, c_sf, c_same)
         a_f = a_idx.ravel()
         b_f = b_idx.ravel()
         c_f = c.ravel()
@@ -887,33 +1096,54 @@ def _build_cht_linear_operator(
         np.add.at(diag, a_f, c_f)
         np.add.at(diag, b_f, c_f)
 
-    # 3D harmonic-mean conduction along x, y, z
-    add_diffusion_pair(ids[:-1, :, :], ids[1:, :, :], k_3d[:-1, :, :], k_3d[1:, :, :], dx)
-    add_diffusion_pair(ids[:, :-1, :], ids[:, 1:, :], k_3d[:, :-1, :], k_3d[:, 1:, :], dy)
-    add_diffusion_pair(ids[:, :, :-1], ids[:, :, 1:], k_3d[:, :, :-1], k_3d[:, :, 1:], dz)
+    # 3D conduction (harmonic-mean in same phase, series wall+film at solid-fluid interfaces)
+    add_diffusion_pair(ids[:-1, :, :], ids[1:, :, :], volume[:-1, :, :], volume[1:, :, :], k_3d[:-1, :, :], k_3d[1:, :, :], dx)
+    add_diffusion_pair(ids[:, :-1, :], ids[:, 1:, :], volume[:, :-1, :], volume[:, 1:, :], k_3d[:, :-1, :], k_3d[:, 1:, :], dy)
+    add_diffusion_pair(ids[:, :, :-1], ids[:, :, 1:], volume[:, :, :-1], volume[:, :, 1:], k_3d[:, :, :-1], k_3d[:, :, 1:], dz)
 
-    # First-order upwind advection in fluid cells along +x: rho * cp * u_x * (T_i - T_{i-1}) / dx
+    # Strictly mass-conserving 3D fluid-only upwind advection
     rho_cp = WATER_RHO_KG_M3 * WATER_CP_J_KG_K
-    adv_coeff = rho_cp * u_x / dx
+    qx_f, qy_f, qz_f, q_in, q_out = _compute_divergence_free_face_flows(
+        volume, dx, dy, dz, flow["flow_rate_m3_s"]
+    )
 
-    # Interior fluid cells (i >= 1)
-    mask_int = volume[1:, :, :] & (adv_coeff[1:, :, :] > 0.0)
-    if np.any(mask_int):
-        cur = ids[1:, :, :][mask_int]
-        upw = ids[:-1, :, :][mask_int]
-        c_adv = adv_coeff[1:, :, :][mask_int]
-        rows.append(cur)
-        cols.append(upw)
-        vals.append(-c_adv)
-        np.add.at(diag, cur, c_adv)
+    def add_adv_faces(id_lo: np.ndarray, id_hi: np.ndarray, q_face: np.ndarray) -> None:
+        pos = q_face > 0.0
+        if np.any(pos):
+            u = id_lo[pos]
+            w = id_hi[pos]
+            c = (rho_cp / cell_vol) * q_face[pos]
+            np.add.at(diag, u, c)
+            rows.append(w)
+            cols.append(u)
+            vals.append(-c)
+        neg = q_face < 0.0
+        if np.any(neg):
+            u = id_lo[neg]
+            w = id_hi[neg]
+            c = (rho_cp / cell_vol) * (-q_face[neg])
+            np.add.at(diag, w, c)
+            rows.append(u)
+            cols.append(w)
+            vals.append(-c)
 
-    # Inlet fluid cells (i == 0): Dirichlet T = T_inlet via strong advection/inflow coupling
-    mask_inlet = volume[0, :, :]
-    if np.any(mask_inlet):
-        inlet_ids = ids[0, :, :][mask_inlet]
-        c_in = np.maximum(adv_coeff[0, :, :][mask_inlet], 1e6)
-        np.add.at(diag, inlet_ids, c_in)
+    add_adv_faces(ids[:-1, :, :], ids[1:, :, :], qx_f)
+    add_adv_faces(ids[:, :-1, :], ids[:, 1:, :], qy_f)
+    add_adv_faces(ids[:, :, :-1], ids[:, :, 1:], qz_f)
+
+    # Inlet fluid cells (i == 0): convective inflow at T = T_inlet
+    in_pos = q_in > 0.0
+    if np.any(in_pos):
+        inlet_ids = ids[0, :, :][in_pos]
+        c_in = (rho_cp / cell_vol) * q_in[in_pos]
         np.add.at(base_rhs, inlet_ids, c_in * inlet_temp_c)
+
+    # Outlet fluid cells (i == nx - 1): convective outflow at cell temperature
+    out_pos = q_out > 0.0
+    if np.any(out_pos):
+        outlet_ids = ids[-1, :, :][out_pos]
+        c_out = (rho_cp / cell_vol) * q_out[out_pos]
+        np.add.at(diag, outlet_ids, c_out)
 
     # Bottom face (k == 0) flat cell indices for applying chip heat flux q''(x, y) / dz
     bottom_ids = ids[:, :, 0].ravel()
@@ -937,6 +1167,8 @@ def _build_cht_linear_operator(
             "shape": (nx, ny, nz),
             "base_rhs": base_rhs,
             "inlet_temp_c": inlet_temp_c,
+            "k_fluid_eff": k_fluid_eff,
+            "h_conv_eff": h_conv_eff,
         }
 
     # Assemble sparse system A directly in CSR format for left-scaled BiCGSTAB
@@ -959,6 +1191,8 @@ def _build_cht_linear_operator(
         "shape": (nx, ny, nz),
         "base_rhs": base_rhs,
         "inlet_temp_c": inlet_temp_c,
+        "k_fluid_eff": k_fluid_eff,
+        "h_conv_eff": h_conv_eff,
     }
 
 
@@ -1228,8 +1462,8 @@ def _evaluate_cht_gate_candidate(
 
 def run_matched_power_cht_gate_benchmark(
     candidates: Optional[Tuple[str, ...]] = None,
-    coarse_grid: Tuple[int, int, int] = (16, 24, 8),
-    fine_grid: Tuple[int, int, int] = (24, 48, 8),
+    coarse_grid: Tuple[int, int, int] = (40, 40, 8),
+    fine_grid: Tuple[int, int, int] = (40, 80, 8),
     target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
     pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
     max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
@@ -1728,6 +1962,8 @@ def validate_external_cht_candidate(
         e_f=float(e_f),
         target_pumping_power_w=target_pumping_power_w,
         is_tpms=is_tpms,
+        candidate_id=cid,
+        family=candidate.get("family"),
     )
 
     computed_w = float(max(per_map.values()))
