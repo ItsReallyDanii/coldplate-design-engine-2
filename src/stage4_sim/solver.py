@@ -428,6 +428,15 @@ def run_flow_simulation(
     bc_mode = boundary_conditions.get('bc_mode', 'fixed_pressure_drop')
     target_power = boundary_conditions.get('target_pumping_power_w')
     use_equal_power = (bc_mode == 'equal_pumping_power') or (target_power is not None)
+    raw_max_dp = boundary_conditions.get('max_pressure_drop_pa')
+    if raw_max_dp is not None:
+        max_pressure_drop_pa = float(raw_max_dp)
+        if max_pressure_drop_pa <= 0.0:
+            raise ValueError(
+                f"max_pressure_drop_pa must be positive, got {max_pressure_drop_pa}"
+            )
+    else:
+        max_pressure_drop_pa = None
     if use_equal_power:
         if target_power is None:
             target_power = 1.0
@@ -588,6 +597,11 @@ def run_flow_simulation(
     else:
         convergence_status = 'outer_max_iterations_exceeded'
 
+    exceeds_max_dp = bool(
+        max_pressure_drop_pa is not None and dp_final > max_pressure_drop_pa
+    )
+    pressure_cap_feasible = not exceeds_max_dp
+
     if use_equal_power:
         overall_scale = float(dp_final / dp_ref) if dp_ref > 0.0 else 1.0
         pumping_power_scaling = {
@@ -600,6 +614,9 @@ def run_flow_simulation(
             'scaled_pressure_drop_pa': float(dp_final),
             'scaled_flow_rate_m3_s': float(q_final),
             'scaled_pumping_power_w': float(p_final),
+            'max_pressure_drop_pa': max_pressure_drop_pa,
+            'exceeds_max_pressure_drop': exceeds_max_dp,
+            'pressure_cap_feasible': pressure_cap_feasible,
         }
     else:
         pumping_power_scaling = {
@@ -612,6 +629,9 @@ def run_flow_simulation(
             'scaled_pressure_drop_pa': float(dp_final),
             'scaled_flow_rate_m3_s': float(q_final),
             'scaled_pumping_power_w': float(p_final),
+            'max_pressure_drop_pa': max_pressure_drop_pa,
+            'exceeds_max_pressure_drop': exceeds_max_dp,
+            'pressure_cap_feasible': pressure_cap_feasible,
         }
 
     friction_diagnostics = {
