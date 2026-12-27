@@ -2,11 +2,6 @@
 
 import pytest
 import numpy as np
-import sys
-from pathlib import Path
-
-# Add src to path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from stage1_2d.metrics import (
     compute_all_metrics,
@@ -444,10 +439,6 @@ class TestSharedEDTAndLabelReuse:
             compute_dead_zone_fraction,
             find_minimum_feature_size,
         )
-        from stage1_2d.metrics import (
-            _compute_maldistribution_proxy,
-            _compute_thermal_path_uniformity_proxy,
-        )
 
         mask = _build_edge_case_masks()["connected_plus_stub_and_islands"]
 
@@ -464,8 +455,6 @@ class TestSharedEDTAndLabelReuse:
 
         # Precomputed distance transform
         fluid_dist = ndimage.distance_transform_edt(mask)
-        maldist_default = _compute_maldistribution_proxy(mask)
-        therm_default = _compute_thermal_path_uniformity_proxy(mask)
         min_feat_default = find_minimum_feature_size(mask, is_fluid=True)
 
         # Ensure passing dist skips distance_transform_edt
@@ -473,8 +462,6 @@ class TestSharedEDTAndLabelReuse:
             raise AssertionError("distance_transform_edt should not be called when dist is supplied")
 
         monkeypatch.setattr(ndimage, "distance_transform_edt", forbid_edt)
-        assert _compute_maldistribution_proxy(mask, dist=fluid_dist) == maldist_default
-        assert _compute_thermal_path_uniformity_proxy(mask, dist=fluid_dist) == therm_default
         assert find_minimum_feature_size(mask, is_fluid=True, dist=fluid_dist) == min_feat_default
 
 

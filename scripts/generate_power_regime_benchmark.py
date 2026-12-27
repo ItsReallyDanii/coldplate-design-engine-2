@@ -154,7 +154,11 @@ def solve_single_benchmark_candidate(
     cand_input = {
         "geometry": volume,
         "velocity": s4_res["velocity"],
-        "grid_info": {"voxel_size_mm": VOXEL_SIZE_MM},
+        "grid_info": {
+            "voxel_size_mm": VOXEL_SIZE_MM,
+            "hydraulic_diameter_m": float(grid["hydraulic_diameter_m"]),
+            "area_method": str(grid["area_method"]),
+        },
     }
     v_eff, vel_eff, vx_mm, k_eff, h_eff = stage5_coupling._prepare_coupled_thermal_fields(
         cand_input, bc5

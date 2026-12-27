@@ -44,8 +44,6 @@ INLET_TEMP_C = _PHYSICAL_ENVELOPE["inlet_temperature_c"]
 DOMAIN_SIZE_MM = _PHYSICAL_ENVELOPE["size_mm"]
 
 # Pumping-power crossover regime boundaries (W)
-CHT_CROSSOVER_MIN_POWER_W = 0.03
-CHT_CROSSOVER_MAX_POWER_W = 0.15
 CHT_HIGH_POWER_BLOCK_THRESHOLD_W = 0.50
 
 # Supported CHT gate candidate geometries (straight-channel baselines + TPMS families)
@@ -59,6 +57,25 @@ SUPPORTED_CHT_CANDIDATES: Tuple[str, ...] = (
     "diamond_p4_t00",
 )
 
+# Shared (E_Nu, E_f) crossover thresholds for low-power (0.03 W) and mid-power (0.15 W) regimes
+_LOW_MID_POWER_CROSSOVER_THRESHOLDS: Tuple[Dict[str, Any], ...] = (
+    {
+        "min_E_Nu": 2.5,
+        "max_E_f": 1.5,
+        "label": "E_Nu >= 2.5 with E_f <= 1.5",
+    },
+    {
+        "min_E_Nu": 3.0,
+        "max_E_f": 3.0,
+        "label": "E_Nu >= 3.0 with E_f <= 3.0",
+    },
+    {
+        "min_E_Nu": 4.0,
+        "max_E_f": 5.0,
+        "label": "E_Nu >= 4.0 with E_f <= 5.0",
+    },
+)
+
 # Regime configuration table mapping pumping-power regimes to default straight-channel
 # baselines, crossover policies, and required (E_Nu, E_f) crossover thresholds
 # calibrated under Stage 4 turbulent_dw flow physics (Experiment A).
@@ -70,55 +87,17 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "max_pumping_power_w": 0.09,
         "default_reference_candidate": "straight_ch_20_d50",
         "default_tpms_candidate": "primitive_p4_t00",
-        "reference_w_unseen_k": 29.53,
+        "reference_w_unseen_k": 29.41,
         "tpms_escalation_allowed": True,
         "crossover_policy": "ALLOW_WITH_CROSSOVER_CHECK",
-        "crossover_thresholds": (
-            {
-                "min_E_Nu": 2.5,
-                "max_E_f": 1.5,
-                "label": "E_Nu >= 2.5 with E_f <= 1.5",
-            },
-            {
-                "min_E_Nu": 3.0,
-                "max_E_f": 3.0,
-                "label": "E_Nu >= 3.0 with E_f <= 3.0",
-            },
-            {
-                "min_E_Nu": 4.0,
-                "max_E_f": 5.0,
-                "label": "E_Nu >= 4.0 with E_f <= 5.0",
-            },
-        ),
+        "crossover_thresholds": _LOW_MID_POWER_CROSSOVER_THRESHOLDS,
         "family_crossover_thresholds": {
-            "tpms_diamond": (
-                {
-                    "min_E_Nu": 2.5,
-                    "max_E_f": 1.5,
-                    "label": "E_Nu >= 2.5 with E_f <= 1.5",
-                },
-                {
-                    "min_E_Nu": 3.0,
-                    "max_E_f": 3.0,
-                    "label": "E_Nu >= 3.0 with E_f <= 3.0",
-                },
-                {
-                    "min_E_Nu": 4.0,
-                    "max_E_f": 5.0,
-                    "label": "E_Nu >= 4.0 with E_f <= 5.0",
-                },
-            ),
-            "tpms_gyroid": (
-                {
-                    "min_E_Nu": 4.0,
-                    "max_E_f": 5.0,
-                    "label": "E_Nu >= 4.0 with E_f <= 5.0",
-                },
-            ),
+            "tpms_diamond": _LOW_MID_POWER_CROSSOVER_THRESHOLDS,
+            "tpms_gyroid": (_LOW_MID_POWER_CROSSOVER_THRESHOLDS[2],),
         },
         "min_flow_rate_lpm": 0.85,
         "rationale": (
-            "Low-power turbulent_dw crossover regime (0.03 W) vs straight_ch_20_d50 (29.53 K): "
+            "Low-power turbulent_dw crossover regime (0.03 W) vs straight_ch_20_d50 (29.41 K): "
             "diamond_p4_t00 crosses over at all three tiers (E_Nu >= 2.5 with E_f <= 1.5, "
             "E_Nu >= 3.0 with E_f <= 3.0, and E_Nu >= 4.0 with E_f <= 5.0), whereas "
             "gyroid_p4_t00 does not cross over at (E_f=1.5, E_Nu=2.5) (-0.42 K) or "
@@ -132,30 +111,14 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "max_pumping_power_w": CHT_HIGH_POWER_BLOCK_THRESHOLD_W,
         "default_reference_candidate": "straight_ch_20_d50",
         "default_tpms_candidate": "diamond_p3_t00",
-        "reference_w_unseen_k": 25.68,
+        "reference_w_unseen_k": 25.58,
         "tpms_escalation_allowed": True,
         "crossover_policy": "ALLOW_WITH_CROSSOVER_CHECK",
-        "crossover_thresholds": (
-            {
-                "min_E_Nu": 2.5,
-                "max_E_f": 1.5,
-                "label": "E_Nu >= 2.5 with E_f <= 1.5",
-            },
-            {
-                "min_E_Nu": 3.0,
-                "max_E_f": 3.0,
-                "label": "E_Nu >= 3.0 with E_f <= 3.0",
-            },
-            {
-                "min_E_Nu": 4.0,
-                "max_E_f": 5.0,
-                "label": "E_Nu >= 4.0 with E_f <= 5.0",
-            },
-        ),
+        "crossover_thresholds": _LOW_MID_POWER_CROSSOVER_THRESHOLDS,
         "min_flow_rate_lpm": stage4_compare.DEFAULT_MIN_FLOW_RATE_LPM,
         "rationale": (
             "Mid-power turbulent_dw crossover regime (0.15 W): TPMS can beat "
-            "straight_ch_20_d50 (25.68 K) at E_Nu >= 2.5 with E_f <= 1.5, "
+            "straight_ch_20_d50 (25.58 K) at E_Nu >= 2.5 with E_f <= 1.5, "
             "E_Nu >= 3.0 with E_f <= 3.0, or E_Nu >= 4.0 with E_f <= 5.0."
         ),
     },
@@ -166,7 +129,7 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "max_pumping_power_w": None,
         "default_reference_candidate": "straight_ch_20_d50",
         "default_tpms_candidate": "diamond_p4_t00",
-        "reference_w_unseen_k": 21.38,
+        "reference_w_unseen_k": 21.35,
         "tpms_escalation_allowed": True,
         "crossover_policy": "ALLOW_WITH_CROSSOVER_CHECK",
         "crossover_thresholds": (
@@ -194,7 +157,7 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "min_flow_rate_lpm": stage4_compare.DEFAULT_MIN_FLOW_RATE_LPM,
         "rationale": (
             "High-power turbulent_dw crossover regime (P_pump >= 0.50 W): TPMS can "
-            "beat straight_ch_20_d50 (21.38 K) at E_Nu >= 2.5 with E_f <= 1.0, "
+            "beat straight_ch_20_d50 (21.35 K) at E_Nu >= 2.5 with E_f <= 1.0, "
             "E_Nu >= 3.0 with E_f <= 1.5, E_Nu >= 4.0 with E_f <= 3.0, or "
             "E_Nu >= 5.0 with E_f <= 5.0."
         ),
@@ -210,10 +173,7 @@ CHT_FALSIFICATION_CANDIDATES: Tuple[str, ...] = (
     "diamond_p3_t00",
 )
 
-SUPPORTED_CHT_GEOMETRIES: Tuple[str, ...] = CHT_FALSIFICATION_CANDIDATES + (
-    "straight_ch_12_d50",
-    "diamond_p4_t00",
-)
+SUPPORTED_CHT_GEOMETRIES: Tuple[str, ...] = SUPPORTED_CHT_CANDIDATES
 
 # Strict external Navier-Stokes CHT provenance & convergence guardrails
 EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL = 1e-4
@@ -230,15 +190,6 @@ _DISALLOWED_EXTERNAL_SOLVER_TOKENS = (
 )
 
 
-def _is_tpms_candidate(candidate_id: str, family: Optional[str] = None) -> bool:
-    """Return True if candidate ID or family corresponds to a TPMS geometry."""
-    fam_str = str(family or "").lower()
-    cid_str = str(candidate_id or "").lower()
-    return "tpms" in fam_str or any(
-        tok in cid_str for tok in ("diamond", "gyroid", "primitive")
-    )
-
-
 def get_cht_regime_config(target_pumping_power_w: float) -> Dict[str, Any]:
     """
     Resolve the CHT pumping-power regime configuration for `target_pumping_power_w`.
@@ -248,7 +199,7 @@ def get_cht_regime_config(target_pumping_power_w: float) -> Dict[str, Any]:
     - P_pump <= 0.09 W -> `low_power_003w` (0.03 W turbulent_dw crossover regime; baseline `straight_ch_20_d50`)
     - 0.09 W < P_pump < 0.50 W -> `mid_power_015w` (0.15 W turbulent_dw crossover regime; baseline `straight_ch_20_d50`)
     """
-    if not _is_finite_number(target_pumping_power_w) or float(target_pumping_power_w) <= 0.0:
+    if not stage4_compare.is_finite_number(target_pumping_power_w) or float(target_pumping_power_w) <= 0.0:
         raise ValueError(
             f"target_pumping_power_w must be a finite positive number, got {target_pumping_power_w!r}"
         )
@@ -356,7 +307,7 @@ def screen_cht_regime(
                 cid = str(item)
                 fam = None
             candidate_ids.append(cid)
-            if _is_tpms_candidate(cid, fam):
+            if stage5_compare.is_tpms_candidate(cid, fam):
                 tpms_candidates.append(cid)
 
     in_high_power_block = (not regime.get("tpms_escalation_allowed", True)) and (len(tpms_candidates) > 0)
@@ -1222,10 +1173,6 @@ def _infer_regime_pumping_power(
     return stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W
 
 
-def _is_finite_number(val: Any) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool) and bool(np.isfinite(val))
-
-
 def _is_positive_int(val: Any) -> bool:
     return isinstance(val, int) and not isinstance(val, bool) and val > 0
 
@@ -1286,7 +1233,7 @@ def validate_external_cht_candidate(
         )
 
     cont_res = _get_prov("continuity_residual")
-    if not _is_finite_number(cont_res) or float(cont_res) < 0.0:
+    if not stage4_compare.is_finite_number(cont_res) or float(cont_res) < 0.0:
         errors.append("missing or invalid 'continuity_residual'")
     elif float(cont_res) > max_continuity_residual:
         errors.append(
@@ -1294,7 +1241,7 @@ def validate_external_cht_candidate(
         )
 
     energy_res = _get_prov("energy_residual")
-    if not _is_finite_number(energy_res) or float(energy_res) < 0.0:
+    if not stage4_compare.is_finite_number(energy_res) or float(energy_res) < 0.0:
         errors.append("missing or invalid 'energy_residual'")
     elif float(energy_res) > max_energy_residual:
         errors.append(
@@ -1302,7 +1249,7 @@ def validate_external_cht_candidate(
         )
 
     eb_err = _get_prov("energy_balance_error_pct")
-    if not _is_finite_number(eb_err) or float(eb_err) < 0.0:
+    if not stage4_compare.is_finite_number(eb_err) or float(eb_err) < 0.0:
         errors.append("missing or invalid 'energy_balance_error_pct'")
     elif float(eb_err) > max_energy_balance_error_pct:
         errors.append(
@@ -1310,7 +1257,7 @@ def validate_external_cht_candidate(
         )
 
     grid_err = _get_prov("grid_independence_error_pct")
-    if not _is_finite_number(grid_err) or float(grid_err) < 0.0:
+    if not stage4_compare.is_finite_number(grid_err) or float(grid_err) < 0.0:
         errors.append("missing or invalid 'grid_independence_error_pct'")
     elif float(grid_err) > max_grid_independence_error_pct:
         errors.append(
@@ -1323,7 +1270,12 @@ def validate_external_cht_candidate(
     p_pump_w = hyd["pumping_power_w"]
     max_p_err_pct = pumping_power_tolerance * 100.0
     computed_p_err_pct: Optional[float] = None
-    if dp_pa is None or p_pump_w is None or not _is_finite_number(dp_pa) or not _is_finite_number(p_pump_w):
+    if (
+        dp_pa is None
+        or p_pump_w is None
+        or not stage4_compare.is_finite_number(dp_pa)
+        or not stage4_compare.is_finite_number(p_pump_w)
+    ):
         errors.append("missing or invalid hydraulic quantities ('pressure_drop_pa' and flow rate)")
     else:
         computed_p_err_pct = abs(p_pump_w - target_pumping_power_w) / max(target_pumping_power_w, 1e-12) * 100.0
@@ -1338,7 +1290,7 @@ def validate_external_cht_candidate(
 
     reported_p_err = _get_prov("pumping_power_error_pct")
     if reported_p_err is not None:
-        if not _is_finite_number(reported_p_err) or float(reported_p_err) < 0.0:
+        if not stage4_compare.is_finite_number(reported_p_err) or float(reported_p_err) < 0.0:
             errors.append("invalid 'pumping_power_error_pct'")
         elif float(reported_p_err) > max_p_err_pct:
             errors.append(
@@ -1347,11 +1299,11 @@ def validate_external_cht_candidate(
 
     # Validate measured Nusselt enhancement (E_Nu) and drag multiplier (E_f) relative to Darcy baseline
     e_nu = _get_prov("E_Nu")
-    if not _is_finite_number(e_nu) or float(e_nu) <= 0.0:
+    if not stage4_compare.is_finite_number(e_nu) or float(e_nu) <= 0.0:
         errors.append("missing or invalid 'E_Nu' (measured Nusselt enhancement relative to Darcy baseline must be > 0)")
 
     e_f = _get_prov("E_f")
-    if not _is_finite_number(e_f) or float(e_f) <= 0.0:
+    if not stage4_compare.is_finite_number(e_f) or float(e_f) <= 0.0:
         errors.append("missing or invalid 'E_f' (measured drag multiplier relative to Darcy baseline must be > 0)")
 
     # Validate all 6 locked unseen shifting heat maps are present and finite
@@ -1360,7 +1312,7 @@ def validate_external_cht_candidate(
         per_map = load_cases.extract_per_map_temperatures(candidate)
         all_per_map_finite = True
         for m, val in per_map.items():
-            if not _is_finite_number(val):
+            if not stage4_compare.is_finite_number(val):
                 errors.append(f"non-finite temperature for unseen map '{m}'")
                 all_per_map_finite = False
         per_map_valid = bool(per_map) and all_per_map_finite
@@ -1370,7 +1322,7 @@ def validate_external_cht_candidate(
 
     if "W_unseen_k" in candidate and candidate["W_unseen_k"] is not None:
         raw_w = candidate["W_unseen_k"]
-        if not _is_finite_number(raw_w):
+        if not stage4_compare.is_finite_number(raw_w):
             errors.append(f"non-finite or invalid 'W_unseen_k': {raw_w!r}")
         elif per_map_valid:
             computed_w = float(max(per_map.values()))
@@ -1386,7 +1338,7 @@ def validate_external_cht_candidate(
             + "; ".join(errors)
         )
 
-    is_tpms = _is_tpms_candidate(cid, candidate.get("family"))
+    is_tpms = stage5_compare.is_tpms_candidate(cid, candidate.get("family"))
     crossover_eval = evaluate_crossover_threshold(
         e_nu=float(e_nu),
         e_f=float(e_f),

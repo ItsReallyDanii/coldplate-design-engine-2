@@ -18,6 +18,7 @@ from typing import Dict, List, Any, Tuple, Optional
 from common.path_safety import safe_child_dir
 from stage3_geometry import tpms3d, channels3d
 from stage4_sim import compare as stage4_compare
+from stage4_sim import mesh_or_grid as stage4_grid
 from stage4_sim.compare import is_finite_number
 
 W_UNSEEN_CONSISTENCY_TOL_K = 1e-3
@@ -373,11 +374,11 @@ def get_calibrated_power_regime_benchmark(
     Loads real solver-generated per-map temperatures and post-PR-#93/#94
     Stage 4 `turbulent_dw` + Stage 5 (`1.0 mm` copper baseplate) outputs from
     `data/calibrated_power_regime_benchmark.json`:
-    - 0.03 W: straight_ch_20_d50 (29.53 K) beats straight_ch_10_d50 (36.76 K)
+    - 0.03 W: straight_ch_20_d50 (29.41 K) beats straight_ch_10_d50 (36.66 K)
       and TPMS lattices.
-    - 0.15 W: straight_ch_20_d50 (25.68 K) beats straight_ch_10_d50 (29.29 K)
+    - 0.15 W: straight_ch_20_d50 (25.58 K) beats straight_ch_10_d50 (29.29 K)
       and TPMS lattices.
-    - 0.50 W: straight_ch_20_d50 (21.38 K) beats straight_ch_10_d50 (23.88 K)
+    - 0.50 W: straight_ch_20_d50 (21.35 K) beats straight_ch_10_d50 (23.88 K)
       and unenhanced TPMS lattices.
     """
     p_w = _require_finite_float(target_pumping_power_w, "target_pumping_power_w", "Power regime benchmark")
@@ -712,7 +713,40 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
     # Load solver info
     with open(os.path.join(cand_dir, 'solver_info.json'), 'r') as f:
         solver_info = json.load(f)
-    
+
+    sim_grid = (provenance.get('simulation') or {}).get('grid') or {}
+    voxel_size_mm = float(
+        sim_grid.get(
+            'voxel_size_mm',
+            provenance.get('stage3_source', {}).get('voxel_size_mm', 0.1),
+        )
+    )
+    raw_dh = sim_grid.get('hydraulic_diameter_m')
+    raw_area_method = sim_grid.get('area_method')
+    normalized_area_method = (
+        raw_area_method.strip().lower()
+        if isinstance(raw_area_method, str) and raw_area_method.strip()
+        else None
+    )
+
+    if is_finite_number(raw_dh) and float(raw_dh) > 0.0:
+        hydraulic_diameter_m = float(raw_dh)
+        if normalized_area_method is not None:
+            area_method = normalized_area_method
+        else:
+            area_method, _ = stage4_grid.infer_geometry_calibration(
+                volume == 1, metadata
+            )
+    else:
+        fallback_grid = stage4_grid.setup_simulation_grid(
+            volume,
+            voxel_size_mm=voxel_size_mm,
+            geometry_metadata=metadata,
+            area_method=normalized_area_method,
+        )
+        hydraulic_diameter_m = float(fallback_grid['hydraulic_diameter_m'])
+        area_method = fallback_grid['area_method']
+
     return {
         'candidate_id': candidate_id,
         'geometry': volume,
@@ -727,11 +761,10 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
         'solver_info': solver_info,
         'grid_info': {
             'shape': volume.shape,
-            'voxel_size_mm': provenance.get('simulation', {}).get('grid', {}).get(
-                'voxel_size_mm',
-                provenance.get('stage3_source', {}).get('voxel_size_mm', 0.1)
-            ),
-            'porosity': metrics['geometric_quantities']['porosity']
+            'voxel_size_mm': voxel_size_mm,
+            'porosity': metrics['geometric_quantities']['porosity'],
+            'hydraulic_diameter_m': hydraulic_diameter_m,
+            'area_method': area_method,
         }
     }
 
