@@ -165,6 +165,17 @@ def save_stage4_summary(
         dp_val = sim_q['pressure_drop']['pressure_drop_pa']
         q_val = sim_q['flow_rate']['flow_rate_m3_s']
         pp_val = sim_q.get('pumping_power', {}).get('pumping_power_w', dp_val * q_val)
+        scaling = r['simulation_result'].get('pumping_power_scaling') or {}
+        max_dp_pa = scaling.get('max_pressure_drop_pa')
+        exceeds_max_dp = bool(
+            scaling.get(
+                'exceeds_max_pressure_drop',
+                max_dp_pa is not None and dp_val > float(max_dp_pa),
+            )
+        )
+        pressure_cap_feasible = bool(
+            scaling.get('pressure_cap_feasible', not exceeds_max_dp)
+        )
         candidate_summary = {
             'candidate_id': r['candidate_id'],
             'converged': r['simulation_result']['converged'],
@@ -173,7 +184,10 @@ def save_stage4_summary(
             'flow_rate_m3_s': q_val,
             'pumping_power_w': pp_val,
             'hydraulic_resistance': sim_q['hydraulic_resistance']['hydraulic_resistance_pa_s_m3'],
-            'porosity': r['metrics']['geometric_quantities']['porosity']
+            'porosity': r['metrics']['geometric_quantities']['porosity'],
+            'max_pressure_drop_pa': max_dp_pa,
+            'exceeds_max_pressure_drop': exceeds_max_dp,
+            'pressure_cap_feasible': pressure_cap_feasible,
         }
         summary['candidates'].append(candidate_summary)
     
