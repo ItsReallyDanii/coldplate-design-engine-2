@@ -56,9 +56,9 @@ Applying configures the `production` environment with:
 - **`deployment_branch_policy`**: `protected_branches: false`, `custom_branch_policies: true`, restricted exclusively to branch `main`.
 - **`can_admins_bypass`**: `false`.
 
-### Scheduled drift audit
+### Automated drift audit
 
-`.github/workflows/production-environment-drift-audit.yml` runs daily on a schedule (`cron: "0 13 * * *"`) and on manual `workflow_dispatch` using read-only `permissions: contents: read`. It executes:
+`.github/workflows/production-environment-drift-audit.yml` runs automatically on `pull_request` targeting `main` (executing `./scripts/sync_production_environment.sh --check-local`) and on `push` to `main` when `.github/workflows/main_coldplate-design-engine.yml`, `.github/workflows/production-environment-drift-audit.yml`, or `scripts/sync_production_environment.sh` changes, in addition to its daily `schedule` (`cron: "0 13 * * *"`) and manual `workflow_dispatch` triggers, using read-only `permissions: contents: read`. For `push`, `schedule`, and `workflow_dispatch` runs, it executes:
 
 ```bash
 ./scripts/sync_production_environment.sh --check --repo "${GITHUB_REPOSITORY}"

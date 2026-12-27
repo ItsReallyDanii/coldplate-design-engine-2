@@ -11,8 +11,9 @@ for `stage4_cfd.cht_gate.evaluate_external_cht_results`.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 from stage4_cfd import cht_gate
 from stage4_sim import compare as stage4_compare
@@ -20,10 +21,387 @@ from stage5_thermal import compare as stage5_compare, load_cases
 
 
 OPENFOAM_SOLVER = "chtMultiRegionFoam"
-DEFAULT_COARSE_GRID_MM = 0.50
-DEFAULT_FINE_GRID_MM = 0.40
-DEFAULT_COARSE_CELLS: Tuple[int, int, int] = (40, 40, 8)
-DEFAULT_FINE_CELLS: Tuple[int, int, int] = (50, 50, 10)
+DEFAULT_COARSE_CELLS: Tuple[int, int, int] = (160, 160, 32)
+DEFAULT_FINE_CELLS: Tuple[int, int, int] = (240, 240, 48)
+DEFAULT_COARSE_GRID_MM: float = float(cht_gate.DOMAIN_SIZE_MM[0]) / DEFAULT_COARSE_CELLS[0]
+DEFAULT_FINE_GRID_MM: float = float(cht_gate.DOMAIN_SIZE_MM[0]) / DEFAULT_FINE_CELLS[0]
+MIN_CELLS_PER_FEATURE: int = 4
+MIN_REFINEMENT_RATIO: float = 1.5
+
+_STRAIGHT_CHANNEL_SPECS: Dict[str, Dict[str, Any]] = {
+    "straight_ch_10_d50": {"n_channels": 10, "duty_cycle": 0.5},
+    "straight_ch_12_d50": {"n_channels": 12, "duty_cycle": 0.5},
+    "straight_ch_20_d50": {"n_channels": 20, "duty_cycle": 0.5},
+}
+
+_TPMS_PERIOD_SPECS: Dict[str, Dict[str, Any]] = {
+    "primitive_p4_t00": {"family": "tpms_primitive", "periods_xy": 4, "periods_z": 1},
+    "gyroid_p3_t00": {"family": "tpms_gyroid", "periods_xy": 3, "periods_z": 1},
+    "diamond_p3_t00": {"family": "tpms_diamond", "periods_xy": 3, "periods_z": 1},
+    "diamond_p4_t00": {"family": "tpms_diamond", "periods_xy": 4, "periods_z": 1},
+}
+
+
+def _normalize_grid(grid: Sequence[int], label: str) -> Tuple[int, int, int]:
+    """Validate and normalize a 3D cell-count tuple (nx, ny, nz)."""
+    if not isinstance(grid, (tuple, list)) or len(grid) != 3:
+        raise ValueError(f"{label} must be a 3-tuple of positive integers (nx, ny, nz), got {grid!r}.")
+    normalized = []
+    for axis, val in zip(("x", "y", "z"), grid):
+        if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+            raise ValueError(
+                f"{label} axis '{axis}' must be a positive integer cell count, got {val!r}."
+            )
+        normalized.append(int(val))
+    return (normalized[0], normalized[1], normalized[2])
+
+
+def compute_grid_spacing_mm(
+    grid: Sequence[int],
+    domain_size_mm: Sequence[float] = cht_gate.DOMAIN_SIZE_MM,
+) -> Dict[str, float]:
+    """Compute per-axis uniform cell spacing (mm) from cell counts and domain size."""
+    nx, ny, nz = _normalize_grid(grid, "grid")
+    lx, ly, lz = (float(domain_size_mm[0]), float(domain_size_mm[1]), float(domain_size_mm[2]))
+    return {
+        "x": lx / nx,
+        "y": ly / ny,
+        "z": lz / nz,
+    }
+
+
+def _inspect_candidate_resolution(
+    candidate_id: str,
+    grid: Tuple[int, int, int],
+    spacing_mm: Dict[str, float],
+    domain_size_mm: Tuple[float, float, float],
+    grid_label: str,
+    min_cells_per_feature: int,
+) -> Dict[str, Any]:
+    """Inspect and validate feature resolution for a single candidate on a uniform grid."""
+    if candidate_id not in cht_gate.SUPPORTED_CHT_GEOMETRIES:
+        raise ValueError(
+            f"Unsupported CHT protocol candidate '{candidate_id}'. "
+            f"Expected one of {cht_gate.SUPPORTED_CHT_GEOMETRIES}."
+        )
+
+    nx, ny, nz = grid
+    lx, ly, lz = domain_size_mm
+    dx, dy, dz = spacing_mm["x"], spacing_mm["y"], spacing_mm["z"]
+
+    # Baseplate (z = 0..Lz/4), fluid core (z = Lz/4..3*Lz/4), top cap (z = 3*Lz/4..Lz)
+    baseplate_mm = lz / 4.0
+    fluid_core_z_mm = lz / 2.0
+
+    if candidate_id in _STRAIGHT_CHANNEL_SPECS:
+        spec = _STRAIGHT_CHANNEL_SPECS[candidate_id]
+        n_channels = int(spec["n_channels"])
+        duty_cycle = float(spec["duty_cycle"])
+        pitch_mm = ly / n_channels
+        fluid_channel_y_mm = pitch_mm * duty_cycle
+        solid_fin_y_mm = pitch_mm * (1.0 - duty_cycle)
+
+        cells_per_channel_y = fluid_channel_y_mm / dy
+        cells_per_fin_y = solid_fin_y_mm / dy
+        cells_per_baseplate_z = baseplate_mm / dz
+        cells_per_fluid_z = fluid_core_z_mm / dz
+
+        # Check integer channel and fin alignment along y
+        half_periods = int(round(n_channels / duty_cycle))
+        is_exact_integer = (
+            math.isclose(duty_cycle, 0.5, rel_tol=1e-12, abs_tol=1e-12)
+            and (ny % half_periods == 0)
+        ) or (
+            math.isclose(cells_per_channel_y, round(cells_per_channel_y), rel_tol=1e-9, abs_tol=1e-9)
+            and math.isclose(cells_per_fin_y, round(cells_per_fin_y), rel_tol=1e-9, abs_tol=1e-9)
+        )
+        if not is_exact_integer:
+            raise ValueError(
+                f"Candidate '{candidate_id}' on {grid_label} {grid} violates integer channel "
+                f"alignment on axis 'y': ny={ny} across {n_channels} channels (50% duty cycle) "
+                f"yields {cells_per_channel_y:.4f} cells/channel and {cells_per_fin_y:.4f} cells/fin "
+                f"(ny must be a multiple of {half_periods})."
+            )
+
+        if cells_per_channel_y + 1e-9 < min_cells_per_feature:
+            raise ValueError(
+                f"Candidate '{candidate_id}' on {grid_label} {grid} under-resolves fluid channel "
+                f"width ({fluid_channel_y_mm:.4f} mm) on axis 'y': {cells_per_channel_y:.2f} cells "
+                f"< required minimum {min_cells_per_feature}."
+            )
+        if cells_per_fin_y + 1e-9 < min_cells_per_feature:
+            raise ValueError(
+                f"Candidate '{candidate_id}' on {grid_label} {grid} under-resolves solid fin "
+                f"width ({solid_fin_y_mm:.4f} mm) on axis 'y': {cells_per_fin_y:.2f} cells "
+                f"< required minimum {min_cells_per_feature}."
+            )
+        if cells_per_baseplate_z + 1e-9 < min_cells_per_feature:
+            raise ValueError(
+                f"Candidate '{candidate_id}' on {grid_label} {grid} under-resolves solid baseplate "
+                f"thickness ({baseplate_mm:.4f} mm) on axis 'z': {cells_per_baseplate_z:.2f} cells "
+                f"< required minimum {min_cells_per_feature}."
+            )
+        if nx < min_cells_per_feature:
+            raise ValueError(
+                f"Candidate '{candidate_id}' on {grid_label} {grid} under-resolves streamwise "
+                f"domain length ({lx:.4f} mm) on axis 'x': {nx} cells "
+                f"< required minimum {min_cells_per_feature}."
+            )
+
+        cells_by_axis = {
+            "x": float(nx),
+            "y": float(min(cells_per_channel_y, cells_per_fin_y)),
+            "z": float(min(cells_per_baseplate_z, cells_per_fluid_z)),
+        }
+        return {
+            "family": "straight_channel",
+            "min_fluid_channel_mm": float(min(fluid_channel_y_mm, fluid_core_z_mm)),
+            "min_solid_fin_mm": float(min(solid_fin_y_mm, baseplate_mm)),
+            "cells_per_fluid_channel": float(cells_per_channel_y),
+            "cells_per_solid_fin": float(cells_per_fin_y),
+            "cells_per_feature_by_axis": cells_by_axis,
+            "min_cells_per_feature": float(min(cells_by_axis.values())),
+            "integer_channel_aligned": True,
+        }
+
+    if candidate_id in _TPMS_PERIOD_SPECS:
+        spec = _TPMS_PERIOD_SPECS[candidate_id]
+        periods_xy = int(spec["periods_xy"])
+        periods_z = int(spec["periods_z"])
+        half_period_x_mm = lx / (2.0 * periods_xy)
+        half_period_y_mm = ly / (2.0 * periods_xy)
+        half_period_z_mm = min(fluid_core_z_mm / (2.0 * periods_z), baseplate_mm)
+
+        cells_x = half_period_x_mm / dx
+        cells_y = half_period_y_mm / dy
+        cells_z = half_period_z_mm / dz
+
+        for axis, feature_mm, cells in (
+            ("x", half_period_x_mm, cells_x),
+            ("y", half_period_y_mm, cells_y),
+            ("z", half_period_z_mm, cells_z),
+        ):
+            if cells + 1e-9 < min_cells_per_feature:
+                raise ValueError(
+                    f"Candidate '{candidate_id}' on {grid_label} {grid} under-resolves TPMS "
+                    f"half-period feature ({feature_mm:.4f} mm) on axis '{axis}': {cells:.2f} cells "
+                    f"< required minimum {min_cells_per_feature}."
+                )
+
+        min_feature_mm = float(min(half_period_x_mm, half_period_y_mm, half_period_z_mm))
+        cells_by_axis = {
+            "x": float(cells_x),
+            "y": float(cells_y),
+            "z": float(cells_z),
+        }
+        min_cells = float(min(cells_by_axis.values()))
+        return {
+            "family": str(spec["family"]),
+            "min_fluid_channel_mm": min_feature_mm,
+            "min_solid_fin_mm": min_feature_mm,
+            "cells_per_fluid_channel": min_cells,
+            "cells_per_solid_fin": min_cells,
+            "cells_per_feature_by_axis": cells_by_axis,
+            "min_cells_per_feature": min_cells,
+            "integer_channel_aligned": None,
+        }
+
+    raise ValueError(f"No feature-resolution specification registered for candidate '{candidate_id}'.")
+
+
+def validate_grid_for_candidates(
+    grid: Sequence[int],
+    candidates: Sequence[str],
+    *,
+    grid_label: str = "grid",
+    min_cells_per_feature: int = MIN_CELLS_PER_FEATURE,
+    domain_size_mm: Sequence[float] = cht_gate.DOMAIN_SIZE_MM,
+) -> Dict[str, Any]:
+    """
+    Validate a uniform 3D grid against every candidate geometry in ``candidates``.
+
+    Enforces:
+    - Positive integer cell counts ``(nx, ny, nz)``
+    - At least ``min_cells_per_feature`` cells across the smallest fluid channel
+      and solid fin/wall on every candidate
+    - Exact integer cells per fluid channel and solid fin along ``y`` for all
+      straight-channel candidates (``straight_ch_20_d50``, ``straight_ch_10_d50``,
+      ``straight_ch_12_d50``)
+    """
+    if not candidates:
+        raise ValueError("At least one CHT protocol candidate must be provided.")
+    norm_grid = _normalize_grid(grid, grid_label)
+    domain = (float(domain_size_mm[0]), float(domain_size_mm[1]), float(domain_size_mm[2]))
+    spacing_mm = compute_grid_spacing_mm(norm_grid, domain)
+
+    candidate_resolutions: Dict[str, Dict[str, Any]] = {}
+    for cid in candidates:
+        candidate_resolutions[cid] = _inspect_candidate_resolution(
+            candidate_id=cid,
+            grid=norm_grid,
+            spacing_mm=spacing_mm,
+            domain_size_mm=domain,
+            grid_label=grid_label,
+            min_cells_per_feature=min_cells_per_feature,
+        )
+
+    dx, dy, dz = spacing_mm["x"], spacing_mm["y"], spacing_mm["z"]
+    is_isotropic = math.isclose(dx, dy, rel_tol=1e-9, abs_tol=1e-12) and math.isclose(
+        dx, dz, rel_tol=1e-9, abs_tol=1e-12
+    )
+    voxel_mm = dx if is_isotropic else max(dx, dy, dz)
+
+    return {
+        "grid": list(norm_grid),
+        "cell_spacing_mm": spacing_mm,
+        "voxel_mm": float(voxel_mm),
+        "is_isotropic": bool(is_isotropic),
+        "candidates": candidate_resolutions,
+    }
+
+
+def validate_openfoam_grid_pair(
+    coarse_grid: Sequence[int],
+    fine_grid: Sequence[int],
+    candidates: Sequence[str],
+    *,
+    min_cells_per_feature: int = MIN_CELLS_PER_FEATURE,
+    min_refinement_ratio: float = MIN_REFINEMENT_RATIO,
+    domain_size_mm: Sequence[float] = cht_gate.DOMAIN_SIZE_MM,
+) -> Dict[str, Any]:
+    """
+    Validate a coarse/fine OpenFOAM grid pair against all candidates and enforce
+    the minimum per-axis refinement ratio (default ``>= 1.5x`` on x, y, and z).
+    """
+    coarse_info = validate_grid_for_candidates(
+        coarse_grid,
+        candidates,
+        grid_label="coarse_grid",
+        min_cells_per_feature=min_cells_per_feature,
+        domain_size_mm=domain_size_mm,
+    )
+    fine_info = validate_grid_for_candidates(
+        fine_grid,
+        candidates,
+        grid_label="fine_grid",
+        min_cells_per_feature=min_cells_per_feature,
+        domain_size_mm=domain_size_mm,
+    )
+
+    refinement_ratio_by_axis: Dict[str, float] = {}
+    for idx, axis in enumerate(("x", "y", "z")):
+        c_n = coarse_info["grid"][idx]
+        f_n = fine_info["grid"][idx]
+        ratio = float(f_n) / float(c_n)
+        if ratio + 1e-12 < min_refinement_ratio:
+            raise ValueError(
+                f"Grid refinement ratio on axis '{axis}' is too small: "
+                f"fine_grid[{idx}]={f_n} / coarse_grid[{idx}]={c_n} = {ratio:.4f}x "
+                f"< required minimum {min_refinement_ratio:.2f}x "
+                f"(candidates={list(candidates)})."
+            )
+        refinement_ratio_by_axis[axis] = ratio
+
+    return {
+        "coarse": coarse_info,
+        "fine": fine_info,
+        "refinement_ratio_by_axis": refinement_ratio_by_axis,
+        "min_cells_per_feature": int(min_cells_per_feature),
+        "min_refinement_ratio": float(min_refinement_ratio),
+    }
+
+# Reynolds-regime turbulence selection constants (canonical thresholds shared with cht_gate)
+RE_TRANSITIONAL_MIN = cht_gate.EXTERNAL_CHT_RE_TRANSITIONAL_MIN  # 2100.0
+RE_TURBULENT_MIN = cht_gate.EXTERNAL_CHT_RE_TURBULENT_MIN        # 4000.0
+TURBULENCE_MODEL_LAMINAR = "laminar"
+TURBULENCE_MODEL_KOMEGA_SST = "kOmegaSST"
+VALID_TURBULENCE_MODELS = cht_gate.EXTERNAL_CHT_VALID_TURBULENCE_MODELS
+MAX_WALL_Y_PLUS_TURBULENT = cht_gate.EXTERNAL_CHT_MAX_WALL_Y_PLUS  # 1.0
+
+# Calibrated bulk Reynolds numbers at P_pump = 0.15 W grounded in OpenFOAM CHT audits
+# (straight_ch_10_d50: 4,551-5,317; straight_ch_20_d50: 1,941-2,197; diamond_p3_t00: 1,046-1,048).
+_REFERENCE_RE_AT_0P15W: Dict[str, float] = {
+    "straight_ch_10_d50": 4713.0,
+    "straight_ch_12_d50": 3800.0,
+    "straight_ch_16_d50": 2800.0,
+    "straight_ch_20_d50": 2197.0,
+    "straight_ch_24_d50": 1780.0,
+    "straight_ch_28_d50": 1490.0,
+    "straight_ch_32_d50": 1280.0,
+    "manifold_straight_ch_16_d50": 3300.0,
+    "manifold_straight_ch_20_d50": 2600.0,
+    "manifold_straight_ch_24_d50": 2150.0,
+    "primitive_p4_t00": 1480.0,
+    "gyroid_p3_t00": 1250.0,
+    "diamond_p3_t00": 1047.0,
+    "diamond_p4_t00": 820.0,
+}
+_REFERENCE_POWER_W = 0.15
+_RE_POWER_SCALING_EXPONENT = 0.42
+
+
+def estimate_candidate_reynolds_number(
+    candidate_id: str,
+    target_pumping_power_w: float,
+) -> float:
+    """
+    Deterministically estimate bulk Reynolds number for a supported CHT candidate
+    at ``target_pumping_power_w`` (W) on the locked 20 mm x 20 mm x 4 mm domain.
+    """
+    if candidate_id not in cht_gate.SUPPORTED_CHT_GEOMETRIES:
+        raise ValueError(
+            f"Unsupported CHT protocol candidate '{candidate_id}'. "
+            f"Expected one of {cht_gate.SUPPORTED_CHT_GEOMETRIES}."
+        )
+    if (
+        not stage4_compare.is_finite_number(target_pumping_power_w)
+        or float(target_pumping_power_w) <= 0.0
+    ):
+        raise ValueError(
+            f"target_pumping_power_w must be a finite positive number, got {target_pumping_power_w!r}"
+        )
+
+    re_ref = _REFERENCE_RE_AT_0P15W[candidate_id]
+    scale = (float(target_pumping_power_w) / _REFERENCE_POWER_W) ** _RE_POWER_SCALING_EXPONENT
+    return round(float(re_ref * scale), 2)
+
+
+def select_turbulence_model(reynolds_number: float) -> Dict[str, Any]:
+    """
+    Deterministic Reynolds-regime turbulence model selector for OpenFOAM CHT:
+    - ``Re < 2100`` -> ``laminar``, ``transitional_sensitivity_required = False``, ``max_wall_y_plus_target = None``
+    - ``2100 <= Re < 4000`` -> ``kOmegaSST``, ``transitional_sensitivity_required = True``, ``max_wall_y_plus_target = 1.0``
+    - ``Re >= 4000`` -> ``kOmegaSST``, ``transitional_sensitivity_required = False``, ``max_wall_y_plus_target = 1.0``
+    """
+    if not stage4_compare.is_finite_number(reynolds_number) or float(reynolds_number) < 0.0:
+        raise ValueError(
+            f"reynolds_number must be a finite non-negative number, got {reynolds_number!r}"
+        )
+
+    re_val = float(reynolds_number)
+    if re_val < RE_TRANSITIONAL_MIN:
+        return {
+            "estimated_reynolds_number": re_val,
+            "flow_regime": "laminar",
+            "turbulence_model": TURBULENCE_MODEL_LAMINAR,
+            "max_wall_y_plus_target": None,
+            "transitional_sensitivity_required": False,
+        }
+    if re_val < RE_TURBULENT_MIN:
+        return {
+            "estimated_reynolds_number": re_val,
+            "flow_regime": "transitional",
+            "turbulence_model": TURBULENCE_MODEL_KOMEGA_SST,
+            "max_wall_y_plus_target": float(MAX_WALL_Y_PLUS_TURBULENT),
+            "transitional_sensitivity_required": True,
+        }
+    return {
+        "estimated_reynolds_number": re_val,
+        "flow_regime": "turbulent",
+        "turbulence_model": TURBULENCE_MODEL_KOMEGA_SST,
+        "max_wall_y_plus_target": float(MAX_WALL_Y_PLUS_TURBULENT),
+        "transitional_sensitivity_required": False,
+    }
 
 
 def build_openfoam_cht_protocol(
@@ -44,6 +422,12 @@ def build_openfoam_cht_protocol(
                 f"Expected one of {cht_gate.SUPPORTED_CHT_GEOMETRIES}."
             )
 
+    grid_validation = validate_openfoam_grid_pair(
+        coarse_grid=coarse_grid,
+        fine_grid=fine_grid,
+        candidates=candidates,
+    )
+
     regime_keys = ["low_power_0p03w", "nominal_0p15w"]
     if include_high_power_0p50w:
         regime_keys.append("high_power_0p50w")
@@ -51,20 +435,28 @@ def build_openfoam_cht_protocol(
     regimes: Dict[str, Dict[str, Any]] = {}
     for key in regime_keys:
         cfg = stage5_compare.POWER_REGIME_DEFAULTS[key]
+        target_p_w = float(cfg["target_pumping_power_w"])
+        candidate_turbulence_specs = {
+            cid: select_turbulence_model(estimate_candidate_reynolds_number(cid, target_p_w))
+            for cid in candidates
+        }
         regimes[key] = {
             "regime_id": key,
-            "target_pumping_power_w": float(cfg["target_pumping_power_w"]),
+            "target_pumping_power_w": target_p_w,
             "pumping_power_tolerance": float(cfg["pumping_power_tolerance"]),
             "max_pressure_drop_pa": float(cfg["max_pressure_drop_pa"]),
             "reference_candidate_id": str(cfg["reference_candidate_id"]),
             "candidates": list(candidates),
+            "candidate_turbulence_specs": candidate_turbulence_specs,
             "unseen_heat_maps": list(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+            "fresh_confirmation_heat_maps": list(load_cases.FRESH_CONFIRMATION_HEAT_MAP_NAMES),
             "n_simulations_per_grid": len(candidates) * len(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
             "n_simulations_two_grid": 2 * len(candidates) * len(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+            "n_simulations_with_fresh_two_grid": 2 * len(candidates) * len(load_cases.ALL_LOCKED_HEAT_MAP_NAMES),
         }
 
     return {
-        "protocol_version": "1.0.0",
+        "protocol_version": "1.1.0",
         "protocol_id": "openfoam_chtMultiRegionFoam_2regime_falsification",
         "solver": OPENFOAM_SOLVER,
         "evidence_tier": stage5_compare.EVIDENCE_TIER_CHT,
@@ -83,11 +475,26 @@ def build_openfoam_cht_protocol(
             "pumping_power_tolerance": stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
             "max_grid_independence_error_pct": stage5_compare.DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT,
         },
+        "tpms_drag_gate": {
+            "max_E_f": cht_gate.CHT_TPMS_MAX_DRAG_RATIO_EF,
+            "reference_candidate_id": stage5_compare.DEFAULT_REFERENCE_CANDIDATE,
+            "policy": "BLOCK_UNIFORM_TPMS_ABOVE_MAX_EF",
+        },
         "regions": {
             "fluid": {
                 "type": "fluid",
                 "thermophysical_model": "heRhoThermo<pureMixture<constTransport<hConstThermo<rhoConst>>>>",
-                "turbulence_model": "laminar_or_kOmegaSST_lowRe",
+                "turbulence_model": "reynolds_regime_selected",
+                "turbulence_selection_rule": {
+                    "laminar_max_re_exclusive": float(RE_TRANSITIONAL_MIN),
+                    "transitional_re_range": [float(RE_TRANSITIONAL_MIN), float(RE_TURBULENT_MIN)],
+                    "turbulent_min_re_inclusive": float(RE_TURBULENT_MIN),
+                    "laminar_model": TURBULENCE_MODEL_LAMINAR,
+                    "transitional_model": TURBULENCE_MODEL_KOMEGA_SST,
+                    "turbulent_model": TURBULENCE_MODEL_KOMEGA_SST,
+                    "transitional_sensitivity_required": True,
+                    "max_wall_y_plus_turbulent": float(MAX_WALL_Y_PLUS_TURBULENT),
+                },
                 "inlet_bc": {"U": "flowRateInletVelocity_or_fixedPressure", "T": "fixedValue 298.15 K"},
                 "outlet_bc": {"p_rgh": "fixedValue 0 Pa", "U": "zeroGradient", "T": "zeroGradient"},
                 "interface_bc": {"T": "compressible::turbulentTemperatureCoupledBaffleMixed"},
@@ -109,21 +516,38 @@ def build_openfoam_cht_protocol(
             "convergence_residuals": {"p_rgh": 1e-6, "U": 1e-6, "h": 1e-7},
         },
         "mesh_independence": {
-            "coarse_grid": list(coarse_grid),
-            "fine_grid": list(fine_grid),
-            "coarse_voxel_mm": DEFAULT_COARSE_GRID_MM,
-            "fine_voxel_mm": DEFAULT_FINE_GRID_MM,
+            "coarse_grid": list(grid_validation["coarse"]["grid"]),
+            "fine_grid": list(grid_validation["fine"]["grid"]),
+            "coarse_voxel_mm": grid_validation["coarse"]["voxel_mm"],
+            "fine_voxel_mm": grid_validation["fine"]["voxel_mm"],
+            "coarse_cell_spacing_mm": grid_validation["coarse"]["cell_spacing_mm"],
+            "fine_cell_spacing_mm": grid_validation["fine"]["cell_spacing_mm"],
+            "refinement_ratio": grid_validation["refinement_ratio_by_axis"],
+            "min_refinement_ratio": MIN_REFINEMENT_RATIO,
+            "min_cells_per_feature": MIN_CELLS_PER_FEATURE,
+            "integer_channel_alignment_required": True,
+            "candidate_resolution": {
+                "coarse": grid_validation["coarse"]["candidates"],
+                "fine": grid_validation["fine"]["candidates"],
+            },
             "max_allowed_error_pct": stage5_compare.DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT,
             "metric": "max_m |DeltaT_peak_fine(m) - DeltaT_peak_coarse(m)| / DeltaT_peak_fine(m) * 100%",
         },
         "candidates": list(candidates),
         "unseen_heat_maps": list(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+        "fresh_confirmation_heat_maps": list(load_cases.FRESH_CONFIRMATION_HEAT_MAP_NAMES),
         "regimes": regimes,
         "required_report_fields": [
             "per_map_peak_temp_rise_k",
             "W_reference_minus_candidate_k",
+            "W_fresh_k",
+            "E_f",
+            "drag_screen_verdict",
             "pumping_power_error_pct",
             "grid_independence_error_pct",
+            "turbulence_model",
+            "reynolds_number",
+            "max_wall_y_plus",
             "per_map_decisions",
             "cht_falsification_verdict",
         ],
@@ -135,17 +559,34 @@ def generate_openfoam_case_spec(
     target_pumping_power_w: float,
     heat_map_name: str,
     grid_level: str = "fine",
+    estimated_reynolds_number: Optional[float] = None,
+    grid_cells: Optional[Tuple[int, int, int]] = None,
 ) -> Dict[str, Any]:
     """Generate a single-case OpenFOAM ``chtMultiRegionFoam`` run specification."""
     if candidate_id not in cht_gate.SUPPORTED_CHT_GEOMETRIES:
         raise ValueError(f"Unsupported candidate '{candidate_id}'")
-    if heat_map_name not in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES:
-        raise ValueError(f"Unsupported unseen heat map '{heat_map_name}'")
+    if heat_map_name not in load_cases.ALL_LOCKED_HEAT_MAP_NAMES:
+        raise ValueError(f"Unsupported heat map '{heat_map_name}'")
     if grid_level not in ("coarse", "fine"):
         raise ValueError(f"grid_level must be 'coarse' or 'fine', got '{grid_level}'")
 
     regime_id, ref_id = stage5_compare.select_power_regime_reference(target_pumping_power_w)
-    grid = DEFAULT_FINE_CELLS if grid_level == "fine" else DEFAULT_COARSE_CELLS
+    selected_grid = (
+        grid_cells
+        if grid_cells is not None
+        else (DEFAULT_FINE_CELLS if grid_level == "fine" else DEFAULT_COARSE_CELLS)
+    )
+    grid_info = validate_grid_for_candidates(
+        selected_grid,
+        (candidate_id,),
+        grid_label=f"{grid_level}_grid",
+    )
+    re_est = (
+        float(estimated_reynolds_number)
+        if estimated_reynolds_number is not None
+        else estimate_candidate_reynolds_number(candidate_id, float(target_pumping_power_w))
+    )
+    turb_spec = select_turbulence_model(re_est)
 
     return {
         "case_id": f"{candidate_id}_{regime_id}_{heat_map_name}_{grid_level}",
@@ -158,7 +599,15 @@ def generate_openfoam_case_spec(
         "pumping_power_tolerance": stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
         "heat_map_name": heat_map_name,
         "grid_level": grid_level,
-        "grid_cells": list(grid),
+        "grid_cells": list(grid_info["grid"]),
+        "voxel_mm": grid_info["voxel_mm"],
+        "cell_spacing_mm": grid_info["cell_spacing_mm"],
+        "feature_resolution": grid_info["candidates"][candidate_id],
+        "estimated_reynolds_number": turb_spec["estimated_reynolds_number"],
+        "flow_regime": turb_spec["flow_regime"],
+        "turbulence_model": turb_spec["turbulence_model"],
+        "max_wall_y_plus_target": turb_spec["max_wall_y_plus_target"],
+        "transitional_sensitivity_required": turb_spec["transitional_sensitivity_required"],
         "conditions": {
             **dict(load_cases.LOCKED_BENCHMARK_CONDITIONS),
             "pumping_power_w": float(target_pumping_power_w),
@@ -169,9 +618,17 @@ def generate_openfoam_case_spec(
 def write_openfoam_protocol_manifest(
     output_path: str,
     include_high_power_0p50w: bool = False,
+    candidates: Tuple[str, ...] = cht_gate.CHT_FALSIFICATION_CANDIDATES,
+    coarse_grid: Tuple[int, int, int] = DEFAULT_COARSE_CELLS,
+    fine_grid: Tuple[int, int, int] = DEFAULT_FINE_CELLS,
 ) -> Path:
     """Write the OpenFOAM 2-regime CHT falsification protocol manifest to JSON."""
-    protocol = build_openfoam_cht_protocol(include_high_power_0p50w=include_high_power_0p50w)
+    protocol = build_openfoam_cht_protocol(
+        include_high_power_0p50w=include_high_power_0p50w,
+        candidates=candidates,
+        coarse_grid=coarse_grid,
+        fine_grid=fine_grid,
+    )
     path = Path(output_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(protocol, indent=2), encoding="utf-8")

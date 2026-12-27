@@ -347,13 +347,57 @@ class TestThermalSolver:
         }
         return volume, k_field, velocity, bc, h_field, heat_flux_maps
 
+    def _solve_coupled_batch(self, problem, solver_params, heat_flux_maps=None):
+        """Solve a batch of heat flux maps for a coupled test problem."""
+        volume, k_field, velocity, bc, h_field, default_maps = problem
+        return thermal_solver.solve_thermal_fields_batch(
+            volume=volume,
+            thermal_conductivity=k_field,
+            voxel_size_mm=0.1,
+            boundary_conditions=bc,
+            heat_flux_maps=default_maps if heat_flux_maps is None else heat_flux_maps,
+            convective_coefficient=h_field,
+            solver_params=solver_params,
+            velocity=velocity,
+        )
+
+    def _assert_batch_matches_single_solve(
+        self, problem, solver_params, batch_results, expected_solvers
+    ):
+        """Assert each batch result matches solve_thermal_field within tight tolerance."""
+        volume, k_field, velocity, bc, h_field, heat_flux_maps = problem
+        allowed_solvers = (
+            (expected_solvers,) if isinstance(expected_solvers, str) else expected_solvers
+        )
+
+        assert set(batch_results.keys()) == set(heat_flux_maps.keys())
+        for map_id, flux_map in heat_flux_maps.items():
+            res_batch = batch_results[map_id]
+            assert res_batch['converged'] is True
+            assert res_batch['solver'] in allowed_solvers
+
+            map_bc = dict(bc)
+            map_bc['heat_flux_map_w_m2'] = flux_map
+            res_single = thermal_solver.solve_thermal_field(
+                volume=volume,
+                thermal_conductivity=k_field,
+                voxel_size_mm=0.1,
+                boundary_conditions=map_bc,
+                convective_coefficient=h_field,
+                solver_params=solver_params,
+                velocity=velocity,
+            )
+            assert res_single['converged'] is True
+            assert res_single['solver'] == res_batch['solver']
+            np.testing.assert_allclose(
+                res_batch['temperature'], res_single['temperature'], rtol=0.0, atol=1e-12
+            )
+
     def test_batch_reuses_jacobi_preconditioner_and_matches_single_solve(self):
         """Batch iterative solve builds Jacobi once, avoids spilu, and matches solve_thermal_field."""
         from unittest.mock import patch
 
-        volume, k_field, velocity, bc, h_field, heat_flux_maps = (
-            self._create_coupled_test_problem(nx=8, ny=8, nz=8)
-        )
+        problem = self._create_coupled_test_problem(nx=8, ny=8, nz=8)
         solver_params = {'method': 'bicgstab', 'tol': 1e-8, 'max_iter': 1000}
 
         with patch.object(
@@ -361,182 +405,81 @@ class TestThermalSolver:
         ) as mock_build, patch.object(
             thermal_solver.splinalg, 'spilu', wraps=thermal_solver.splinalg.spilu
         ) as mock_spilu:
-            batch_results = thermal_solver.solve_thermal_fields_batch(
-                volume=volume,
-                thermal_conductivity=k_field,
-                voxel_size_mm=0.1,
-                boundary_conditions=bc,
-                heat_flux_maps=heat_flux_maps,
-                convective_coefficient=h_field,
-                solver_params=solver_params,
-                velocity=velocity,
-            )
+            batch_results = self._solve_coupled_batch(problem, solver_params)
             assert mock_build.call_count == 1
             assert mock_spilu.call_count == 0
 
-        assert set(batch_results.keys()) == set(heat_flux_maps.keys())
-        for map_id, flux_map in heat_flux_maps.items():
-            res_batch = batch_results[map_id]
-            assert res_batch['converged'] is True
-            assert res_batch['solver'] == 'bicgstab_jacobi'
-
-            map_bc = dict(bc)
-            map_bc['heat_flux_map_w_m2'] = flux_map
-            res_single = thermal_solver.solve_thermal_field(
-                volume=volume,
-                thermal_conductivity=k_field,
-                voxel_size_mm=0.1,
-                boundary_conditions=map_bc,
-                convective_coefficient=h_field,
-                solver_params=solver_params,
-                velocity=velocity,
-            )
-            assert res_single['converged'] is True
-            assert res_single['solver'] == res_batch['solver']
-            np.testing.assert_allclose(
-                res_batch['temperature'], res_single['temperature'], rtol=0.0, atol=1e-12
-            )
+        self._assert_batch_matches_single_solve(
+            problem, solver_params, batch_results, 'bicgstab_jacobi'
+        )
 
     def test_batch_reuses_lazy_spilu_preconditioner_and_matches_single_solve(self):
         """When Jacobi fails to converge, batch computes lazy spilu once and reuses it across maps."""
         from unittest.mock import patch
 
-        volume, k_field, velocity, bc, h_field, heat_flux_maps = (
-            self._create_coupled_test_problem(nx=12, ny=12, nz=20)
-        )
+        problem = self._create_coupled_test_problem(nx=12, ny=12, nz=20)
         solver_params = {'method': 'bicgstab', 'tol': 1e-8, 'max_iter': 2}
 
         with patch.object(
             thermal_solver.splinalg, 'spilu', wraps=thermal_solver.splinalg.spilu
         ) as mock_spilu:
-            batch_results = thermal_solver.solve_thermal_fields_batch(
-                volume=volume,
-                thermal_conductivity=k_field,
-                voxel_size_mm=0.1,
-                boundary_conditions=bc,
-                heat_flux_maps=heat_flux_maps,
-                convective_coefficient=h_field,
-                solver_params=solver_params,
-                velocity=velocity,
-            )
+            batch_results = self._solve_coupled_batch(problem, solver_params)
             assert mock_spilu.call_count == 1
 
-        assert set(batch_results.keys()) == set(heat_flux_maps.keys())
-        for map_id, flux_map in heat_flux_maps.items():
-            res_batch = batch_results[map_id]
-            assert res_batch['converged'] is True
-            assert res_batch['solver'] in (
-                'bicgstab_spilu', 'gmres_spilu', 'direct_sparse_fallback'
-            )
-
-            map_bc = dict(bc)
-            map_bc['heat_flux_map_w_m2'] = flux_map
-            res_single = thermal_solver.solve_thermal_field(
-                volume=volume,
-                thermal_conductivity=k_field,
-                voxel_size_mm=0.1,
-                boundary_conditions=map_bc,
-                convective_coefficient=h_field,
-                solver_params=solver_params,
-                velocity=velocity,
-            )
-            assert res_single['converged'] is True
-            assert res_single['solver'] == res_batch['solver']
-            np.testing.assert_allclose(
-                res_batch['temperature'], res_single['temperature'], rtol=0.0, atol=1e-12
-            )
+        self._assert_batch_matches_single_solve(
+            problem,
+            solver_params,
+            batch_results,
+            ('bicgstab_spilu', 'gmres_spilu', 'direct_sparse_fallback'),
+        )
 
     def test_batch_caches_spilu_failure_and_falls_back_to_direct(self):
         """When Jacobi fails and spilu raises, batch caches the failure once and falls back to direct."""
         from unittest.mock import patch
 
-        volume, k_field, velocity, bc, h_field, heat_flux_maps = (
-            self._create_coupled_test_problem(nx=12, ny=12, nz=20)
-        )
+        problem = self._create_coupled_test_problem(nx=12, ny=12, nz=20)
         solver_params = {'method': 'bicgstab', 'tol': 1e-8, 'max_iter': 2}
 
         with patch.object(
             thermal_solver.splinalg, 'spilu', side_effect=RuntimeError("spilu failed")
         ) as mock_spilu:
-            batch_results = thermal_solver.solve_thermal_fields_batch(
-                volume=volume,
-                thermal_conductivity=k_field,
-                voxel_size_mm=0.1,
-                boundary_conditions=bc,
-                heat_flux_maps=heat_flux_maps,
-                convective_coefficient=h_field,
-                solver_params=solver_params,
-                velocity=velocity,
-            )
+            batch_results = self._solve_coupled_batch(problem, solver_params)
             assert mock_spilu.call_count == 1
 
-            for map_id, flux_map in heat_flux_maps.items():
-                res_batch = batch_results[map_id]
-                assert res_batch['converged'] is True
-                assert res_batch['solver'] == 'direct_sparse_fallback'
-
-                map_bc = dict(bc)
-                map_bc['heat_flux_map_w_m2'] = flux_map
-                res_single = thermal_solver.solve_thermal_field(
-                    volume=volume,
-                    thermal_conductivity=k_field,
-                    voxel_size_mm=0.1,
-                    boundary_conditions=map_bc,
-                    convective_coefficient=h_field,
-                    solver_params=solver_params,
-                    velocity=velocity,
-                )
-                assert res_single['solver'] == res_batch['solver']
-                np.testing.assert_allclose(
-                    res_batch['temperature'], res_single['temperature'], rtol=0.0, atol=1e-12
-                )
+            self._assert_batch_matches_single_solve(
+                problem, solver_params, batch_results, 'direct_sparse_fallback'
+            )
 
     def test_batch_skips_preconditioner_for_empty_maps_and_direct_paths(self):
         """Skip preconditioner setup for empty map batches and direct solve paths."""
         from unittest.mock import patch
 
-        volume, k_field, velocity, bc, h_field, heat_flux_maps = (
-            self._create_coupled_test_problem(nx=8, ny=8, nz=8)
-        )
+        problem = self._create_coupled_test_problem(nx=8, ny=8, nz=8)
+        heat_flux_maps = problem[5]
 
         with patch.object(
             thermal_solver, '_build_preconditioner', wraps=thermal_solver._build_preconditioner
         ) as mock_build:
-            empty_res = thermal_solver.solve_thermal_fields_batch(
-                volume=volume,
-                thermal_conductivity=k_field,
-                voxel_size_mm=0.1,
-                boundary_conditions=bc,
+            empty_res = self._solve_coupled_batch(
+                problem,
+                {'method': 'bicgstab', 'tol': 1e-6},
                 heat_flux_maps={},
-                convective_coefficient=h_field,
-                solver_params={'method': 'bicgstab', 'tol': 1e-6},
-                velocity=velocity,
             )
             assert empty_res == {}
             assert mock_build.call_count == 0
 
-            direct_res = thermal_solver.solve_thermal_fields_batch(
-                volume=volume,
-                thermal_conductivity=k_field,
-                voxel_size_mm=0.1,
-                boundary_conditions=bc,
+            direct_res = self._solve_coupled_batch(
+                problem,
+                {'method': 'direct', 'tol': 1e-6},
                 heat_flux_maps={'uniform': heat_flux_maps['uniform']},
-                convective_coefficient=h_field,
-                solver_params={'method': 'direct', 'tol': 1e-6},
-                velocity=velocity,
             )
             assert direct_res['uniform']['converged'] is True
             assert mock_build.call_count == 0
 
-            auto_small_res = thermal_solver.solve_thermal_fields_batch(
-                volume=volume,
-                thermal_conductivity=k_field,
-                voxel_size_mm=0.1,
-                boundary_conditions=bc,
+            auto_small_res = self._solve_coupled_batch(
+                problem,
+                {'method': 'auto', 'tol': 1e-6},
                 heat_flux_maps={'uniform': heat_flux_maps['uniform']},
-                convective_coefficient=h_field,
-                solver_params={'method': 'auto', 'tol': 1e-6},
-                velocity=velocity,
             )
             assert auto_small_res['uniform']['converged'] is True
             assert mock_build.call_count == 0
@@ -1237,4 +1180,306 @@ class TestStage4ToStage5HydraulicScaleParity:
         assert np.all(np.isfinite(h_field))
         assert np.all(h_field > 0.0)
         np.testing.assert_allclose(h_field.ravel(), expected_h, rtol=1e-12)
+
+
+class TestUnifiedHotspotSuiteBatch:
+    """Verify unified uniform + hotspot suite single-batch coupling and CLI path."""
+
+    @staticmethod
+    def _make_coupled_candidate(nx=12, ny=12, nz=16, fluid_on_heated_face=False):
+        volume = np.zeros((nx, ny, nz), dtype=bool)
+        if fluid_on_heated_face:
+            volume[0:nx - 2, 2:ny - 2, :] = True
+        else:
+            volume[2:nx - 2, 2:ny - 2, :] = True
+
+        vx = np.zeros((nx, ny, nz), dtype=np.float64)
+        vy = np.zeros((nx, ny, nz), dtype=np.float64)
+        vz = np.zeros((nx, ny, nz), dtype=np.float64)
+        vz[volume] = 0.08
+        velocity = {'vx': vx, 'vy': vy, 'vz': vz}
+
+        return {
+            'candidate_id': 'cand_unified_test',
+            'geometry': volume,
+            'pressure': np.zeros((nx, ny, nz), dtype=np.float64),
+            'velocity': velocity,
+            'metrics': {
+                'simulated_quantities': {
+                    'pressure_drop': {'pressure_drop_pa': 100.0, 'label': 'SIMULATED'},
+                },
+                'geometric_quantities': {'porosity': float(np.mean(volume))},
+            },
+            'provenance': {},
+            'solver_info': {'converged': True},
+            'grid_info': {
+                'shape': volume.shape,
+                'voxel_size_mm': 0.2,
+                'porosity': float(np.mean(volume)),
+            },
+        }
+
+    def test_solve_thermal_fields_batch_preserves_iterations(self):
+        """solve_thermal_fields_batch preserves integer iterations on direct and iterative paths."""
+        # Direct path (n <= 2000)
+        cand_small = self._make_coupled_candidate(nx=8, ny=8, nz=8)
+        bc = bc_module.get_matched_thermal_boundary_conditions(heat_flux_w_m2=1e6)
+        vol, vel, vox_mm, k_field, h_field = coupling._prepare_coupled_thermal_fields(cand_small, bc)
+        q_map = np.full((8, 8), 1e6, dtype=np.float64)
+
+        res_direct = thermal_solver.solve_thermal_fields_batch(
+            volume=vol,
+            thermal_conductivity=k_field,
+            voxel_size_mm=vox_mm,
+            boundary_conditions=bc,
+            heat_flux_maps={'u': q_map},
+            convective_coefficient=h_field,
+            solver_params={'method': 'direct', 'tol': 1e-6},
+            velocity=vel,
+        )['u']
+        assert res_direct['solver'] == 'direct_sparse_lu'
+        assert res_direct['iterations'] == 1
+
+        # Iterative path (n > 2000)
+        cand_iter = self._make_coupled_candidate(nx=12, ny=12, nz=16)
+        vol_i, vel_i, vox_mm_i, k_i, h_i = coupling._prepare_coupled_thermal_fields(cand_iter, bc)
+        q_map_i = np.full((12, 16), 1e6, dtype=np.float64)
+        res_single = thermal_solver.solve_thermal_field(
+            volume=vol_i,
+            thermal_conductivity=k_i,
+            voxel_size_mm=vox_mm_i,
+            boundary_conditions=bc,
+            convective_coefficient=h_i,
+            solver_params={'method': 'auto', 'tol': 1e-6},
+            velocity=vel_i,
+        )
+        res_batch = thermal_solver.solve_thermal_fields_batch(
+            volume=vol_i,
+            thermal_conductivity=k_i,
+            voxel_size_mm=vox_mm_i,
+            boundary_conditions=bc,
+            heat_flux_maps={'u': q_map_i},
+            convective_coefficient=h_i,
+            solver_params={'method': 'auto', 'tol': 1e-6},
+            velocity=vel_i,
+        )['u']
+        assert res_batch['converged'] is True
+        assert res_batch['solver'] == res_single['solver']
+        assert res_batch['iterations'] == res_single['iterations']
+        assert isinstance(res_batch['iterations'], int) and res_batch['iterations'] >= 1
+        assert np.max(np.abs(res_batch['temperature'] - res_single['temperature'])) == 0.0
+
+    @pytest.mark.parametrize('bp_voxels', [0, 2])
+    def test_unified_matches_legacy_two_call_sequence(self, bp_voxels):
+        """Unified batch matches legacy two-call outputs with exact parity and single assembly."""
+        from unittest.mock import patch
+        from stage5_thermal import hotspot_suite as hs_mod
+
+        suite_id_before = hs_mod.SUITE_ID
+        suite_hash_before = hs_mod.SUITE_HASH
+
+        # 12 * 12 * 16 = 2304 > 2000 -> iterative path in 'auto' mode for exact 0.00 C parity
+        cand = self._make_coupled_candidate(
+            nx=12, ny=12, nz=16, fluid_on_heated_face=(bp_voxels > 0)
+        )
+        bc = bc_module.get_matched_thermal_boundary_conditions(
+            heat_flux_w_m2=1e6,
+            baseplate_voxels=bp_voxels if bp_voxels > 0 else None,
+        )
+        solver_params = {'tol': 1e-6}
+
+        legacy_thermal = coupling.run_coupled_thermal_simulation(cand, bc, solver_params)
+        legacy_hs = coupling.run_hotspot_suite_evaluation(
+            cand, bc, solver_params, splits=('dev', 'held_out'), base_heat_flux_w_m2=1e6
+        )
+        legacy_metrics = metrics_module.compute_all_thermal_metrics(legacy_thermal, cand, bc)
+
+        seen_map_keys = []
+        orig_batch = thermal_solver.solve_thermal_fields_batch
+
+        def _spy_batch(*args, **kwargs):
+            seen_map_keys.append(list(kwargs['heat_flux_maps'].keys()))
+            return orig_batch(*args, **kwargs)
+
+        with patch.object(
+            coupling, '_prepare_coupled_thermal_fields',
+            wraps=coupling._prepare_coupled_thermal_fields,
+        ) as mock_prep, patch.object(
+            thermal_solver, 'build_thermal_operator',
+            wraps=thermal_solver.build_thermal_operator,
+        ) as mock_build, patch.object(
+            thermal_solver, 'solve_thermal_fields_batch',
+            side_effect=_spy_batch,
+        ):
+            unified_thermal, unified_hs = coupling.run_coupled_thermal_with_hotspot_suite(
+                cand, bc, solver_params, splits=('dev', 'held_out'), base_heat_flux_w_m2=1e6
+            )
+
+        assert mock_prep.call_count == 1
+        assert mock_build.call_count == 1
+        # Must reuse dev_uniform_baseline rather than appending a 9th map
+        assert len(seen_map_keys) == 1
+        assert len(seen_map_keys[0]) == 8
+        assert 'dev_uniform_baseline' in seen_map_keys[0]
+
+        # Exact 0.00 C parity on identical iterative solver path (and well within 1e-12 C)
+        max_diff = float(np.max(np.abs(unified_thermal['temperature'] - legacy_thermal['temperature'])))
+        assert max_diff == 0.0
+
+        # Metadata and downstream consumer fields
+        assert unified_thermal['converged'] == legacy_thermal['converged']
+        assert unified_thermal['iterations'] == legacy_thermal['iterations']
+        assert unified_thermal['baseplate_voxels_prepended'] == bp_voxels
+        assert unified_thermal['baseplate_thickness_mm'] == pytest.approx(bp_voxels * 0.2)
+        assert unified_thermal['h_field'] is not None
+        np.testing.assert_array_equal(unified_thermal['h_field'], legacy_thermal['h_field'])
+        assert unified_thermal['face_velocities'] is not None
+        if bp_voxels > 0:
+            assert 'volume' in unified_thermal
+            assert 'velocity' in unified_thermal
+            assert unified_thermal['volume'].shape[0] == cand['geometry'].shape[0] + bp_voxels
+            assert unified_thermal['velocity']['vz'].shape == unified_thermal['volume'].shape
+        else:
+            assert 'volume' not in unified_thermal
+            assert 'velocity' not in unified_thermal
+
+        unified_metrics = metrics_module.compute_all_thermal_metrics(unified_thermal, cand, bc)
+        for key in ('T_max_c', 'T_mean_c', 'T_min_c', 'T_out_c'):
+            assert unified_metrics['thermal_simulated_quantities']['temperature_statistics'][key] == pytest.approx(
+                legacy_metrics['thermal_simulated_quantities']['temperature_statistics'][key],
+                rel=0.0, abs=1e-12,
+            )
+        assert unified_metrics['thermal_simulated_quantities']['thermal_resistance'][
+            'thermal_resistance_k_w'
+        ] == pytest.approx(
+            legacy_metrics['thermal_simulated_quantities']['thermal_resistance'][
+                'thermal_resistance_k_w'
+            ],
+            rel=0.0, abs=1e-12,
+        )
+
+        # Hotspot evaluation parity
+        assert unified_hs['suite_id'] == legacy_hs['suite_id'] == suite_id_before
+        assert unified_hs['suite_hash'] == legacy_hs['suite_hash'] == suite_hash_before
+        for split_name in ('dev', 'held_out'):
+            u_split = unified_hs['splits'][split_name]
+            l_split = legacy_hs['splits'][split_name]
+            assert u_split['worst_map_id'] == l_split['worst_map_id']
+            assert u_split['W_c'] == pytest.approx(l_split['W_c'], rel=0.0, abs=1e-12)
+            assert set(u_split['per_map'].keys()) == set(l_split['per_map'].keys())
+
+        # Locked suite arrays remain read-only
+        suite_after = hs_mod.get_locked_hotspot_suite((12, 16), include_held_out=True)
+        for split_maps in suite_after['splits'].values():
+            for arr in split_maps.values():
+                assert arr.flags.writeable is False
+
+    def test_unified_handles_missing_dev_split_and_mismatched_base_flux(self):
+        """When dev is absent or base_heat_flux differs from BC, solve a dedicated uniform map in-batch."""
+        cand = self._make_coupled_candidate(nx=8, ny=8, nz=10)
+        bc = bc_module.get_matched_thermal_boundary_conditions(heat_flux_w_m2=1e6)
+        solver_params = {'tol': 1e-6}
+
+        legacy_thermal = coupling.run_coupled_thermal_simulation(cand, bc, solver_params)
+
+        # Case 1: splits=('held_out',) omits dev_uniform_baseline
+        u_thermal_ho, u_hs_ho = coupling.run_coupled_thermal_with_hotspot_suite(
+            cand, bc, solver_params, splits=('held_out',), base_heat_flux_w_m2=1e6
+        )
+        np.testing.assert_allclose(
+            u_thermal_ho['temperature'], legacy_thermal['temperature'], rtol=1e-12, atol=1e-12
+        )
+        assert list(u_hs_ho['splits'].keys()) == ['held_out']
+        assert u_hs_ho['splits']['held_out']['n_maps'] == 4
+        assert '__uniform_baseline__' not in u_hs_ho['splits']['held_out']['per_map']
+
+        # Case 2: base_heat_flux_w_m2 differs from bc['heat_flux_w_m2']
+        u_thermal_mm, u_hs_mm = coupling.run_coupled_thermal_with_hotspot_suite(
+            cand, bc, solver_params, splits=('dev',), base_heat_flux_w_m2=2e6
+        )
+        np.testing.assert_allclose(
+            u_thermal_mm['temperature'], legacy_thermal['temperature'], rtol=1e-12, atol=1e-12
+        )
+        assert u_hs_mm['base_heat_flux_w_m2'] == pytest.approx(2e6)
+        assert u_hs_mm['splits']['dev']['n_maps'] == 4
+        assert '__uniform_baseline__' not in u_hs_mm['splits']['dev']['per_map']
+        # dev_uniform_baseline was solved at 2e6, so its peak must exceed the 1e6 uniform baseline
+        dev_base_peak = u_hs_mm['splits']['dev']['per_map']['dev_uniform_baseline']['T_peak_c']
+        assert dev_base_peak > float(np.max(u_thermal_mm['temperature']))
+
+    def test_cli_hotspot_suite_runs_single_pass_and_blocks_redundant_calls(self, tmp_path):
+        """Regression test: CLI hotspot_suite mode prepares fields and builds operator once per candidate."""
+        import json
+        from unittest.mock import patch
+        from stage5_thermal import cli as s5_cli
+
+        stage4_dir = 'results/stage4_sim_smoke'
+        if not os.path.exists(stage4_dir):
+            pytest.skip("Stage 4 smoke outputs not available")
+
+        out_hs = tmp_path / 'out_hotspot_suite'
+        with patch.object(
+            coupling, '_prepare_coupled_thermal_fields',
+            wraps=coupling._prepare_coupled_thermal_fields,
+        ) as mock_prep, patch.object(
+            thermal_solver, 'build_thermal_operator',
+            wraps=thermal_solver.build_thermal_operator,
+        ) as mock_build, patch.object(
+            coupling, 'run_coupled_thermal_simulation',
+            wraps=coupling.run_coupled_thermal_simulation,
+        ) as mock_standalone, patch.object(
+            coupling, 'run_hotspot_suite_evaluation',
+            wraps=coupling.run_hotspot_suite_evaluation,
+        ) as mock_hs_only:
+            res = s5_cli.run_thermal_validation(
+                stage4_dir=stage4_dir,
+                output_dir=str(out_hs),
+                top_k=1,
+                mode='smoke',
+                heat_flux_mode='hotspot_suite',
+                heat_flux_w_m2=1e6,
+                baseplate_voxels=2,
+            )
+
+        assert res['status'] == 'success'
+        assert res['n_candidates'] == 1
+        assert mock_prep.call_count == 1
+        assert mock_build.call_count == 1
+        assert mock_standalone.call_count == 0
+        assert mock_hs_only.call_count == 0
+
+        summary_path = out_hs / 'stage5_summary.json'
+        assert summary_path.exists()
+        summary = json.loads(summary_path.read_text())
+        assert summary['n_candidates'] == 1
+        cand_id = summary['candidates'][0]['candidate_id']
+        cand_dir = out_hs / cand_id
+        for fname in (
+            'thermal_metrics.json',
+            'hotspot_evaluation.json',
+            'provenance.json',
+            'solver_info.json',
+            'temperature_field.npy',
+        ):
+            assert (cand_dir / fname).exists()
+
+        # Verify uniform mode still uses run_coupled_thermal_simulation
+        out_uni = tmp_path / 'out_uniform'
+        with patch.object(
+            coupling, 'run_coupled_thermal_simulation',
+            wraps=coupling.run_coupled_thermal_simulation,
+        ) as mock_standalone_uni:
+            res_uni = s5_cli.run_thermal_validation(
+                stage4_dir=stage4_dir,
+                output_dir=str(out_uni),
+                top_k=1,
+                mode='smoke',
+                heat_flux_mode='uniform',
+                heat_flux_w_m2=1e6,
+                baseplate_voxels=2,
+            )
+        assert res_uni['status'] == 'success'
+        assert mock_standalone_uni.call_count == 1
+        assert not (out_uni / cand_id / 'hotspot_evaluation.json').exists()
+
 
