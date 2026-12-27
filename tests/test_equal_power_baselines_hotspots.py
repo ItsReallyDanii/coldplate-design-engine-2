@@ -45,7 +45,6 @@ class TestSerpentineUTurns:
     def test_non_identical_cross_sections_and_connected_u_turns(self, num_passes, resolution):
         vol, meta = channels3d.generate_serpentine_channel_3d(
             params={"channel_width_px": 4, "num_passes": num_passes},
-            grid_config={},
             height_mm=2.0,
             resolution=resolution,
         )
@@ -96,7 +95,6 @@ class TestSerpentineUTurns:
         """validate_geometry with require_inlet_outlet_connected=True catches breaks."""
         vol, _ = channels3d.generate_serpentine_channel_3d(
             params={"channel_width_px": 3, "num_passes": 3},
-            grid_config={},
             resolution=20,
         )
         # Break the serpentine channel in half along axis 2
@@ -201,7 +199,6 @@ class TestEqualPumpingPowerStage4:
         """Scaled pressure field must satisfy A @ p_scaled == rhs_scaled to machine precision."""
         vol, _ = channels3d.generate_straight_channel_3d(
             params={"num_channels": 3, "channel_width_fraction": 0.4},
-            grid_config={},
             resolution=12,
         )
         grid = s4_grid.setup_simulation_grid(vol, voxel_size_mm=0.1)
@@ -231,7 +228,6 @@ class TestEqualPumpingPowerStage4:
         """verify_matched_conditions fails if pumping_power_w exceeds tolerance."""
         vol, _ = channels3d.generate_straight_channel_3d(
             params={"num_channels": 3, "channel_width_fraction": 0.4},
-            grid_config={},
             resolution=10,
         )
         grid = s4_grid.setup_simulation_grid(vol, voxel_size_mm=0.1)
@@ -254,7 +250,6 @@ class TestEqualPumpingPowerStage4:
         """A 5-pass serpentine at 1.0 W exceeds 30 kPa, is flagged infeasible, and stays unclamped."""
         vol, _ = channels3d.generate_serpentine_channel_3d(
             params={"channel_width_px": 2, "num_passes": 5},
-            grid_config={},
             height_mm=2.0,
             resolution=20,
         )
@@ -323,13 +318,11 @@ class TestEqualPumpingPowerStage4:
         """verify_matched_conditions flags exceeds_max_pressure_drop and inconsistent caps."""
         vol_straight, _ = channels3d.generate_straight_channel_3d(
             params={"num_channels": 2, "channel_width_fraction": 0.6},
-            grid_config={},
             height_mm=2.0,
             resolution=20,
         )
         vol_serp5, _ = channels3d.generate_serpentine_channel_3d(
             params={"channel_width_px": 2, "num_passes": 5},
-            grid_config={},
             height_mm=2.0,
             resolution=20,
         )
@@ -412,7 +405,7 @@ class TestNonTPMSReconstruction:
          "3d_pin_fin"),
     ])
     def test_reconstruct_non_tpms_raw_and_promoted(self, generator, params, expected_type):
-        vol_orig, meta = generator(params, {}, height_mm=2.0, resolution=16)
+        vol_orig, meta = generator(params, height_mm=2.0, resolution=16)
         assert meta["type"] == expected_type
 
         # Raw Stage 3 metadata (no stage2_params key)
@@ -437,7 +430,7 @@ class TestNonTPMSReconstruction:
         """Stage 5 metadata reconstruction round-trips straight-channel orientation and baseplate_voxels."""
         params = {"num_channels": 3, "channel_width_fraction": 0.4, **extra_params}
         vol_orig, meta = channels3d.generate_straight_channel_3d(
-            params, {}, height_mm=2.0, resolution=16
+            params, height_mm=2.0, resolution=16
         )
         assert meta["orientation"] == extra_params["orientation"]
         assert meta["baseplate_voxels"] == extra_params["baseplate_voxels"]
@@ -463,12 +456,10 @@ class TestNonTPMSReconstruction:
         """Vertical fins and horizontal slabs have identical Stage 4 dP, Q, and porosity on cubic grids."""
         vol_v, _ = channels3d.generate_straight_channel_3d(
             {"num_channels": 3, "channel_width_fraction": 0.4, "orientation": "vertical"},
-            {},
             resolution=12,
         )
         vol_h, _ = channels3d.generate_straight_channel_3d(
             {"num_channels": 3, "channel_width_fraction": 0.4, "orientation": "horizontal"},
-            {},
             resolution=12,
         )
         bc = s4_bc.get_equal_pumping_power_boundary_conditions(target_pumping_power_w=0.15)
@@ -500,7 +491,6 @@ class TestHotspotSuiteAndStage5FourFamilies:
     def test_2d_heat_flux_uniform_matches_scalar_and_hotspot_shifts_peak(self):
         vol, _ = channels3d.generate_straight_channel_3d(
             params={"num_channels": 2, "channel_width_fraction": 0.4},
-            grid_config={},
             resolution=10,
         )
         k_field = s5_coupling.prepare_thermal_conductivity_field(vol, 200.0, 0.6)
@@ -589,7 +579,7 @@ class TestHotspotSuiteAndStage5FourFamilies:
         s5_results = []
 
         for cid, gen_fn, params in family_specs:
-            vol, meta = gen_fn(params, {}, height_mm=2.0, resolution=resolution)
+            vol, meta = gen_fn(params, height_mm=2.0, resolution=resolution)
             # Confirm Stage 5 reconstruction works without ValueError for all 4 families
             vol_reconstructed = s5_load.reconstruct_geometry_from_metadata(meta)
             assert np.array_equal(vol_reconstructed, vol)
