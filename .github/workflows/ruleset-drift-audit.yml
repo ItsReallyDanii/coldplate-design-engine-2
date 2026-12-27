@@ -58,13 +58,36 @@ jobs:
         run: |
           if ! ./scripts/sync_main_ruleset.sh --check --repo "${GITHUB_REPOSITORY}" --allow-unverified-auto-merge; then
             echo "::error::Live main branch ruleset or auto-merge settings have drifted from .github/rulesets/main.json."
+            env_status="unverified"
+            env_detail=""
+            if env_out="$(gh api "repos/${GITHUB_REPOSITORY}/environments/ruleset-admin" 2>&1)"; then
+              env_status="configured"
+            else
+              env_detail="${env_out}"
+              if printf '%s' "${env_out}" | grep -qiE "HTTP 404|Not Found"; then
+                env_status="missing"
+              fi
+            fi
+
             echo "Remediation (repository admin required):"
             echo "  Option A (local admin gh CLI):"
             echo "    1. Authenticate with an admin GitHub account: gh auth login"
             echo "    2. Apply the declarative ruleset and enable auto-merge: ./scripts/sync_main_ruleset.sh --apply"
             echo "    3. Verify live settings match .github/rulesets/main.json: ./scripts/sync_main_ruleset.sh --check"
             echo "  Option B (gated workflow_dispatch):"
-            echo "    Run 'Ruleset Drift Audit' on 'main' with apply_ruleset=true and approve the 'ruleset-admin' environment."
+            if [ "${env_status}" = "configured" ]; then
+              echo "    Environment status: 'ruleset-admin' is configured on ${GITHUB_REPOSITORY}."
+              echo "    Run 'Ruleset Drift Audit' on 'main' with apply_ruleset=true (gh workflow run ruleset-drift-audit.yml --ref main -f apply_ruleset=true) and approve the 'ruleset-admin' environment."
+            elif [ "${env_status}" = "missing" ]; then
+              echo "    Environment status: 'ruleset-admin' is NOT configured on ${GITHUB_REPOSITORY} and still needs one-time admin bootstrap."
+              echo "    1. Create the 'ruleset-admin' GitHub environment in Settings -> Environments with required reviewer approval and a deployment branch policy limited to 'main'."
+              echo "    2. Add the repository Administration (read and write) environment secret documented in AGENTS.md to 'ruleset-admin'."
+              echo "    3. Dispatch 'Ruleset Drift Audit' on 'main' with apply_ruleset=true (gh workflow run ruleset-drift-audit.yml --ref main -f apply_ruleset=true) and approve the 'ruleset-admin' deployment."
+            else
+              echo "    Environment status: could not verify whether 'ruleset-admin' is configured (${env_detail})."
+              echo "    If 'ruleset-admin' has not been bootstrapped yet, create it with required reviewer approval, a 'main'-only deployment branch policy, and the Administration (read and write) environment secret documented in AGENTS.md."
+              echo "    Then run 'Ruleset Drift Audit' on 'main' with apply_ruleset=true and approve the 'ruleset-admin' environment."
+            fi
             exit 1
           fi
 
@@ -81,13 +104,59 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Preflight check for ruleset-admin token and Administration access
+        env:
+          GH_TOKEN: ${{ secrets.RULESET_ADMIN_TOKEN }}
+        run: |
+          print_remediation() {
+            echo "Bootstrap / remediation steps for 'ruleset-admin' on ${GITHUB_REPOSITORY}:"
+            echo "  1. Create the 'ruleset-admin' GitHub environment with required reviewer approval and a deployment branch policy limited to 'main'."
+            echo "  2. Provision environment secret RULESET_ADMIN_TOKEN in 'ruleset-admin' using a least-privilege GitHub App installation token or fine-grained PAT scoped strictly to repository Administration (read and write) on ${GITHUB_REPOSITORY}."
+            echo "  3. Re-run 'Ruleset Drift Audit' on 'main' with apply_ruleset=true (gh workflow run ruleset-drift-audit.yml --ref main -f apply_ruleset=true) and approve the 'ruleset-admin' deployment."
+            echo "  Alternative: apply locally with an admin gh session: ./scripts/sync_main_ruleset.sh --apply"
+          }
+
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error::Preflight failed: missing required environment secret RULESET_ADMIN_TOKEN in environment 'ruleset-admin'."
+            print_remediation
+            exit 1
+          fi
+
+          if ! repo_json="$(gh api "repos/${GITHUB_REPOSITORY}" 2>&1)"; then
+            echo "::error::Preflight failed: RULESET_ADMIN_TOKEN could not query repos/${GITHUB_REPOSITORY} (${repo_json})."
+            print_remediation
+            exit 1
+          fi
+
+          if ! python3 - "${repo_json}" <<'PY'
+          import json
+          import sys
+
+          payload = json.loads(sys.argv[1])
+          if not isinstance(payload, dict):
+              sys.exit(1)
+          perms = payload.get("permissions")
+          if isinstance(perms, dict) and perms.get("admin") is False:
+              sys.exit(1)
+          if not isinstance(payload.get("allow_auto_merge"), bool):
+              sys.exit(1)
+          PY
+          then
+            echo "::error::Preflight failed: RULESET_ADMIN_TOKEN lacks repository Administration (read and write) access on ${GITHUB_REPOSITORY} (allow_auto_merge metadata unavailable or admin permission denied)."
+            print_remediation
+            exit 1
+          fi
+
+          if ! rulesets_err="$(gh api "repos/${GITHUB_REPOSITORY}/rulesets" 2>&1 >/dev/null)"; then
+            echo "::error::Preflight failed: RULESET_ADMIN_TOKEN cannot access repos/${GITHUB_REPOSITORY}/rulesets (requires repository Administration read and write permission): ${rulesets_err}"
+            print_remediation
+            exit 1
+          fi
+
+          echo "OK: preflight verified RULESET_ADMIN_TOKEN presence and repository Administration access on ${GITHUB_REPOSITORY}."
+
       - name: Apply and verify live main branch ruleset
         env:
           GH_TOKEN: ${{ secrets.RULESET_ADMIN_TOKEN }}
         run: |
-          if [ -z "${GH_TOKEN}" ]; then
-            echo "::error::Missing required environment secret RULESET_ADMIN_TOKEN in environment 'ruleset-admin'."
-            echo "Configure RULESET_ADMIN_TOKEN with repository Administration (read/write) permission scoped to this repository, or apply locally with an admin gh session: ./scripts/sync_main_ruleset.sh --apply"
-            exit 1
-          fi
           ./scripts/sync_main_ruleset.sh --apply --repo "${GITHUB_REPOSITORY}"

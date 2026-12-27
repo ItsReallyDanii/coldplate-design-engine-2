@@ -252,5 +252,148 @@ def test_drift_audit_workflow_gated_apply_dispatch():
     assert "apply_ruleset=true" in agents_md
     assert "ruleset-admin" in agents_md
     assert "RULESET_ADMIN_TOKEN" in agents_md
+    assert "preflight" in agents_md.lower()
+    assert "bootstrap" in agents_md.lower()
+
+
+def _write_fake_gh(bin_dir: Path, body: str) -> None:
+    gh_path = bin_dir / "gh"
+    gh_path.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + body + "\n", encoding="utf-8")
+    gh_path.chmod(0o755)
+
+
+def test_drift_audit_workflow_preflight_and_env_diagnostics(tmp_path):
+    audit_workflow = REPO_ROOT / ".github" / "workflows" / "ruleset-drift-audit.yml"
+    text = audit_workflow.read_text(encoding="utf-8")
+
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        return
+
+    parsed = yaml.safe_load(text)
+    jobs = parsed["jobs"]
+
+    # Validate bash syntax of every run step in the workflow
+    for job in jobs.values():
+        for step in job.get("steps", []):
+            run_script = step.get("run")
+            if run_script:
+                syntax = subprocess.run(
+                    ["bash", "-n"],
+                    input=run_script,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                assert syntax.returncode == 0, f"Invalid bash in step {step.get('name')}: {syntax.stderr}"
+
+    audit_steps = jobs["audit-main-ruleset"]["steps"]
+    live_audit_step = next(
+        s for s in audit_steps if s.get("name") == "Check live main branch ruleset and auto-merge"
+    )
+    audit_run = live_audit_step["run"]
+    assert "environments/ruleset-admin" in audit_run
+    assert "one-time admin bootstrap" in audit_run
+    assert "is configured on" in audit_run
+
+    apply_steps = jobs["apply-main-ruleset"]["steps"]
+    step_names = [s.get("name", "") for s in apply_steps]
+    preflight_idx = next(i for i, n in enumerate(step_names) if "Preflight" in n)
+    apply_idx = next(i for i, n in enumerate(step_names) if "Apply and verify" in n)
+    assert preflight_idx < apply_idx
+
+    preflight_step = apply_steps[preflight_idx]
+    assert preflight_step.get("env", {}).get("GH_TOKEN") == "${{ secrets.RULESET_ADMIN_TOKEN }}"
+    preflight_script = preflight_step["run"]
+
+    import os
+
+    base_env = os.environ.copy()
+    base_env["GITHUB_REPOSITORY"] = "ItsReallyDanii/coldplate-design-engine-2"
+
+    # 1. Missing token fails fast with bootstrap remediation
+    env_missing = dict(base_env, GH_TOKEN="")
+    res_missing = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", preflight_script],
+        env=env_missing,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_missing.returncode != 0
+    assert "missing required environment secret RULESET_ADMIN_TOKEN" in res_missing.stdout
+    assert "ruleset-admin" in res_missing.stdout
+
+    # 2. Read-only token (allow_auto_merge omitted) fails fast
+    ro_bin = tmp_path / "ro_bin"
+    ro_bin.mkdir()
+    _write_fake_gh(
+        ro_bin,
+        'if [[ "$2" == "repos/ItsReallyDanii/coldplate-design-engine-2" ]]; then\n'
+        '  echo \'{"full_name": "ItsReallyDanii/coldplate-design-engine-2"}\'\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 1",
+    )
+    env_ro = dict(base_env, GH_TOKEN="dummy-token", PATH=f"{ro_bin}:{base_env['PATH']}")
+    res_ro = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", preflight_script],
+        env=env_ro,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_ro.returncode != 0
+    assert "lacks repository Administration" in res_ro.stdout
+
+    # 3. Token without rulesets API access (403) fails fast
+    no_rs_bin = tmp_path / "no_rs_bin"
+    no_rs_bin.mkdir()
+    _write_fake_gh(
+        no_rs_bin,
+        'if [[ "$2" == "repos/ItsReallyDanii/coldplate-design-engine-2" ]]; then\n'
+        '  echo \'{"allow_auto_merge": false}\'\n'
+        "  exit 0\n"
+        "fi\n"
+        'echo "gh: Resource not accessible by integration (HTTP 403)" >&2\n'
+        "exit 1",
+    )
+    env_no_rs = dict(base_env, GH_TOKEN="dummy-token", PATH=f"{no_rs_bin}:{base_env['PATH']}")
+    res_no_rs = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", preflight_script],
+        env=env_no_rs,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_no_rs.returncode != 0
+    assert "cannot access repos/ItsReallyDanii/coldplate-design-engine-2/rulesets" in res_no_rs.stdout
+
+    # 4. Valid admin token (even when allow_auto_merge is initially false) passes preflight
+    ok_bin = tmp_path / "ok_bin"
+    ok_bin.mkdir()
+    _write_fake_gh(
+        ok_bin,
+        'if [[ "$2" == "repos/ItsReallyDanii/coldplate-design-engine-2" ]]; then\n'
+        '  echo \'{"allow_auto_merge": false, "permissions": {"admin": true}}\'\n'
+        "  exit 0\n"
+        'elif [[ "$2" == "repos/ItsReallyDanii/coldplate-design-engine-2/rulesets" ]]; then\n'
+        '  echo "[]"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 1",
+    )
+    env_ok = dict(base_env, GH_TOKEN="dummy-token", PATH=f"{ok_bin}:{base_env['PATH']}")
+    res_ok = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", preflight_script],
+        env=env_ok,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_ok.returncode == 0, res_ok.stdout + res_ok.stderr
+    assert "OK: preflight verified RULESET_ADMIN_TOKEN" in res_ok.stdout
+
 
 
