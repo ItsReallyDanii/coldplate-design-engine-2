@@ -61,6 +61,8 @@ Verify local Azure deploy workflow gating and print required `production` enviro
 ./scripts/sync_main_ruleset.sh --check --allow-unverified-auto-merge
 ```
 
+- `Ruleset Drift Audit` (`.github/workflows/ruleset-drift-audit.yml`) runs automatically on `pull_request` targeting `main` (running `--check-local`) and on `push` to `main` (running `--check --allow-unverified-auto-merge`) when `.github/rulesets/main.json`, `.github/workflows/ci.yml`, `.github/workflows/ruleset-drift-audit.yml`, or `scripts/sync_main_ruleset.sh` changes, in addition to its daily `schedule` and manual `workflow_dispatch` triggers.
+
 ## Azure Deployment and Production Environment
 
 - In `.github/workflows/main_coldplate-design-engine.yml`, the `build` job runs on every push to `main` and on `workflow_dispatch` to verify package imports, generate `SHA256SUMS.txt`, and attest build provenance.
