@@ -18,20 +18,117 @@ tolerance for every candidate, and supports ingesting external OpenFOAM
 import numpy as np
 from scipy import sparse
 from scipy.sparse import linalg as splinalg
-from typing import Dict, Any, Tuple, List, Optional, Union
+from typing import Dict, Any, Tuple, List, Optional, Sequence, Union
 
 from stage4_sim import compare as stage4_compare
 from stage5_thermal import load_cases, compare as stage5_compare
 
 
 # Locked copper + water physical properties at 25 C
-COPPER_K_W_M_K = 385.0
+_PHYSICAL_ENVELOPE = stage4_compare.LOCKED_PHYSICAL_ENVELOPE
+COPPER_K_W_M_K = _PHYSICAL_ENVELOPE["k_solid_w_m_k"]
 WATER_K_W_M_K = 0.607
 WATER_RHO_KG_M3 = 997.0
 WATER_CP_J_KG_K = 4180.0
 WATER_MU_PA_S = 0.00089
-INLET_TEMP_C = 25.0
-DOMAIN_SIZE_MM = (20.0, 20.0, 4.0)
+INLET_TEMP_C = _PHYSICAL_ENVELOPE["inlet_temperature_c"]
+DOMAIN_SIZE_MM = _PHYSICAL_ENVELOPE["size_mm"]
+
+# Pumping-power crossover regime boundaries (W)
+CHT_CROSSOVER_MIN_POWER_W = 0.03
+CHT_CROSSOVER_MAX_POWER_W = 0.15
+CHT_HIGH_POWER_BLOCK_THRESHOLD_W = 0.50
+
+# Supported CHT gate candidate geometries (straight-channel baselines + TPMS families)
+SUPPORTED_CHT_CANDIDATES: Tuple[str, ...] = (
+    "straight_ch_10_d50",
+    "straight_ch_12_d50",
+    "straight_ch_20_d50",
+    "primitive_p4_t00",
+    "gyroid_p3_t00",
+    "diamond_p3_t00",
+)
+
+# Regime configuration table mapping pumping-power regimes to default straight-channel
+# baselines, crossover policies, and required (E_Nu, E_f) crossover thresholds.
+CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
+    "low_power_003w": {
+        "regime_id": "low_power_003w",
+        "nominal_pumping_power_w": 0.03,
+        "min_pumping_power_w": 0.03,
+        "max_pumping_power_w": 0.09,
+        "default_reference_candidate": "straight_ch_20_d50",
+        "default_tpms_candidate": "primitive_p4_t00",
+        "reference_w_unseen_k": 30.77,
+        "tpms_escalation_allowed": True,
+        "crossover_policy": "ALLOW_WITH_CROSSOVER_CHECK",
+        "crossover_thresholds": (
+            {
+                "min_E_Nu": 2.0,
+                "max_E_f": 1.5,
+                "label": "E_Nu >= 2.0 with E_f <= 1.5",
+            },
+            {
+                "min_E_Nu": 3.0,
+                "max_E_f": 2.5,
+                "label": "E_Nu >= 3.0 with E_f <= 2.5",
+            },
+        ),
+        "min_flow_rate_lpm": 0.85,
+        "rationale": (
+            "Low-power crossover regime (0.03 W): TPMS can beat straight_ch_20_d50 "
+            "(30.77 K) at E_Nu >= 2.0 with E_f <= 1.5 (30.49 K, +0.29 K margin) or "
+            "E_Nu >= 3.0 with E_f <= 2.5 (28.43 K, +2.35 K margin)."
+        ),
+    },
+    "mid_power_015w": {
+        "regime_id": "mid_power_015w",
+        "nominal_pumping_power_w": 0.15,
+        "min_pumping_power_w": 0.09,
+        "max_pumping_power_w": CHT_HIGH_POWER_BLOCK_THRESHOLD_W,
+        "default_reference_candidate": "straight_ch_10_d50",
+        "default_tpms_candidate": "diamond_p3_t00",
+        "reference_w_unseen_k": 22.12,
+        "tpms_escalation_allowed": True,
+        "crossover_policy": "ALLOW_WITH_CROSSOVER_CHECK",
+        "crossover_thresholds": (
+            {
+                "min_E_Nu": 3.0,
+                "max_E_f": 1.0,
+                "label": "E_Nu >= 3.0 with E_f <= 1.0",
+            },
+            {
+                "min_E_Nu": 5.0,
+                "max_E_f": 2.5,
+                "label": "E_Nu >= 5.0 with E_f <= 2.5",
+            },
+        ),
+        "min_flow_rate_lpm": stage4_compare.DEFAULT_MIN_FLOW_RATE_LPM,
+        "rationale": (
+            "Mid-power crossover regime (0.15 W): TPMS only beats straight_ch_10_d50 "
+            "(22.12 K) at E_Nu >= 3.0 with E_f <= 1.0 (21.44 to 21.52 K) or "
+            "E_Nu >= 5.0 with E_f <= 2.5 (20.78 to 21.50 K)."
+        ),
+    },
+    "high_power_050w_plus": {
+        "regime_id": "high_power_050w_plus",
+        "nominal_pumping_power_w": 0.50,
+        "min_pumping_power_w": CHT_HIGH_POWER_BLOCK_THRESHOLD_W,
+        "max_pumping_power_w": None,
+        "default_reference_candidate": "straight_ch_10_d50",
+        "default_tpms_candidate": None,
+        "reference_w_unseen_k": 17.46,
+        "tpms_escalation_allowed": False,
+        "crossover_policy": "BLOCK_TPMS_BASEPLATE_CONDUCTION_DOMINATED",
+        "crossover_thresholds": (),
+        "min_flow_rate_lpm": stage4_compare.DEFAULT_MIN_FLOW_RATE_LPM,
+        "rationale": (
+            "Blocked at P_pump >= 0.50 W: baseplate conduction dominates total thermal "
+            "resistance; 0 of 36 TPMS (E_f, E_Nu) combinations up to E_Nu = 5.0 beat "
+            "straight_ch_10_d50 (17.46 K; best TPMS is 19.77 to 20.14 K)."
+        ),
+    },
+}
 
 # Locked 2-regime 3D Navier-Stokes CHT falsification candidates
 CHT_FALSIFICATION_CANDIDATES: Tuple[str, ...] = (
@@ -62,6 +159,197 @@ _DISALLOWED_EXTERNAL_SOLVER_TOKENS = (
 )
 
 
+def _is_tpms_candidate(candidate_id: str, family: Optional[str] = None) -> bool:
+    """Return True if candidate ID or family corresponds to a TPMS geometry."""
+    fam_str = str(family or "").lower()
+    cid_str = str(candidate_id or "").lower()
+    return "tpms" in fam_str or any(
+        tok in cid_str for tok in ("diamond", "gyroid", "primitive")
+    )
+
+
+def get_cht_regime_config(target_pumping_power_w: float) -> Dict[str, Any]:
+    """
+    Resolve the CHT pumping-power regime configuration for `target_pumping_power_w`.
+
+    Maps:
+    - P_pump >= 0.50 W -> `high_power_050w_plus` (TPMS blocked by default; baseplate conduction dominated)
+    - P_pump <= 0.09 W -> `low_power_003w` (0.03 W crossover regime; baseline `straight_ch_20_d50`)
+    - 0.09 W < P_pump < 0.50 W -> `mid_power_015w` (0.15 W crossover regime; baseline `straight_ch_10_d50`)
+    """
+    if not _is_finite_number(target_pumping_power_w) or float(target_pumping_power_w) <= 0.0:
+        raise ValueError(
+            f"target_pumping_power_w must be a finite positive number, got {target_pumping_power_w!r}"
+        )
+    p = float(target_pumping_power_w)
+    if p >= CHT_HIGH_POWER_BLOCK_THRESHOLD_W:
+        return dict(CHT_REGIME_CONFIGS["high_power_050w_plus"])
+    if p <= 0.09:
+        return dict(CHT_REGIME_CONFIGS["low_power_003w"])
+    return dict(CHT_REGIME_CONFIGS["mid_power_015w"])
+
+
+def evaluate_crossover_threshold(
+    e_nu: float,
+    e_f: float,
+    target_pumping_power_w: float,
+    is_tpms: bool = True,
+) -> Dict[str, Any]:
+    """
+    Compare measured Nusselt enhancement `E_Nu` and drag multiplier `E_f`
+    against the pumping-power regime crossover threshold.
+    """
+    regime = get_cht_regime_config(target_pumping_power_w)
+    thresholds = list(regime["crossover_thresholds"])
+    required_labels = [t["label"] for t in thresholds]
+
+    if not is_tpms:
+        return {
+            "regime_id": regime["regime_id"],
+            "E_Nu": float(e_nu),
+            "E_f": float(e_f),
+            "crossover_applicable": False,
+            "meets_crossover_threshold": True,
+            "matched_threshold_tier": None,
+            "required_thresholds": required_labels,
+            "crossover_status": "REFERENCE_BASELINE",
+        }
+
+    matched_tier: Optional[str] = None
+    for tier in thresholds:
+        if float(e_nu) >= float(tier["min_E_Nu"]) and float(e_f) <= float(tier["max_E_f"]):
+            matched_tier = str(tier["label"])
+            break
+
+    meets = matched_tier is not None
+    if regime["regime_id"] == "high_power_050w_plus":
+        status = "NO_CROSSOVER_IN_HIGH_POWER_REGIME"
+    else:
+        status = "CROSSOVER_THRESHOLD_MET" if meets else "BELOW_CROSSOVER_THRESHOLD"
+
+    return {
+        "regime_id": regime["regime_id"],
+        "E_Nu": float(e_nu),
+        "E_f": float(e_f),
+        "crossover_applicable": True,
+        "meets_crossover_threshold": meets,
+        "matched_threshold_tier": matched_tier,
+        "required_thresholds": required_labels,
+        "crossover_status": status,
+    }
+
+
+def screen_cht_regime(
+    target_pumping_power_w: float,
+    candidates: Optional[Sequence[Union[str, Dict[str, Any]]]] = None,
+    allow_high_power_override: bool = False,
+) -> Dict[str, Any]:
+    """
+    Pre-CHT regime screen to prevent futile high-power (>= 0.50 W) TPMS 3D CFD
+    runs and select the regime-matched straight-channel baseline and crossover
+    targets for the 0.03 to 0.15 W window.
+
+    Never launches heuristic simulation or external CHT promotion.
+    """
+    regime = get_cht_regime_config(target_pumping_power_w)
+    p = float(target_pumping_power_w)
+
+    candidate_ids: List[str] = []
+    tpms_candidates: List[str] = []
+    if candidates is None:
+        default_ref = regime["default_reference_candidate"]
+        default_tpms = regime.get("default_tpms_candidate") or "diamond_p3_t00"
+        candidate_ids = [default_ref, default_tpms]
+        tpms_candidates = [default_tpms]
+    else:
+        for item in candidates:
+            if isinstance(item, dict):
+                cid = str(item.get("candidate_id") or item.get("id") or item.get("name") or "unknown")
+                fam = item.get("family")
+            else:
+                cid = str(item)
+                fam = None
+            candidate_ids.append(cid)
+            if _is_tpms_candidate(cid, fam):
+                tpms_candidates.append(cid)
+
+    in_high_power_block = (p >= CHT_HIGH_POWER_BLOCK_THRESHOLD_W) and (len(tpms_candidates) > 0)
+
+    if in_high_power_block and not allow_high_power_override:
+        status = "BLOCKED"
+        allowed = False
+        override_applied = False
+        blocked_candidates = list(tpms_candidates)
+        reason_code = "BASEPLATE_CONDUCTION_DOMINATED_HIGH_POWER"
+        reason = (
+            f"TPMS CHT escalation blocked at P_pump = {p:.3f} W (>= {CHT_HIGH_POWER_BLOCK_THRESHOLD_W:.2f} W): "
+            f"baseplate conduction dominates thermal resistance; 0 of 36 TPMS (E_f, E_Nu) combinations "
+            f"up to E_Nu = 5.0 beat {regime['default_reference_candidate']} ({regime['reference_w_unseen_k']:.2f} K). "
+            f"Pass allow_high_power_override=True to explicitly override."
+        )
+    elif in_high_power_block and allow_high_power_override:
+        status = "ALLOWED_WITH_OVERRIDE"
+        allowed = True
+        override_applied = True
+        blocked_candidates = []
+        reason_code = "HIGH_POWER_OVERRIDE_ENABLED"
+        reason = (
+            f"Explicit high-power override enabled at P_pump = {p:.3f} W (>= {CHT_HIGH_POWER_BLOCK_THRESHOLD_W:.2f} W). "
+            f"Warning: baseplate conduction dominates this regime and TPMS has no known crossover up to E_Nu = 5.0."
+        )
+    else:
+        status = "ALLOWED"
+        allowed = True
+        override_applied = False
+        blocked_candidates = []
+        reason_code = "CROSSOVER_REGIME_ELIGIBLE"
+        reason = regime["rationale"]
+
+    return {
+        "status": status,
+        "allowed": allowed,
+        "override_applied": override_applied,
+        "target_pumping_power_w": p,
+        "regime_id": regime["regime_id"],
+        "crossover_policy": regime["crossover_policy"],
+        "reference_candidate_id": regime["default_reference_candidate"],
+        "reference_w_unseen_k": regime["reference_w_unseen_k"],
+        "crossover_thresholds": [dict(t) for t in regime["crossover_thresholds"]],
+        "min_flow_rate_lpm": regime["min_flow_rate_lpm"],
+        "candidates": candidate_ids,
+        "tpms_candidates": tpms_candidates,
+        "blocked_candidates": blocked_candidates,
+        "reason_code": reason_code,
+        "reason": reason,
+        "evidence_tier": None,
+    }
+
+
+def _resolve_reference_candidate_id(
+    candidate_ids: Sequence[str],
+    target_pumping_power_w: float,
+    explicit_reference_candidate_id: Optional[str] = None,
+) -> str:
+    """
+    Resolve the straight-channel baseline for a batch:
+    1. Explicit caller-provided `reference_candidate_id` if specified.
+    2. Regime default (`straight_ch_20_d50` at 0.03 W, `straight_ch_10_d50` at 0.15 W) if present.
+    3. Legacy `straight_ch_12_d50` baseline if present in the batch.
+    4. Otherwise the regime default (letting downstream validation fail loudly).
+    """
+    if explicit_reference_candidate_id is not None:
+        return explicit_reference_candidate_id
+    regime = get_cht_regime_config(target_pumping_power_w)
+    default_ref = regime["default_reference_candidate"]
+    if default_ref in candidate_ids:
+        return default_ref
+    if stage5_compare.DEFAULT_REFERENCE_CANDIDATE in candidate_ids:
+        return stage5_compare.DEFAULT_REFERENCE_CANDIDATE
+    if stage5_compare.LEGACY_REFERENCE_CANDIDATE in candidate_ids:
+        return stage5_compare.LEGACY_REFERENCE_CANDIDATE
+    return default_ref
+
+
 def build_matched_power_geometry(
     candidate_id: str,
     nx: int = 24,
@@ -74,11 +362,11 @@ def build_matched_power_geometry(
     at z=0 and internal cooling passages above.
 
     Supported candidate IDs:
-    - `straight_ch_20_d50`: 20 parallel straight microchannels along x (50% duty cycle)
     - `straight_ch_10_d50`: 10 parallel straight microchannels along x (50% duty cycle)
     - `straight_ch_12_d50`: 12 parallel straight microchannels along x (50% duty cycle, legacy)
+    - `straight_ch_20_d50`: 20 parallel straight microchannels along x (50% duty cycle)
     - `primitive_p4_t00`: 4-period Schwarz-Primitive TPMS (isovalue t=0.0)
-    - `gyroid_p3_t00`: 3-period Schoen Gyroid TPMS (isovalue t=0.0)
+    - `gyroid_p3_t00`: 3-period Schoen-Gyroid TPMS (isovalue t=0.0)
     - `diamond_p3_t00`: 3-period Schwarz-Diamond TPMS (isovalue t=0.0)
     """
     lx, ly, lz = DOMAIN_SIZE_MM
@@ -134,8 +422,7 @@ def build_matched_power_geometry(
             )
             hydraulic_factor = 1.65
             family = "tpms_gyroid"
-        else:
-            # primitive_p4_t00: 4-period Schwarz-Primitive TPMS
+        else:  # primitive_p4_t00
             kx = 2.0 * np.pi * 4.0 / lx
             ky = 2.0 * np.pi * 4.0 / ly
             phi = np.cos(kx * xx) + np.cos(ky * yy) + np.cos(kz * zz)
@@ -145,7 +432,7 @@ def build_matched_power_geometry(
         volume[:, :, z_fluid_start:z_fluid_end] = (phi > 0.0).astype(np.uint8)
     else:
         raise ValueError(
-            f"Unsupported geometry '{candidate_id}'. Expected one of {SUPPORTED_CHT_GEOMETRIES}."
+            f"Unsupported geometry '{candidate_id}'. Expected one of {SUPPORTED_CHT_CANDIDATES}."
         )
 
     # Compute wetted interfacial area (cm^2) from solid-fluid voxel face transitions
@@ -172,8 +459,8 @@ def build_matched_power_geometry(
 
 def _solve_matched_power_flow(
     geom: Dict[str, Any],
-    target_pumping_power_w: float = 0.15,
-    max_pressure_drop_pa: float = 30000.0,
+    target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
+    max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
 ) -> Dict[str, Any]:
     """
     Solve laminar flow distribution at matched pumping power P_pump = dP * Q = target_pumping_power_w.
@@ -229,24 +516,17 @@ def _solve_matched_power_flow(
     }
 
 
-def solve_matched_power_cht_case(
+def _build_cht_linear_operator(
     geom: Dict[str, Any],
     flow: Dict[str, Any],
-    heat_flux_2d: np.ndarray,
     inlet_temp_c: float = INLET_TEMP_C,
 ) -> Dict[str, Any]:
     """
-    Solve steady-state 3D coupled solid-conduction + fluid advection-diffusion
-    conjugate heat transfer (CHT) equation on the voxel grid:
+    Assemble the 3D CHT sparse linear operator A in CSC format and compute its
+    SuperLU factorization once for a given `(geom, flow, inlet_temp_c)` tuple.
 
-        div(-k grad T) + rho * cp * (u_x dT/dx) = 0
-
-    with:
-    - Upwind advection in fluid cells (coupled fluid energy equation!)
-    - Harmonic-mean thermal conductivity across solid-fluid interfaces (CHT coupling)
-    - Dirichlet T = T_inlet at x=0 fluid inlet cells
-    - Spatially varying heat flux q''(x, y) on bottom solid face (z=0)
-    - Adiabatic top and side walls, zero-gradient convective outlet at x=nx-1
+    The returned operator can be reused across arbitrarily many bottom-face
+    heat-flux maps via `_solve_cht_with_operator`.
     """
     volume = geom["volume"].astype(bool)
     nx, ny, nz = geom["shape"]
@@ -267,7 +547,7 @@ def solve_matched_power_cht_case(
     cols: List[np.ndarray] = []
     vals: List[np.ndarray] = []
     diag = np.zeros(n, dtype=np.float64)
-    rhs = np.zeros(n, dtype=np.float64)
+    base_rhs = np.zeros(n, dtype=np.float64)
 
     def add_diffusion_pair(a_idx: np.ndarray, b_idx: np.ndarray, k_a: np.ndarray, k_b: np.ndarray, h_step: float) -> None:
         k_int = 2.0 * k_a * k_b / (k_a + k_b + 1e-12)
@@ -307,25 +587,47 @@ def solve_matched_power_cht_case(
         inlet_ids = ids[0, :, :][mask_inlet]
         c_in = np.maximum(adv_coeff[0, :, :][mask_inlet], 1e6)
         np.add.at(diag, inlet_ids, c_in)
-        np.add.at(rhs, inlet_ids, c_in * inlet_temp_c)
+        np.add.at(base_rhs, inlet_ids, c_in * inlet_temp_c)
 
-    # Bottom face (k == 0): applied chip heat flux q''(x, y) / dz
+    # Bottom face (k == 0) flat cell indices for applying chip heat flux q''(x, y) / dz
     bottom_ids = ids[:, :, 0].ravel()
-    np.add.at(rhs, bottom_ids, heat_flux_2d.ravel() / dz)
 
-    # Assemble sparse system A @ T = rhs
+    # Assemble sparse system A directly in CSC format for SuperLU factorization
     rows.append(np.arange(n, dtype=np.int64))
     cols.append(np.arange(n, dtype=np.int64))
     vals.append(diag)
 
-    A = sparse.csr_matrix(
+    A = sparse.csc_matrix(
         (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
         shape=(n, n),
     )
+    lu = splinalg.splu(A)
 
-    T_flat = splinalg.spsolve(A, rhs)
-    residual = float(np.linalg.norm(A @ T_flat - rhs) / max(np.linalg.norm(rhs), 1e-12))
-    T_3d = T_flat.reshape((nx, ny, nz))
+    return {
+        "A": A,
+        "lu": lu,
+        "bottom_ids": bottom_ids,
+        "dz": dz,
+        "shape": (nx, ny, nz),
+        "base_rhs": base_rhs,
+        "inlet_temp_c": inlet_temp_c,
+    }
+
+
+def _solve_cht_with_operator(
+    operator: Dict[str, Any],
+    heat_flux_2d: np.ndarray,
+) -> Dict[str, Any]:
+    """
+    Solve the 3D CHT temperature field for a bottom-face heat-flux map using a
+    pre-factorized CSC LU operator from `_build_cht_linear_operator`.
+    """
+    rhs = operator["base_rhs"].copy()
+    np.add.at(rhs, operator["bottom_ids"], np.asarray(heat_flux_2d).ravel() / operator["dz"])
+
+    T_flat = operator["lu"].solve(rhs)
+    residual = float(np.linalg.norm(operator["A"] @ T_flat - rhs) / max(np.linalg.norm(rhs), 1e-12))
+    T_3d = T_flat.reshape(operator["shape"])
 
     T_peak_c = float(np.max(T_3d[:, :, 0]))
     T_mean_c = float(np.mean(T_3d[:, :, 0]))
@@ -335,45 +637,104 @@ def solve_matched_power_cht_case(
         "T_peak_c": T_peak_c,
         "T_peak_k": T_peak_k,
         "T_mean_base_c": T_mean_c,
-        "delta_T_max_k": T_peak_c - inlet_temp_c,
+        "delta_T_max_k": T_peak_c - operator["inlet_temp_c"],
         "relative_residual": residual,
         "converged": bool(np.isfinite(T_peak_c) and residual < 1e-6),
     }
 
 
+def solve_matched_power_cht_case(
+    geom: Dict[str, Any],
+    flow: Dict[str, Any],
+    heat_flux_2d: np.ndarray,
+    inlet_temp_c: float = INLET_TEMP_C,
+) -> Dict[str, Any]:
+    """
+    Solve steady-state 3D coupled solid-conduction + fluid advection-diffusion
+    conjugate heat transfer (CHT) equation on the voxel grid:
+
+        div(-k grad T) + rho * cp * (u_x dT/dx) = 0
+
+    with:
+    - Upwind advection in fluid cells (coupled fluid energy equation!)
+    - Harmonic-mean thermal conductivity across solid-fluid interfaces (CHT coupling)
+    - Dirichlet T = T_inlet at x=0 fluid inlet cells
+    - Spatially varying heat flux q''(x, y) on bottom solid face (z=0)
+    - Adiabatic top and side walls, zero-gradient convective outlet at x=nx-1
+    """
+    operator = _build_cht_linear_operator(geom, flow, inlet_temp_c=inlet_temp_c)
+    return _solve_cht_with_operator(operator, heat_flux_2d)
+
+
 def run_matched_power_cht_gate_benchmark(
-    candidates: Tuple[str, ...] = ("straight_ch_12_d50", "diamond_p3_t00"),
+    candidates: Optional[Tuple[str, ...]] = None,
     coarse_grid: Tuple[int, int, int] = (16, 24, 8),
     fine_grid: Tuple[int, int, int] = (24, 48, 8),
     target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
     pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
     max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+    reference_candidate_id: Optional[str] = None,
+    min_flow_rate_lpm: Optional[float] = None,
+    allow_high_power_override: bool = False,
     command: Optional[str] = None,
     commit: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Run the fast built-in matched-power exploratory heuristic sanity check
-    comparing `diamond_p3_t00` and `straight_ch_12_d50` across all six locked
-    unseen shifting heat maps, recording two-grid sensitivity and pumping-power
-    matching.
+    across all six locked unseen shifting heat maps, recording two-grid
+    sensitivity and pumping-power matching.
+
+    Runs the pre-CHT regime screen first: TPMS candidates at `P_pump >= 0.50 W`
+    are blocked by default without launching the heuristic solver unless
+    `allow_high_power_override=True`.
 
     This built-in 1D plug-flow + 3D advection-conduction heuristic always emits
     `EXPLORATORY_HEURISTIC` and can NEVER grant manufacturing approval or
     populate Section B (`CALIBRATED_NAVIER_STOKES_CHT`).
-
-    Returns:
-        Dictionary containing:
-        - `evidence_tier`: Always `EXPLORATORY_HEURISTIC`
-        - `candidates`: Exploratory heuristic candidate records with `delta_T_max_k` in K
-        - `decision`: Output of `evaluate_two_regime_selection` under `EXPLORATORY_HEURISTIC`
-        - `grid_independence`: Coarse vs fine two-grid error per candidate
-        - `pumping_power_check`: Matched pumping-power verification summary
     """
+    regime = get_cht_regime_config(target_pumping_power_w)
+    resolved_candidates: Tuple[str, ...] = (
+        tuple(candidates)
+        if candidates is not None
+        else (
+            regime["default_reference_candidate"],
+            regime.get("default_tpms_candidate") or "diamond_p3_t00",
+        )
+    )
+
+    regime_screen = screen_cht_regime(
+        target_pumping_power_w=target_pumping_power_w,
+        candidates=resolved_candidates,
+        allow_high_power_override=allow_high_power_override,
+    )
+    if not regime_screen["allowed"]:
+        return {
+            "status": "BLOCKED",
+            "evidence_tier": None,
+            "regime_id": regime["regime_id"],
+            "regime_screen": regime_screen,
+            "candidates": [],
+            "grid_independence": {},
+            "pumping_power_check": None,
+            "decision": None,
+        }
+
+    resolved_ref = _resolve_reference_candidate_id(
+        resolved_candidates,
+        target_pumping_power_w=target_pumping_power_w,
+        explicit_reference_candidate_id=reference_candidate_id,
+    )
+    resolved_min_flow = (
+        float(min_flow_rate_lpm)
+        if min_flow_rate_lpm is not None
+        else float(regime["min_flow_rate_lpm"])
+    )
+
     map_names = load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES
     cht_records: List[Dict[str, Any]] = []
     grid_independence_summary: Dict[str, Any] = {}
 
-    for cid in candidates:
+    for cid in resolved_candidates:
         geom_fine = build_matched_power_geometry(cid, *fine_grid)
         flow_fine = _solve_matched_power_flow(
             geom_fine,
@@ -388,6 +749,9 @@ def run_matched_power_cht_gate_benchmark(
             max_pressure_drop_pa=max_pressure_drop_pa,
         )
 
+        op_fine = _build_cht_linear_operator(geom_fine, flow_fine)
+        op_coarse = _build_cht_linear_operator(geom_coarse, flow_coarse)
+
         per_map_fine_k: Dict[str, float] = {}
         per_map_coarse_k: Dict[str, float] = {}
         per_map_fine_peak_c: Dict[str, float] = {}
@@ -395,14 +759,20 @@ def run_matched_power_cht_gate_benchmark(
 
         for m in map_names:
             q_fine = load_cases.generate_unseen_heat_map_flux(
-                m, nx=fine_grid[0], ny=fine_grid[1], total_heat_load_w=100.0
+                m,
+                nx=fine_grid[0],
+                ny=fine_grid[1],
+                total_heat_load_w=_PHYSICAL_ENVELOPE["total_heat_load_w"],
             )
-            res_fine = solve_matched_power_cht_case(geom_fine, flow_fine, q_fine)
+            res_fine = _solve_cht_with_operator(op_fine, q_fine)
 
             q_coarse = load_cases.generate_unseen_heat_map_flux(
-                m, nx=coarse_grid[0], ny=coarse_grid[1], total_heat_load_w=100.0
+                m,
+                nx=coarse_grid[0],
+                ny=coarse_grid[1],
+                total_heat_load_w=_PHYSICAL_ENVELOPE["total_heat_load_w"],
             )
-            res_coarse = solve_matched_power_cht_case(geom_coarse, flow_coarse, q_coarse)
+            res_coarse = _solve_cht_with_operator(op_coarse, q_coarse)
 
             # Store true temperature rise delta_T_max_k = T_peak_c - inlet_temp_c in kelvin
             dt_fine = round(res_fine["delta_T_max_k"], 4)
@@ -455,16 +825,20 @@ def run_matched_power_cht_gate_benchmark(
 
     decision = stage5_compare.evaluate_two_regime_selection(
         cht_records,
-        reference_candidate_id=None,
+        reference_candidate_id=resolved_ref,
         target_pumping_power_w=target_pumping_power_w,
         pumping_power_tolerance=pumping_power_tolerance,
         max_pressure_drop_pa=max_pressure_drop_pa,
+        min_flow_rate_lpm=resolved_min_flow,
         command=command or "stage4_cfd.cht_gate.run_matched_power_cht_gate_benchmark",
         commit=commit,
     )
 
     return {
+        "status": "COMPLETED",
         "evidence_tier": stage5_compare.EVIDENCE_TIER_HEURISTIC,
+        "regime_id": regime["regime_id"],
+        "regime_screen": regime_screen,
         "candidates": cht_records,
         "grid_independence": grid_independence_summary,
         "pumping_power_check": decision["hydraulic_screen"]["matched_pumping_power"],
@@ -616,15 +990,40 @@ def validate_external_cht_candidate(
                 f"reported pumping_power_error_pct ({float(reported_p_err):.2f}%) exceeds limit ({max_p_err_pct:.2f}%)"
             )
 
+    # Validate measured Nusselt enhancement (E_Nu) and drag multiplier (E_f) relative to Darcy baseline
+    e_nu = _get_prov("E_Nu")
+    if not _is_finite_number(e_nu) or float(e_nu) <= 0.0:
+        errors.append("missing or invalid 'E_Nu' (measured Nusselt enhancement relative to Darcy baseline must be > 0)")
+
+    e_f = _get_prov("E_f")
+    if not _is_finite_number(e_f) or float(e_f) <= 0.0:
+        errors.append("missing or invalid 'E_f' (measured drag multiplier relative to Darcy baseline must be > 0)")
+
     # Validate all 6 locked unseen shifting heat maps are present and finite
+    per_map_valid = False
     try:
         per_map = load_cases.extract_per_map_temperatures(candidate)
+        all_per_map_finite = True
         for m, val in per_map.items():
             if not _is_finite_number(val):
                 errors.append(f"non-finite temperature for unseen map '{m}'")
+                all_per_map_finite = False
+        per_map_valid = bool(per_map) and all_per_map_finite
     except ValueError as exc:
         errors.append(str(exc))
         per_map = {}
+
+    if "W_unseen_k" in candidate and candidate["W_unseen_k"] is not None:
+        raw_w = candidate["W_unseen_k"]
+        if not _is_finite_number(raw_w):
+            errors.append(f"non-finite or invalid 'W_unseen_k': {raw_w!r}")
+        elif per_map_valid:
+            computed_w = float(max(per_map.values()))
+            if abs(float(raw_w) - computed_w) > load_cases.W_UNSEEN_CONSISTENCY_TOL_K:
+                errors.append(
+                    f"W_unseen_k ({float(raw_w):.4f}) does not match "
+                    f"max(per_map_temperatures_k) ({computed_w:.4f})"
+                )
 
     if errors:
         raise ValueError(
@@ -632,10 +1031,22 @@ def validate_external_cht_candidate(
             + "; ".join(errors)
         )
 
+    is_tpms = _is_tpms_candidate(cid, candidate.get("family"))
+    crossover_eval = evaluate_crossover_threshold(
+        e_nu=float(e_nu),
+        e_f=float(e_f),
+        target_pumping_power_w=target_pumping_power_w,
+        is_tpms=is_tpms,
+    )
+
+    computed_w = float(max(per_map.values()))
     rec = dict(candidate)
     rec["per_map_temperatures_k"] = per_map
-    rec["W_unseen_k"] = float(candidate.get("W_unseen_k", max(per_map.values())))
+    rec["W_unseen_k"] = computed_w
     rec["grid_independence_error_pct"] = float(grid_err)
+    rec["E_Nu"] = float(e_nu)
+    rec["E_f"] = float(e_f)
+    rec["crossover_evaluation"] = crossover_eval
     rec["provenance"] = {
         "solver_name": solver_name.strip(),
         "solver_version": solver_version.strip(),
@@ -646,6 +1057,8 @@ def validate_external_cht_candidate(
         "energy_balance_error_pct": float(eb_err),
         "pumping_power_error_pct": round(float(computed_p_err_pct), 6),
         "grid_independence_error_pct": float(grid_err),
+        "E_Nu": float(e_nu),
+        "E_f": float(e_f),
     }
     return rec
 
@@ -661,17 +1074,23 @@ def evaluate_external_cht_results(
     max_continuity_residual: float = EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL,
     max_energy_residual: float = EXTERNAL_CHT_MAX_ENERGY_RESIDUAL,
     max_energy_balance_error_pct: float = EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT,
+    min_flow_rate_lpm: Optional[float] = None,
+    allow_high_power_override: bool = False,
     command: Optional[str] = None,
     commit: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Validate externally run 3D Navier-Stokes CHT CFD results (e.g. OpenFOAM
-    ``chtMultiRegionFoam``) against the strict provenance schema and matched-power
-    CHT verification gate.
+    ``chtMultiRegionFoam``) against the strict provenance schema, regime crossover
+    policy, and two-regime matched-power CHT verification gate.
+
+    Runs the pre-CHT regime screen first: TPMS CHT escalation at ``P_pump >= 0.50 W``
+    is blocked by default (without promoting to ``CALIBRATED_NAVIER_STOKES_CHT``)
+    unless ``allow_high_power_override=True``.
 
     This is the ONLY entry point permitted to assign ``CALIBRATED_NAVIER_STOKES_CHT``,
     and only after every candidate passes all provenance, convergence, energy
-    balance, pumping-power, pressure-drop, and grid-independence checks.
+    balance, pumping-power, pressure-drop, E_Nu/E_f, and grid-independence checks.
 
     Accepts either:
     - A single-regime list of candidate records (e.g., all 5 CHT falsification
@@ -698,6 +1117,7 @@ def evaluate_external_cht_results(
             max_continuity_residual=max_continuity_residual,
             max_energy_residual=max_energy_residual,
             max_energy_balance_error_pct=max_energy_balance_error_pct,
+            allow_high_power_override=allow_high_power_override,
             command=command or "stage4_cfd.cht_gate.evaluate_external_cht_results",
             commit=commit,
         )
@@ -710,6 +1130,35 @@ def evaluate_external_cht_results(
         if target_pumping_power_w is not None
         else _infer_regime_pumping_power(None, cht_candidates)
     )
+
+    regime = get_cht_regime_config(resolved_power)
+    regime_screen = screen_cht_regime(
+        target_pumping_power_w=resolved_power,
+        candidates=cht_candidates,
+        allow_high_power_override=allow_high_power_override,
+    )
+    if not regime_screen["allowed"]:
+        return {
+            "status": "BLOCKED",
+            "evidence_tier": None,
+            "regime_id": regime["regime_id"],
+            "regime_screen": regime_screen,
+            "reference_candidate_id": regime["default_reference_candidate"],
+            "unseen_heat_maps": list(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+            "n_candidates_total": len(cht_candidates),
+            "n_surviving_finalists": 0,
+            "n_rejected": 0,
+            "surviving_finalists": [],
+            "rejected_candidates": [],
+            "crossover_summary": {
+                "regime_id": regime["regime_id"],
+                "crossover_policy": regime["crossover_policy"],
+                "crossover_verdict": "BLOCKED",
+                "reason": regime_screen["reason"],
+                "candidates": [],
+            },
+            "two_regime_verdict": "BLOCKED",
+        }
 
     normalized: List[Dict[str, Any]] = []
     for c in cht_candidates:
@@ -738,16 +1187,65 @@ def evaluate_external_cht_results(
             validated["conditions"] = cond
         normalized.append(validated)
 
-    return stage5_compare.evaluate_two_regime_selection(
+    resolved_ref = _resolve_reference_candidate_id(
+        [c["candidate_id"] for c in normalized],
+        target_pumping_power_w=resolved_power,
+        explicit_reference_candidate_id=reference_candidate_id,
+    )
+    resolved_min_flow = (
+        float(min_flow_rate_lpm)
+        if min_flow_rate_lpm is not None
+        else float(regime["min_flow_rate_lpm"])
+    )
+
+    decision = stage5_compare.evaluate_two_regime_selection(
         normalized,
-        reference_candidate_id=reference_candidate_id,
+        reference_candidate_id=resolved_ref,
         target_pumping_power_w=resolved_power,
         pumping_power_tolerance=pumping_power_tolerance,
         max_pressure_drop_pa=max_pressure_drop_pa,
+        min_flow_rate_lpm=resolved_min_flow,
         max_cht_grid_error_pct=resolved_grid_limit,
         command=command or "stage4_cfd.cht_gate.evaluate_external_cht_results",
         commit=commit,
     )
+
+    crossover_candidates: List[Dict[str, Any]] = []
+    any_tpms_crossed = False
+    for finalist in decision["surviving_finalists"]:
+        ce = finalist.get("crossover_evaluation") or {}
+        if finalist["candidate_id"] != resolved_ref:
+            beats_ref = finalist["W_reference_minus_candidate_k"] > 0.0
+            meets_thresh = bool(ce.get("meets_crossover_threshold", False))
+            if beats_ref and meets_thresh:
+                any_tpms_crossed = True
+            crossover_candidates.append({
+                "candidate_id": finalist["candidate_id"],
+                "family": finalist["family"],
+                "E_Nu": finalist.get("E_Nu"),
+                "E_f": finalist.get("E_f"),
+                "W_unseen_k": finalist["W_unseen_k"],
+                "W_reference_minus_candidate_k": finalist["W_reference_minus_candidate_k"],
+                "worst_map_regression_k": finalist["worst_map_regression_k"],
+                "worst_counterexample_map": finalist["worst_counterexample_map"],
+                "meets_crossover_threshold": meets_thresh,
+                "matched_threshold_tier": ce.get("matched_threshold_tier"),
+                "crossover_status": ce.get("crossover_status"),
+                "beats_reference_on_W_unseen": beats_ref,
+            })
+
+    decision["status"] = "COMPLETED"
+    decision["regime_id"] = regime["regime_id"]
+    decision["regime_screen"] = regime_screen
+    decision["crossover_summary"] = {
+        "regime_id": regime["regime_id"],
+        "reference_candidate_id": resolved_ref,
+        "crossover_policy": regime["crossover_policy"],
+        "required_thresholds": [t["label"] for t in regime["crossover_thresholds"]],
+        "crossover_verdict": "PASS" if any_tpms_crossed else "FAIL",
+        "candidates": crossover_candidates,
+    }
+    return decision
 
 
 def evaluate_two_regime_external_cht_study(
@@ -758,6 +1256,7 @@ def evaluate_two_regime_external_cht_study(
     max_continuity_residual: float = EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL,
     max_energy_residual: float = EXTERNAL_CHT_MAX_ENERGY_RESIDUAL,
     max_energy_balance_error_pct: float = EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT,
+    allow_high_power_override: bool = False,
     command: Optional[str] = None,
     commit: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -787,10 +1286,26 @@ def evaluate_two_regime_external_cht_study(
             max_continuity_residual=max_continuity_residual,
             max_energy_residual=max_energy_residual,
             max_energy_balance_error_pct=max_energy_balance_error_pct,
+            allow_high_power_override=allow_high_power_override,
             command=command or "stage4_cfd.cht_gate.evaluate_two_regime_external_cht_study",
             commit=commit,
         )
         regime_decisions[regime_name] = decision
+        if decision.get("status") == "BLOCKED":
+            all_gates_passed = False
+            regime_summaries[regime_name] = {
+                "power_regime": regime_name,
+                "target_pumping_power_w": inferred_power,
+                "reference_candidate_id": decision["reference_candidate_id"],
+                "selected_candidate_id": decision["reference_candidate_id"],
+                "cht_falsification_verdict": "BLOCKED",
+                "two_regime_verdict": "BLOCKED",
+                "envelope_passed": False,
+                "per_map_decisions": {},
+                "candidates_evaluated": [],
+            }
+            continue
+
         env_ok = bool(decision["envelope_verification"]["matched"])
         gate_ok = decision["two_regime_verdict"] != "FAIL"
         all_envelopes_passed = all_envelopes_passed and env_ok

@@ -236,6 +236,7 @@ def run_two_regime_cli(
     run_cht_gate: bool = False,
     target_pumping_power_w: Optional[float] = None,
     external_cht_json: Optional[str] = None,
+    allow_high_power_override: bool = False,
 ) -> Dict[str, Any]:
     """
     Run the two-regime fixed cold plate selection rule on a solver-generated
@@ -266,6 +267,7 @@ def run_two_regime_cli(
     if run_cht_gate:
         heuristic_bundle = cht_gate.run_matched_power_cht_gate_benchmark(
             target_pumping_power_w=resolved_power,
+            allow_high_power_override=allow_high_power_override,
             command=cmd_str,
         )
 
@@ -283,14 +285,21 @@ def run_two_regime_cli(
             raise ValueError("External CHT JSON must contain a list of candidates or a dict with a 'candidates' key")
         cht_decision = cht_gate.evaluate_external_cht_results(
             external_candidates,
+            target_pumping_power_w=target_pumping_power_w,
+            allow_high_power_override=allow_high_power_override,
             command=cmd_str,
         )
 
-    # Exploratory heuristic results NEVER populate Section B (Section B remains NOT_EXECUTED
-    # unless strictly validated external Navier-Stokes CHT results are supplied)
+    # Exploratory heuristic or blocked results NEVER populate Section B (Section B remains
+    # NOT_EXECUTED unless strictly validated CALIBRATED_NAVIER_STOKES_CHT results are supplied)
+    report_cht_decision = (
+        cht_decision
+        if (cht_decision is not None and cht_decision.get("evidence_tier") == compare_module.EVIDENCE_TIER_CHT)
+        else None
+    )
     report_md = compare_module.generate_two_regime_decision_report(
         darcy_decision=darcy_decision,
-        cht_decision=cht_decision,
+        cht_decision=report_cht_decision,
         command=cmd_str,
     )
 
@@ -319,9 +328,14 @@ def run_two_regime_cli(
     )
     print(f"Rejected Candidates: {darcy_decision['n_rejected']}")
     if heuristic_bundle is not None:
+        h_verdict = (
+            heuristic_bundle["decision"]["two_regime_verdict"]
+            if heuristic_bundle.get("decision") is not None
+            else heuristic_bundle.get("status", "BLOCKED")
+        )
         print(
             f"Exploratory Heuristic Check ({heuristic_bundle['evidence_tier']}, non-approving): "
-            f"{heuristic_bundle['decision']['two_regime_verdict']}"
+            f"{h_verdict}"
         )
     if cht_decision is not None:
         print(
@@ -398,10 +412,17 @@ def main():
         help='Path to external Navier-Stokes CHT results JSON (e.g. OpenFOAM chtMultiRegionFoam) with full provenance for strict Section B verification',
     )
     tr_parser.add_argument(
+        '--target-pumping-power',
         '--pumping-power',
+        dest='target_pumping_power',
         type=float,
         default=None,
-        help='Target pumping power in Watts (e.g., 0.03, 0.15, or 0.50) for power-regime screening',
+        help='Target pumping power in Watts (default: 0.15 W; crossover window 0.03-0.15 W; >= 0.50 W blocked for TPMS by default)',
+    )
+    tr_parser.add_argument(
+        '--allow-high-power-override',
+        action='store_true',
+        help='Explicitly override the >= 0.50 W baseplate-conduction block for TPMS CHT escalation',
     )
     
     args = parser.parse_args()
@@ -424,8 +445,9 @@ def main():
             benchmark_path=args.benchmark,
             output_dir=args.output,
             run_cht_gate=args.run_cht_gate,
-            target_pumping_power_w=args.pumping_power,
+            target_pumping_power_w=args.target_pumping_power,
             external_cht_json=args.external_cht_json,
+            allow_high_power_override=args.allow_high_power_override,
         )
         sys.exit(0 if result['status'] == 'success' else 1)
     else:

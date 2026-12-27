@@ -1,0 +1,36 @@
+name: Ruleset Drift Audit
+
+on:
+  schedule:
+    - cron: "0 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  audit-main-ruleset:
+    name: Audit Main Branch Ruleset Drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Check live main branch ruleset and auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! ./scripts/sync_main_ruleset.sh --check --repo "${GITHUB_REPOSITORY}"; then
+            echo "::error::Live main branch ruleset or auto-merge settings have drifted from .github/rulesets/main.json."
+            echo "Remediation (repository admin required):"
+            echo "  1. Authenticate with an admin GitHub account: gh auth login"
+            echo "  2. Apply the declarative ruleset and enable auto-merge: ./scripts/sync_main_ruleset.sh --apply"
+            echo "  3. Verify live settings match .github/rulesets/main.json: ./scripts/sync_main_ruleset.sh --check"
+            exit 1
+          fi
