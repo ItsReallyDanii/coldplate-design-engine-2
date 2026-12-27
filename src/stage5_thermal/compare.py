@@ -25,6 +25,32 @@ DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT = 3.0
 DOWNSTREAM_STRIP_MAP = "unseen_downstream_strip"
 
 
+def _resolve_w_unseen_k(
+    raw: Dict[str, Any],
+    per_map: Dict[str, float],
+    tol: float = load_cases.W_UNSEEN_CONSISTENCY_TOL_K,
+) -> float:
+    """Resolve authoritative W_unseen_k from per-map temperatures.
+
+    Preserves caller-supplied non-finite W_unseen_k values so existing
+    fail-closed non-finite checks reject them cleanly. Raises ValueError if a
+    finite caller-supplied W_unseen_k disagrees with max(per_map.values())
+    beyond ``tol``. Otherwise returns the authoritative max(per_map.values()).
+    """
+    computed_w = float(max(per_map.values()))
+    if "W_unseen_k" in raw and raw["W_unseen_k"] is not None:
+        supplied_w = _coerce_float(raw["W_unseen_k"])
+        if not is_finite_number(supplied_w):
+            return supplied_w if supplied_w is not None else float("nan")
+        if abs(supplied_w - computed_w) > tol:
+            cid = raw.get("candidate_id") or "unknown"
+            raise ValueError(
+                f"Candidate '{cid}' has W_unseen_k ({supplied_w:.4f}) inconsistent "
+                f"with max(per_map_temperatures_k) ({computed_w:.4f})"
+            )
+    return computed_w
+
+
 def _extract_target_pumping_power(result: Dict[str, Any]) -> Optional[float]:
     """Extract target hydraulic pumping power (W) from a Stage 5 result."""
     if result.get('target_pumping_power_w') is not None:
@@ -305,7 +331,7 @@ def evaluate_two_regime_selection(
     for rej in hydraulic_screen["rejected_candidates"]:
         raw = by_id[rej["candidate_id"]]
         per_map = load_cases.extract_per_map_temperatures(raw, required_maps=required_maps)
-        w_unseen = _coerce_float(raw.get("W_unseen_k", max(per_map.values())))
+        w_unseen = _resolve_w_unseen_k(raw, per_map)
         reasons = list(rej["rejection_reasons"])
         if not is_finite_number(w_unseen):
             reasons.append("non_finite_W_unseen_k")
@@ -329,7 +355,7 @@ def evaluate_two_regime_selection(
 
     ref_raw = by_id[reference_candidate_id]
     ref_per_map = load_cases.extract_per_map_temperatures(ref_raw, required_maps=required_maps)
-    ref_w_unseen = _coerce_float(ref_raw.get("W_unseen_k", max(ref_per_map.values())))
+    ref_w_unseen = _resolve_w_unseen_k(ref_raw, ref_per_map)
     if not is_finite_number(ref_w_unseen):
         raise ValueError(
             f"Reference candidate '{reference_candidate_id}' has non-finite W_unseen_k: {ref_raw.get('W_unseen_k')!r}"
@@ -348,7 +374,7 @@ def evaluate_two_regime_selection(
         raw = by_id[cid]
         hyd = stage4_compare._extract_hydraulic_record(raw)
         per_map = load_cases.extract_per_map_temperatures(raw, required_maps=required_maps)
-        w_unseen = _coerce_float(raw.get("W_unseen_k", max(per_map.values())))
+        w_unseen = _resolve_w_unseen_k(raw, per_map)
 
         # Positive delta means candidate is cooler (better) than reference
         margin_vs_ref_k = (

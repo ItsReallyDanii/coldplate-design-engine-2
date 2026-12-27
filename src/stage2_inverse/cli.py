@@ -28,6 +28,96 @@ def load_config(config_path: str) -> dict:
     return config
 
 
+def _build_stage2_context(config: dict):
+    """Parse GridConfig from YAML config and construct default Stage 2 objects."""
+    grid_config = config.get('grid', {})
+    grid = GridConfig(
+        nx=grid_config.get('nx', 100),
+        ny=grid_config.get('ny', 100),
+        dx=grid_config.get('dx', 0.0001),
+        dy=grid_config.get('dy', 0.0001),
+    )
+    return grid, create_default_search_space(grid), create_default_objective()
+
+
+def _run_dual_method_comparison(
+    search_space,
+    objective,
+    budget: int,
+    seed: int,
+    output_dir: str,
+    ga_seed_offset: int,
+    population_size: int,
+    top_k: int,
+    random_jsonl_name: str,
+    genetic_jsonl_name: str,
+    manifest_method_name: str,
+    manifest_budget: int,
+    save_combined_best: bool = False,
+    extra_manifest_fields: dict = None,
+):
+    """Run RandomSearchSampler and GeneticOptimizer, compare, and save artifacts."""
+    io.ensure_output_dir(output_dir)
+
+    # Run random search
+    print("--- Random Search Baseline ---")
+    random_sampler = RandomSearchSampler(search_space, objective, seed=seed)
+    random_results = random_sampler.run(budget)
+    random_best = random_sampler.get_best(k=top_k)
+
+    # Run genetic optimizer
+    print("\n--- Genetic Algorithm ---")
+    genetic_opt = GeneticOptimizer(
+        search_space,
+        objective,
+        seed=seed + ga_seed_offset,
+        population_size=population_size,
+    )
+    genetic_results = genetic_opt.run(budget)
+    genetic_best = genetic_opt.get_best(k=top_k)
+
+    # Compare
+    print("\n--- Comparison ---")
+    comparison = compare_methods(
+        [random_results, genetic_results],
+        ["random_search", "genetic_algorithm"],
+        top_k=top_k,
+    )
+
+    # Save results
+    io.save_jsonl(random_results, f"{output_dir}/{random_jsonl_name}")
+    io.save_jsonl(genetic_results, f"{output_dir}/{genetic_jsonl_name}")
+    io.save_best_candidates_csv(random_best, f"{output_dir}/random_best.csv", "random_search")
+    io.save_best_candidates_csv(genetic_best, f"{output_dir}/genetic_best.csv", "genetic_algorithm")
+    io.save_json(comparison.to_dict(), f"{output_dir}/comparison.json")
+    io.save_text(comparison.generate_summary(), f"{output_dir}/comparison_summary.md")
+
+    if save_combined_best:
+        combined_best = random_best + genetic_best
+        combined_best = sorted(
+            combined_best,
+            key=lambda x: x.get("total_score", float('-inf')),
+            reverse=True,
+        )[:20]
+        io.save_best_candidates_csv(combined_best, f"{output_dir}/best_candidates.csv", "combined")
+
+    # Manifest
+    manifest = io.create_run_manifest(
+        method_name=manifest_method_name,
+        search_space_dict=search_space.to_dict(),
+        objective_dict=objective.to_dict(),
+        budget=manifest_budget,
+        seed=seed,
+        num_evaluations=len(random_results) + len(genetic_results),
+        git_sha=get_git_sha(),
+    )
+    if extra_manifest_fields:
+        manifest.update(extra_manifest_fields)
+    io.save_json(manifest, f"{output_dir}/run_manifest.json")
+
+    return random_best, genetic_best, comparison
+
+
 def run_smoke_test():
     """Run quick smoke test of Stage 2 system."""
     print("=" * 60)
@@ -43,52 +133,24 @@ def run_smoke_test():
     seed = 42
     output_dir = "results/stage2_inverse_smoke"
     
-    io.ensure_output_dir(output_dir)
-    
     print(f"\nRunning smoke test with budget={budget}")
     print(f"Output: {output_dir}\n")
     
-    # Run random search
-    print("--- Random Search Baseline ---")
-    random_sampler = RandomSearchSampler(search_space, objective, seed=seed)
-    random_results = random_sampler.run(budget)
-    random_best = random_sampler.get_best(k=3)
-    
-    # Run genetic optimizer
-    print("\n--- Genetic Optimizer ---")
-    genetic_opt = GeneticOptimizer(
-        search_space, objective, seed=seed + 1,
-        population_size=5  # Small for smoke test
-    )
-    genetic_results = genetic_opt.run(budget)
-    genetic_best = genetic_opt.get_best(k=3)
-    
-    # Compare
-    print("\n--- Comparison ---")
-    comparison = compare_methods(
-        [random_results, genetic_results],
-        ["random_search", "genetic_algorithm"]
-    )
-    
-    # Save results
-    io.save_jsonl(random_results, f"{output_dir}/random_search.jsonl")
-    io.save_jsonl(genetic_results, f"{output_dir}/genetic_algorithm.jsonl")
-    io.save_best_candidates_csv(random_best, f"{output_dir}/random_best.csv", "random_search")
-    io.save_best_candidates_csv(genetic_best, f"{output_dir}/genetic_best.csv", "genetic_algorithm")
-    io.save_json(comparison.to_dict(), f"{output_dir}/comparison.json")
-    io.save_text(comparison.generate_summary(), f"{output_dir}/comparison_summary.md")
-    
-    # Manifest
-    manifest = io.create_run_manifest(
-        method_name="smoke_test",
-        search_space_dict=search_space.to_dict(),
-        objective_dict=objective.to_dict(),
+    random_best, genetic_best, _comparison = _run_dual_method_comparison(
+        search_space=search_space,
+        objective=objective,
         budget=budget,
         seed=seed,
-        num_evaluations=len(random_results) + len(genetic_results),
-        git_sha=get_git_sha()
+        output_dir=output_dir,
+        ga_seed_offset=1,
+        population_size=5,
+        top_k=3,
+        random_jsonl_name="random_search.jsonl",
+        genetic_jsonl_name="genetic_algorithm.jsonl",
+        manifest_method_name="smoke_test",
+        manifest_budget=budget,
+        save_combined_best=False,
     )
-    io.save_json(manifest, f"{output_dir}/run_manifest.json")
     
     print("\n" + "=" * 60)
     print(f"SMOKE TEST COMPLETE")
@@ -111,21 +173,12 @@ def run_optimize(config_path: str):
     print("=" * 60)
     print(f"Config: {config_path}")
     
-    # Parse configuration
-    grid_config = config.get('grid', {})
-    grid = GridConfig(
-        nx=grid_config.get('nx', 100),
-        ny=grid_config.get('ny', 100),
-        dx=grid_config.get('dx', 0.0001),
-        dy=grid_config.get('dy', 0.0001)
-    )
+    grid, search_space, objective = _build_stage2_context(config)
     
     budget = config.get('budget', 100)
     seed = config.get('seed', 42)
     output_dir = config.get('output_dir', 'results/stage2_inverse')
     method = config.get('method', 'genetic')
-    
-    # GA-specific params
     population_size = config.get('population_size', 20)
     
     io.ensure_output_dir(output_dir)
@@ -135,10 +188,6 @@ def run_optimize(config_path: str):
     print(f"Method: {method}")
     print(f"Seed: {seed}")
     print(f"Output: {output_dir}\n")
-    
-    # Setup
-    search_space = create_default_search_space(grid)
-    objective = create_default_objective()
     
     # Run optimization
     if method == "random":
@@ -200,80 +249,36 @@ def run_compare(config_path: str):
     print("=" * 60)
     print(f"Config: {config_path}")
     
-    # Parse configuration
-    grid_config = config.get('grid', {})
-    grid = GridConfig(
-        nx=grid_config.get('nx', 100),
-        ny=grid_config.get('ny', 100),
-        dx=grid_config.get('dx', 0.0001),
-        dy=grid_config.get('dy', 0.0001)
-    )
+    grid, search_space, objective = _build_stage2_context(config)
     
     budget = config.get('budget', 100)
     seed = config.get('seed', 42)
     output_dir = config.get('output_dir', 'results/stage2_inverse_comparison')
     population_size = config.get('population_size', 20)
     
-    io.ensure_output_dir(output_dir)
-    
     print(f"Grid: {grid.nx}x{grid.ny}")
     print(f"Budget per method: {budget}")
     print(f"Output: {output_dir}\n")
     
-    # Setup
-    search_space = create_default_search_space(grid)
-    objective = create_default_objective()
-    
-    # Run random search
-    print("--- Random Search Baseline ---")
-    random_sampler = RandomSearchSampler(search_space, objective, seed=seed)
-    random_results = random_sampler.run(budget)
-    random_best = random_sampler.get_best(k=10)
-    
-    # Run genetic algorithm
-    print("\n--- Genetic Algorithm ---")
-    genetic_opt = GeneticOptimizer(
-        search_space, objective, seed=seed + 1000,
-        population_size=population_size
-    )
-    genetic_results = genetic_opt.run(budget)
-    genetic_best = genetic_opt.get_best(k=10)
-    
-    # Compare
-    print("\n--- Comparison ---")
-    comparison = compare_methods(
-        [random_results, genetic_results],
-        ["random_search", "genetic_algorithm"],
-        top_k=10
-    )
-    
-    # Save results
-    print("\nSaving results...")
-    io.save_jsonl(random_results, f"{output_dir}/random_search_results.jsonl")
-    io.save_jsonl(genetic_results, f"{output_dir}/genetic_algorithm_results.jsonl")
-    io.save_best_candidates_csv(random_best, f"{output_dir}/random_best.csv", "random_search")
-    io.save_best_candidates_csv(genetic_best, f"{output_dir}/genetic_best.csv", "genetic_algorithm")
-    io.save_json(comparison.to_dict(), f"{output_dir}/comparison.json")
-    io.save_text(comparison.generate_summary(), f"{output_dir}/comparison_summary.md")
-    
-    # Combined best candidates
-    combined_best = random_best + genetic_best
-    combined_best = sorted(combined_best, key=lambda x: x.get("total_score", float('-inf')), reverse=True)[:20]
-    io.save_best_candidates_csv(combined_best, f"{output_dir}/best_candidates.csv", "combined")
-    
-    # Manifest
-    manifest = io.create_run_manifest(
-        method_name="comparison",
-        search_space_dict=search_space.to_dict(),
-        objective_dict=objective.to_dict(),
-        budget=budget * 2,  # Total budget across both methods
+    _random_best, _genetic_best, comparison = _run_dual_method_comparison(
+        search_space=search_space,
+        objective=objective,
+        budget=budget,
         seed=seed,
-        num_evaluations=len(random_results) + len(genetic_results),
-        git_sha=get_git_sha()
+        output_dir=output_dir,
+        ga_seed_offset=1000,
+        population_size=population_size,
+        top_k=10,
+        random_jsonl_name="random_search_results.jsonl",
+        genetic_jsonl_name="genetic_algorithm_results.jsonl",
+        manifest_method_name="comparison",
+        manifest_budget=budget * 2,
+        save_combined_best=True,
+        extra_manifest_fields={
+            "methods": ["random_search", "genetic_algorithm"],
+            "budget_per_method": budget,
+        },
     )
-    manifest["methods"] = ["random_search", "genetic_algorithm"]
-    manifest["budget_per_method"] = budget
-    io.save_json(manifest, f"{output_dir}/run_manifest.json")
     
     print("\n" + comparison.generate_summary())
     

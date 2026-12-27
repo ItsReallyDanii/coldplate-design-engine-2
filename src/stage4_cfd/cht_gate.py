@@ -552,14 +552,30 @@ def validate_external_cht_candidate(
             )
 
     # Validate all 6 locked unseen shifting heat maps are present and finite
+    per_map_valid = False
     try:
         per_map = load_cases.extract_per_map_temperatures(candidate)
+        all_per_map_finite = True
         for m, val in per_map.items():
             if not _is_finite_number(val):
                 errors.append(f"non-finite temperature for unseen map '{m}'")
+                all_per_map_finite = False
+        per_map_valid = bool(per_map) and all_per_map_finite
     except ValueError as exc:
         errors.append(str(exc))
         per_map = {}
+
+    if "W_unseen_k" in candidate and candidate["W_unseen_k"] is not None:
+        raw_w = candidate["W_unseen_k"]
+        if not _is_finite_number(raw_w):
+            errors.append(f"non-finite or invalid 'W_unseen_k': {raw_w!r}")
+        elif per_map_valid:
+            computed_w = float(max(per_map.values()))
+            if abs(float(raw_w) - computed_w) > load_cases.W_UNSEEN_CONSISTENCY_TOL_K:
+                errors.append(
+                    f"W_unseen_k ({float(raw_w):.4f}) does not match "
+                    f"max(per_map_temperatures_k) ({computed_w:.4f})"
+                )
 
     if errors:
         raise ValueError(
@@ -567,9 +583,10 @@ def validate_external_cht_candidate(
             + "; ".join(errors)
         )
 
+    computed_w = float(max(per_map.values()))
     rec = dict(candidate)
     rec["per_map_temperatures_k"] = per_map
-    rec["W_unseen_k"] = float(candidate.get("W_unseen_k", max(per_map.values())))
+    rec["W_unseen_k"] = computed_w
     rec["grid_independence_error_pct"] = float(grid_err)
     rec["provenance"] = {
         "solver_name": solver_name.strip(),

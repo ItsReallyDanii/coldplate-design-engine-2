@@ -20,6 +20,8 @@ from common.path_safety import safe_child_dir
 from stage3_geometry import tpms3d, channels3d
 from stage4_sim.compare import is_finite_number
 
+W_UNSEEN_CONSISTENCY_TOL_K = 1e-3
+
 
 def _reject_non_finite_json_constant(token: str) -> Any:
     """Reject bare JSON NaN/Infinity/-Infinity tokens during json.load."""
@@ -284,13 +286,19 @@ def _make_benchmark_candidate(
         m: _require_finite_float(per_map_temperatures_k[m], f"per_map_temperatures_k.{m}", ctx)
         for m in UNSEEN_SHIFTING_HEAT_MAP_NAMES
     }
+    computed_w = float(max(validated_per_map.values()))
+    if abs(w_unseen_f - computed_w) > W_UNSEEN_CONSISTENCY_TOL_K:
+        raise ValueError(
+            f"{ctx} has W_unseen_k ({w_unseen_f:.4f}) inconsistent with "
+            f"max(per_map_temperatures_k) ({computed_w:.4f})"
+        )
 
     q_m3_s = q_lpm_f / 60000.0
     p_pump_w = _require_finite_float(dp_pa_f * q_m3_s, "pumping_power_w", ctx)
     return {
         "candidate_id": candidate_id,
         "family": family,
-        "W_unseen_k": w_unseen_f,
+        "W_unseen_k": computed_w,
         "pressure_drop_pa": dp_pa_f,
         "flow_rate_lpm": q_lpm_f,
         "flow_rate_m3_s": float(q_m3_s),
@@ -347,7 +355,7 @@ def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
                 raise ValueError(f"Benchmark '{path.name}' contains non-dict candidate entry")
             cid = cand.get("candidate_id") or cand.get("id") or cand.get("name") or "unknown"
             ctx = f"Candidate '{cid}'"
-            extract_per_map_temperatures(cand)
+            per_map = extract_per_map_temperatures(cand)
             for num_key in (
                 "W_unseen_k",
                 "pressure_drop_pa",
@@ -362,6 +370,15 @@ def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
             ):
                 if num_key in cand and cand[num_key] is not None:
                     _require_finite_float(cand[num_key], num_key, ctx)
+            computed_w = float(max(per_map.values()))
+            if "W_unseen_k" in cand and cand["W_unseen_k"] is not None:
+                supplied_w = _require_finite_float(cand["W_unseen_k"], "W_unseen_k", ctx)
+                if abs(supplied_w - computed_w) > W_UNSEEN_CONSISTENCY_TOL_K:
+                    raise ValueError(
+                        f"{ctx} has W_unseen_k ({supplied_w:.4f}) inconsistent with "
+                        f"max(per_map_temperatures_k) ({computed_w:.4f})"
+                    )
+            cand["W_unseen_k"] = computed_w
             if "conditions" in cand:
                 _validate_conditions_finite(cand["conditions"], ctx)
         return {
