@@ -6,9 +6,6 @@ Provides random search baseline for fair comparison.
 import numpy as np
 from typing import List, Dict, Any, Tuple
 from datetime import datetime, timezone
-import sys
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from stage1_2d.schemas import BaselineFamily, BaselineParams, GridConfig, EvaluationResult
 from stage1_2d.generators import generate_baseline_mask
 from stage1_2d.evaluate import evaluate_mask

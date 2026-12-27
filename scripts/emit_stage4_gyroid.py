@@ -11,22 +11,20 @@ Constraints enforced here:
   - No changes to existing Stage 4 solver modules
   - Artifact written to results/stage4_sim_full/candidate_gyroid_3d_s0000/
 
-Run from coldplate-design-engine root:
+Prerequisites (run from coldplate-design-engine root):
+    pip install -e . --no-deps  # or set PYTHONPATH=src
     python scripts/emit_stage4_gyroid.py
 """
 
 import sys
 import json
 import time
-import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
 
-# Add src to import path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-
+from common.provenance import get_git_sha
 from stage3_geometry import tpms3d
 from stage4_sim import (
     mesh_or_grid,
@@ -58,20 +56,6 @@ GYROID_PARAMS = {
 SOLID_FRAC_GATE = (0.414, 0.453)
 
 
-def get_git_sha():
-    try:
-        r = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True, text=True, timeout=5,
-            cwd=str(Path(__file__).parent.parent)
-        )
-        if r.returncode == 0:
-            return r.stdout.strip()
-    except Exception:
-        pass
-    return "unknown"
-
-
 def compute_solid_fraction_z25(vx: np.ndarray, vy: np.ndarray) -> float:
     """Compute solid_fraction at z=25 slice using velocity-magnitude threshold."""
     mag = np.sqrt(vx[:, :, 25] ** 2 + vy[:, :, 25] ** 2)
@@ -98,7 +82,7 @@ def main():
     print(f"Gyroid params: {GYROID_PARAMS}")
     print(f"Timestamp    : {TIMESTAMP}")
 
-    git_sha = get_git_sha()
+    git_sha = get_git_sha(cwd=Path(__file__).parent.parent)
     print(f"Git SHA      : {git_sha[:12]}...")
 
     # ------------------------------------------------------------------

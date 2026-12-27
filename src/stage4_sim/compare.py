@@ -4,9 +4,10 @@ Fair comparison of Stage 4 simulation results across candidates.
 Ensures matched conditions and honest relative ranking.
 """
 
-import subprocess
 import numpy as np
 from typing import List, Dict, Any, Optional, Tuple
+
+from common.provenance import get_git_sha
 
 
 # Locked matched-power and two-regime screening defaults
@@ -31,23 +32,6 @@ LOCKED_PHYSICAL_ENVELOPE: Dict[str, Any] = {
     "max_pressure_drop_pa": DEFAULT_MAX_PRESSURE_DROP_PA,
     "pumping_power_tolerance": DEFAULT_PUMPING_POWER_TOLERANCE,
 }
-
-
-def _get_git_commit() -> str:
-    """Return current git HEAD SHA or 'unknown' if unavailable."""
-    try:
-        proc = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return proc.stdout.strip()
-    except Exception:
-        pass
-    return "unknown"
 
 
 def compute_pumping_power_w(
@@ -303,7 +287,7 @@ def evaluate_two_regime_hydraulic_screen(
     surviving.sort(key=lambda x: -(x["flow_rate_lpm"] or 0.0))
 
     return {
-        "commit": commit or _get_git_commit(),
+        "commit": commit or get_git_sha(),
         "command": command or "stage4_sim.compare.evaluate_two_regime_hydraulic_screen",
         "evidence_tier": evidence_tier,
         "thresholds": {

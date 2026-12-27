@@ -8,9 +8,6 @@ import json
 import argparse
 from typing import Optional, Dict, Any
 
-# Add src to path for imports
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-
 from stage5_thermal import (
     load_cases,
     boundary_conditions as bc_module,

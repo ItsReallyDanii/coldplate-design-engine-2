@@ -9,9 +9,6 @@ import argparse
 import numpy as np
 from typing import Optional, Dict, Any
 
-# Add src to path for imports
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-
 from stage6_structural import (
     load_cases,
     material_models,

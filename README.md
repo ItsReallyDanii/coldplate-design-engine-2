@@ -182,11 +182,11 @@ These boundaries are intentional. The repository is designed to keep early-stage
 
 ## Quick start
 
-Install dependencies:
+Install dependencies and the package in editable mode (required so `common` and `stage*` imports resolve without `sys.path` mutation; alternatively prefix commands with `PYTHONPATH=src`):
 
 ```bash
-pip install -e .
 pip install -r requirements-dev.txt
+pip install -e . --no-deps
 ```
 
 Run Stage 1 smoke test:
@@ -247,6 +247,7 @@ coldplate-design-engine/
 ├── docs/
 ├── results/
 ├── src/
+│   ├── common/
 │   ├── stage1_2d/
 │   ├── stage2_inverse/
 │   ├── stage3_geometry/

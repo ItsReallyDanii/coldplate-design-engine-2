@@ -7,9 +7,6 @@ Proxy metrics are clearly labeled and limitations documented.
 from dataclasses import dataclass, field
 from typing import Dict, List, Any, Callable
 import numpy as np
-import sys
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from stage1_2d.schemas import MetricResult
 
 

@@ -1,32 +1,17 @@
 """Command-line interface for Stage 3 geometry promotion."""
 
 import sys
-import os
 import argparse
 import yaml
-import subprocess
 from pathlib import Path
+
+from common.provenance import get_git_sha
 
 # Handle both direct execution and package import
 if __name__ == '__main__' and __package__ is None:
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
     from stage3_geometry import io, promote, export, validate, provenance, config as geom_config
 else:
     from . import io, promote, export, validate, provenance, config as geom_config
-
-
-def get_git_sha():
-    """Get current git SHA if available."""
-    try:
-        result = subprocess.run(
-            ['git', 'rev-parse', 'HEAD'],
-            capture_output=True,
-            text=True,
-            check=True
-        )
-        return result.stdout.strip()
-    except:
-        return 'unknown'
 
 
 def load_config(config_path: str) -> dict:
