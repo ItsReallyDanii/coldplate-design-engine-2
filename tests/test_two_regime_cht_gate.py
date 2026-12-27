@@ -1387,9 +1387,29 @@ class TestCrossoverRegimeCHTGate:
 
     @pytest.mark.parametrize("power_w", [0.50, 0.75, 1.0])
     def test_pre_cht_regime_screen_allows_tpms_at_or_above_050w_with_crossover_check(self, power_w):
-        screen = cht_gate.screen_cht_regime(
+        # primitive_p4_t00 is blocked by measured OpenFOAM v1912 drag ratio E_f = 8.55 > 3.0
+        blocked = cht_gate.screen_cht_regime(
             target_pumping_power_w=power_w,
             candidates=("straight_ch_20_d50", "primitive_p4_t00"),
+        )
+        assert blocked["status"] == "BLOCKED"
+        assert blocked["allowed"] is False
+        assert blocked["reason_code"] == "HIGH_DRAG_TPMS_EXCEEDS_EF_LIMIT"
+        assert blocked["blocked_candidates"] == ["primitive_p4_t00"]
+        assert blocked["drag_screen_details"]["primitive_p4_t00"]["E_f"] == pytest.approx(8.55)
+
+        # A TPMS candidate with verified 3D Navier-Stokes provenance meeting E_f <= 3.0 is allowed
+        verified_low_drag_tpms = {
+            "candidate_id": "primitive_p5_t00",
+            "family": "tpms_primitive",
+            "provenance": {
+                "solver_name": "chtMultiRegionFoam",
+                "E_f": 2.0,
+            },
+        }
+        screen = cht_gate.screen_cht_regime(
+            target_pumping_power_w=power_w,
+            candidates=("straight_ch_20_d50", verified_low_drag_tpms),
         )
         assert screen["status"] == "ALLOWED"
         assert screen["allowed"] is True
@@ -1407,12 +1427,21 @@ class TestCrossoverRegimeCHTGate:
     def test_high_power_override_flag_remains_backward_compatible(self):
         screen = cht_gate.screen_cht_regime(
             target_pumping_power_w=0.50,
-            candidates=("straight_ch_20_d50", "primitive_p4_t00"),
+            candidates=("straight_ch_20_d50", "manifold_straight_ch_20_d50"),
             allow_high_power_override=True,
         )
         assert screen["status"] == "ALLOWED"
         assert screen["allowed"] is True
         assert screen["reference_candidate_id"] == "straight_ch_20_d50"
+
+        # High-drag primitive_p4_t00 remains blocked unless allow_high_drag_tpms_override=True
+        blocked_prim = cht_gate.screen_cht_regime(
+            target_pumping_power_w=0.50,
+            candidates=("straight_ch_20_d50", "primitive_p4_t00"),
+            allow_high_power_override=True,
+        )
+        assert blocked_prim["status"] == "BLOCKED"
+        assert blocked_prim["reason_code"] == "HIGH_DRAG_TPMS_EXCEEDS_EF_LIMIT"
 
         # External CHT at 0.50 W passes crossover when diamond_p4_t00 beats straight_ch_20_d50
         # and meets the E_Nu >= 2.5, E_f <= 1.0 tier (without requiring override)
@@ -1469,27 +1498,34 @@ class TestCrossoverRegimeCHTGate:
         assert ev["crossover_status"] == expected_status
 
     def test_pre_cht_regime_screen_allows_003w_and_015w_with_baselines_and_thresholds(self):
-        s003 = cht_gate.screen_cht_regime(
-            target_pumping_power_w=0.03,
-            candidates=("straight_ch_20_d50", "primitive_p4_t00"),
-        )
+        s003 = cht_gate.screen_cht_regime(target_pumping_power_w=0.03)
         assert s003["status"] == "ALLOWED"
         assert s003["allowed"] is True
+        assert s003["candidates"] == ["straight_ch_20_d50", "manifold_straight_ch_20_d50"]
         assert s003["reference_candidate_id"] == "straight_ch_20_d50"
         assert any(t["min_E_Nu"] == 2.5 and t["max_E_f"] == 1.5 for t in s003["crossover_thresholds"])
         assert any(t["min_E_Nu"] == 3.0 and t["max_E_f"] == 3.0 for t in s003["crossover_thresholds"])
         assert any(t["min_E_Nu"] == 4.0 and t["max_E_f"] == 5.0 for t in s003["crossover_thresholds"])
 
-        s015 = cht_gate.screen_cht_regime(
-            target_pumping_power_w=0.15,
-            candidates=("straight_ch_20_d50", "primitive_p4_t00"),
-        )
+        s015 = cht_gate.screen_cht_regime(target_pumping_power_w=0.15)
         assert s015["status"] == "ALLOWED"
         assert s015["allowed"] is True
+        assert s015["candidates"] == ["straight_ch_20_d50", "manifold_straight_ch_20_d50"]
         assert s015["reference_candidate_id"] == "straight_ch_20_d50"
         assert any(t["min_E_Nu"] == 2.5 and t["max_E_f"] == 1.5 for t in s015["crossover_thresholds"])
         assert any(t["min_E_Nu"] == 3.0 and t["max_E_f"] == 3.0 for t in s015["crossover_thresholds"])
         assert any(t["min_E_Nu"] == 4.0 and t["max_E_f"] == 5.0 for t in s015["crossover_thresholds"])
+
+        # primitive_p4_t00 is blocked at both 0.03 W and 0.15 W (measured E_f = 8.55 > 3.0)
+        for power_w in (0.03, 0.15):
+            blocked = cht_gate.screen_cht_regime(
+                target_pumping_power_w=power_w,
+                candidates=("straight_ch_20_d50", "primitive_p4_t00"),
+            )
+            assert blocked["status"] == "BLOCKED"
+            assert blocked["allowed"] is False
+            assert blocked["reason_code"] == "HIGH_DRAG_TPMS_EXCEEDS_EF_LIMIT"
+            assert blocked["drag_screen_details"]["primitive_p4_t00"]["E_f"] == pytest.approx(8.55)
 
     @pytest.mark.parametrize(
         "candidate_id,expected_family",
@@ -2278,6 +2314,150 @@ class TestStraightChannelPivotAndTpmsDragGate:
             assert screen["candidates"] == ["straight_ch_20_d50", "manifold_straight_ch_20_d50"]
             assert screen["tpms_candidates"] == []
             assert screen["drag_screen_verdict"] == "PASS"
+
+    def test_prior_measured_tpms_drag_ratios_and_regime_configs_drop_primitive_p4_t00(self):
+        from stage4_cfd import openfoam_protocol
+
+        prim_prior = cht_gate.PRIOR_MEASURED_TPMS_DRAG_RATIOS["primitive_p4_t00"]
+        assert prim_prior["E_f"] == pytest.approx(8.55)
+        assert prim_prior["source"] == "openfoam_v1912_cht_audit"
+
+        for regime_id in ("low_power_003w", "mid_power_015w", "high_power_050w_plus"):
+            cfg = cht_gate.CHT_REGIME_CONFIGS[regime_id]
+            assert cfg["default_tpms_candidate"] is None
+            assert cfg["default_reference_candidate"] == "straight_ch_20_d50"
+            assert cfg["default_primary_candidate"] == "manifold_straight_ch_20_d50"
+
+        # Historical replay support remains intact
+        assert "primitive_p4_t00" in cht_gate.SUPPORTED_CHT_CANDIDATES
+        assert "primitive_p4_t00" in openfoam_protocol._TPMS_PERIOD_SPECS
+
+    @pytest.mark.parametrize("power_w", [0.03, 0.15, 0.50])
+    def test_screen_cht_regime_blocks_primitive_p4_t00_with_measured_ef_855(self, power_w):
+        screen = cht_gate.screen_cht_regime(
+            target_pumping_power_w=power_w,
+            candidates=("straight_ch_20_d50", "primitive_p4_t00"),
+        )
+        assert screen["status"] == "BLOCKED"
+        assert screen["allowed"] is False
+        assert screen["override_applied"] is False
+        assert screen["drag_screen_verdict"] == "BLOCKED"
+        assert screen["reason_code"] == "HIGH_DRAG_TPMS_EXCEEDS_EF_LIMIT"
+        assert "E_f=8.55x > 3.0x" in screen["reason"]
+        assert screen["blocked_candidates"] == ["primitive_p4_t00"]
+        prim_det = screen["drag_screen_details"]["primitive_p4_t00"]
+        assert prim_det["E_f"] == pytest.approx(8.55)
+        assert prim_det["E_f_source"] == "openfoam_v1912_cht_audit"
+        assert prim_det["verified_3d_ns_provenance"] is True
+        assert prim_det["verdict"] == "BLOCKED_HIGH_DRAG_TPMS"
+
+        overridden = cht_gate.screen_cht_regime(
+            target_pumping_power_w=power_w,
+            candidates=("straight_ch_20_d50", "primitive_p4_t00"),
+            allow_high_drag_tpms_override=True,
+        )
+        assert overridden["status"] == "ALLOWED_WITH_OVERRIDE"
+        assert overridden["allowed"] is True
+        assert overridden["override_applied"] is True
+        assert overridden["blocked_candidates"] == []
+        assert overridden["drag_screen_details"]["primitive_p4_t00"]["verdict"] == "OVERRIDDEN_HIGH_DRAG_TPMS"
+
+    def test_screen_cht_regime_blocks_unmeasured_and_surrogate_only_tpms_candidates(self):
+        # 1. Unmeasured TPMS string ID
+        unmeasured_str = cht_gate.screen_cht_regime(
+            target_pumping_power_w=0.15,
+            candidates=("straight_ch_20_d50", "gyroid_p4_t00"),
+        )
+        assert unmeasured_str["status"] == "BLOCKED"
+        assert unmeasured_str["allowed"] is False
+        assert unmeasured_str["reason_code"] == "UNVERIFIED_TPMS_DRAG_PROVENANCE"
+        assert unmeasured_str["blocked_candidates"] == ["gyroid_p4_t00"]
+        assert "allow_high_drag_tpms_override=True" in unmeasured_str["reason"]
+        assert unmeasured_str["drag_screen_details"]["gyroid_p4_t00"]["verdict"] == "BLOCKED_UNVERIFIED_TPMS"
+
+        # 2. Unmeasured TPMS dict without E_f
+        unmeasured_dict = cht_gate.screen_cht_regime(
+            target_pumping_power_w=0.15,
+            candidates=(
+                "straight_ch_20_d50",
+                {"candidate_id": "neovius_p3_t00", "family": "tpms_neovius"},
+            ),
+        )
+        assert unmeasured_dict["status"] == "BLOCKED"
+        assert unmeasured_dict["reason_code"] == "UNVERIFIED_TPMS_DRAG_PROVENANCE"
+        assert unmeasured_dict["blocked_candidates"] == ["neovius_p3_t00"]
+
+        # 3. Surrogate-only TPMS dict even when E_f <= 3.0
+        surrogate_dict = cht_gate.screen_cht_regime(
+            target_pumping_power_w=0.15,
+            candidates=(
+                "straight_ch_20_d50",
+                {
+                    "candidate_id": "primitive_p5_t00",
+                    "family": "tpms_primitive",
+                    "E_f": 2.10,
+                    "E_f_source": "screened_quadratic_drag_vs_straight_ch_20_d50",
+                },
+            ),
+        )
+        assert surrogate_dict["status"] == "BLOCKED"
+        assert surrogate_dict["reason_code"] == "UNVERIFIED_TPMS_DRAG_PROVENANCE"
+        assert surrogate_dict["blocked_candidates"] == ["primitive_p5_t00"]
+        assert surrogate_dict["drag_screen_details"]["primitive_p5_t00"]["verified_3d_ns_provenance"] is False
+
+        # 4. Bare E_f dict without 3D Navier-Stokes provenance
+        bare_ef_dict = cht_gate.screen_cht_regime(
+            target_pumping_power_w=0.15,
+            candidates=(
+                "straight_ch_20_d50",
+                {"candidate_id": "primitive_p5_t00", "family": "tpms_primitive", "E_f": 2.10},
+            ),
+        )
+        assert bare_ef_dict["status"] == "BLOCKED"
+        assert bare_ef_dict["reason_code"] == "UNVERIFIED_TPMS_DRAG_PROVENANCE"
+
+        # 5. Disallowed surrogate solver in provenance
+        disallowed_solver = cht_gate.screen_cht_regime(
+            target_pumping_power_w=0.15,
+            candidates=(
+                "straight_ch_20_d50",
+                {
+                    "candidate_id": "primitive_p5_t00",
+                    "family": "tpms_primitive",
+                    "provenance": {"solver_name": "darcy_surrogate", "E_f": 2.10},
+                },
+            ),
+        )
+        assert disallowed_solver["status"] == "BLOCKED"
+        assert disallowed_solver["reason_code"] == "UNVERIFIED_TPMS_DRAG_PROVENANCE"
+
+        # 6. Explicit override allows unmeasured TPMS for audit replay
+        overridden = cht_gate.screen_cht_regime(
+            target_pumping_power_w=0.15,
+            candidates=("straight_ch_20_d50", "gyroid_p4_t00"),
+            allow_high_drag_tpms_override=True,
+        )
+        assert overridden["status"] == "ALLOWED_WITH_OVERRIDE"
+        assert overridden["allowed"] is True
+        assert overridden["override_applied"] is True
+        assert overridden["drag_screen_details"]["gyroid_p4_t00"]["verdict"] == "OVERRIDDEN_UNVERIFIED_TPMS"
+
+        # 7. Verified 3D Navier-Stokes provenance with E_f <= 3.0 passes
+        verified = cht_gate.screen_cht_regime(
+            target_pumping_power_w=0.15,
+            candidates=(
+                "straight_ch_20_d50",
+                {
+                    "candidate_id": "primitive_p5_t00",
+                    "family": "tpms_primitive",
+                    "provenance": {"solver_name": "chtMultiRegionFoam", "E_f": 2.10},
+                },
+            ),
+        )
+        assert verified["status"] == "ALLOWED"
+        assert verified["allowed"] is True
+        assert verified["drag_screen_details"]["primitive_p5_t00"]["verdict"] == "PASS_LOW_DRAG_TPMS"
+        assert verified["drag_screen_details"]["primitive_p5_t00"]["verified_3d_ns_provenance"] is True
 
     @pytest.mark.parametrize(
         "candidate_id,expected_family,expected_meets_min_feature",
