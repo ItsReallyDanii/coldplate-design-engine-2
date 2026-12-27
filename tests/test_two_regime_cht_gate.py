@@ -463,11 +463,12 @@ class TestStage5TwoRegimeSelectionAndTierIsolation:
         )
         subset = [c for c in bench["candidates"] if c["candidate_id"] in ("straight_ch_12_d50", "diamond_p3_t00")]
         for c in subset:
-            if c["candidate_id"] == "diamond_p3_t00":
-                c["W_unseen_k"] = 84.0
-                c["per_map_temperatures_k"]["unseen_downstream_strip"] = 88.50
+            if c["candidate_id"] == "straight_ch_12_d50":
+                c["per_map_temperatures_k"]["unseen_edge_mid_bot"] = 96.50
+                c["W_unseen_k"] = 96.50
         decision = stage5_compare.evaluate_two_regime_selection(subset)
         diamond = next(f for f in decision["surviving_finalists"] if f["candidate_id"] == "diamond_p3_t00")
+        assert diamond["W_reference_minus_candidate_k"] >= 5.0
         assert diamond["requires_cht_gate"] is True
         assert diamond["manufacturing_approved"] is False
 
@@ -931,5 +932,194 @@ class TestFiniteNumericValidationTwoRegimeGates:
             stage5_cli.run_two_regime_cli(
                 benchmark_path=str(nan_path),
                 output_dir=str(out_dir),
+            )
+
+
+class TestWUnseenConsistencyValidation:
+    """Verify W_unseen_k is finite and consistent with max(per_map_temperatures_k) across all gates."""
+
+    @staticmethod
+    def _make_worse_candidate_with_fabricated_w(evidence_tier: str, include_provenance: bool = False):
+        cand = {
+            "candidate_id": "cand_worse",
+            "family": "tpms_diamond",
+            "W_unseen_k": 40.0,
+            "pressure_drop_pa": 2814.12,
+            "flow_rate_lpm": 3.20,
+            "wetted_area_cm2": 13.94,
+            "per_map_temperatures_k": {
+                "unseen_downstream_strip": 52.10,
+                "unseen_edge_mid_bot": 75.00,
+                "unseen_edge_mid_top": 75.00,
+                "unseen_corner_inlet_bot": 75.00,
+                "unseen_corner_outlet_top": 75.00,
+                "unseen_dual_diagonal": 75.00,
+            },
+            "evidence_tier": evidence_tier,
+            "conditions": dict(load_cases.LOCKED_BENCHMARK_CONDITIONS),
+        }
+        if include_provenance:
+            cand["grid_independence_error_pct"] = 1.5
+            cand["provenance"] = {
+                "solver_name": "chtMultiRegionFoam",
+                "solver_version": "OpenFOAM-v2312",
+                "coarse_cell_count": 1800000,
+                "fine_cell_count": 5200000,
+                "continuity_residual": 2.4e-5,
+                "energy_residual": 3.1e-7,
+                "energy_balance_error_pct": 0.65,
+                "pumping_power_error_pct": 0.06,
+                "grid_independence_error_pct": 1.5,
+            }
+        return cand
+
+    def test_validate_external_cht_candidate_rejects_fabricated_w_unseen(self):
+        payload = make_valid_openfoam_cht_payload()
+        worse = self._make_worse_candidate_with_fabricated_w(
+            stage5_compare.EVIDENCE_TIER_CHT, include_provenance=True
+        )
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            cht_gate.validate_external_cht_candidate(worse)
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            cht_gate.evaluate_external_cht_results([payload[0], worse])
+
+    @pytest.mark.parametrize(
+        "bad_w",
+        ["NaN", "Infinity", "-Infinity", "not-a-number", float("nan"), float("inf"), float("-inf"), True, False],
+    )
+    def test_validate_external_cht_candidate_rejects_non_finite_w_unseen(self, bad_w):
+        payload = make_valid_openfoam_cht_payload()
+        cand = dict(payload[1], W_unseen_k=bad_w)
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            cht_gate.validate_external_cht_candidate(cand)
+
+    def test_validate_external_cht_candidate_allows_omitted_or_rounded_w_unseen(self):
+        payload = make_valid_openfoam_cht_payload()
+        cand_none = dict(payload[1], W_unseen_k=None)
+        rec_none = cht_gate.validate_external_cht_candidate(cand_none)
+        assert rec_none["W_unseen_k"] == pytest.approx(50.80, abs=1e-9)
+
+        cand_rounded = dict(payload[1], W_unseen_k=50.8004)
+        rec_rounded = cht_gate.validate_external_cht_candidate(cand_rounded)
+        assert rec_rounded["W_unseen_k"] == pytest.approx(50.80, abs=1e-9)
+
+    @pytest.mark.parametrize(
+        "tier",
+        [
+            stage5_compare.EVIDENCE_TIER_DARCY,
+            stage5_compare.EVIDENCE_TIER_CHT,
+        ],
+    )
+    def test_evaluate_two_regime_selection_rejects_fabricated_w_unseen(self, tier):
+        ref = dict(make_valid_openfoam_cht_payload()[0])
+        ref["evidence_tier"] = tier
+        ref["grid_independence_error_pct"] = 1.45
+        worse = self._make_worse_candidate_with_fabricated_w(tier, include_provenance=(tier == stage5_compare.EVIDENCE_TIER_CHT))
+        with pytest.raises(ValueError, match="inconsistent with max\\(per_map_temperatures_k\\)"):
+            stage5_compare.evaluate_two_regime_selection([ref, worse])
+
+        # Omitting W_unseen_k computes authoritative 75.0 K and denies approval
+        worse_honest = dict(worse)
+        worse_honest.pop("W_unseen_k")
+        decision = stage5_compare.evaluate_two_regime_selection([ref, worse_honest])
+        cand_out = next(f for f in decision["surviving_finalists"] if f["candidate_id"] == "cand_worse")
+        assert cand_out["W_unseen_k"] == pytest.approx(75.0, abs=1e-9)
+        assert cand_out["manufacturing_approved"] is False
+        if tier == stage5_compare.EVIDENCE_TIER_DARCY:
+            assert cand_out["requires_cht_gate"] is True
+        else:
+            assert cand_out["gate_status"] == "CHT_NO_IMPROVEMENT"
+
+    def test_evaluate_two_regime_selection_rejects_mismatched_w_on_reference_and_rejected(self):
+        bench = make_synthetic_18_candidate_fixture(
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY
+        )
+        # Reference mismatch
+        cands_ref_bad = [dict(c) for c in bench["candidates"][:2]]
+        for c in cands_ref_bad:
+            if c["candidate_id"] == "straight_ch_12_d50":
+                c["W_unseen_k"] = 50.0
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            stage5_compare.evaluate_two_regime_selection(cands_ref_bad)
+
+        # Hydraulically rejected candidate mismatch
+        cands_rej_bad = [dict(c) for c in bench["candidates"][:3]]
+        cands_rej_bad[2]["W_unseen_k"] = 50.0
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            stage5_compare.evaluate_two_regime_selection(cands_rej_bad)
+
+    def test_load_cases_rejects_mismatched_w_unseen_in_json_csv_and_builder(self, tmp_path):
+        # Builder check
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            load_cases._make_benchmark_candidate(
+                candidate_id="cand_worse",
+                family="tpms_diamond",
+                w_unseen_k=40.0,
+                dp_pa=2814.12,
+                q_lpm=3.20,
+                wetted_area_cm2=13.94,
+                per_map_temperatures_k={
+                    m: 75.0 for m in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES
+                },
+            )
+
+        # JSON benchmark check
+        ref = dict(make_valid_openfoam_cht_payload()[0], evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY)
+        worse = self._make_worse_candidate_with_fabricated_w(stage5_compare.EVIDENCE_TIER_DARCY)
+        json_path = tmp_path / "mismatched_benchmark.json"
+        json_path.write_text(json.dumps({"candidates": [ref, worse]}, indent=2))
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            load_cases.load_shifting_hotspot_benchmark(str(json_path))
+
+        # CSV benchmark check
+        csv_path = tmp_path / "mismatched_benchmark.csv"
+        fieldnames = [
+            "candidate_id", "family", "W_unseen_k", "pressure_drop_pa",
+            "flow_rate_lpm", "wetted_area_cm2", "evidence_tier",
+            *load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES,
+        ]
+        with open(csv_path, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            row = {
+                "candidate_id": "cand_worse",
+                "family": "tpms_diamond",
+                "W_unseen_k": 40.0,
+                "pressure_drop_pa": 2814.12,
+                "flow_rate_lpm": 3.20,
+                "wetted_area_cm2": 13.94,
+                "evidence_tier": stage5_compare.EVIDENCE_TIER_DARCY,
+                **worse["per_map_temperatures_k"],
+            }
+            writer.writerow(row)
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            load_cases.load_shifting_hotspot_benchmark(str(csv_path))
+
+    def test_cli_two_regime_fails_closed_on_mismatched_w_unseen(self, tmp_path):
+        ref_darcy = dict(make_valid_openfoam_cht_payload()[0], evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY)
+        worse_darcy = self._make_worse_candidate_with_fabricated_w(stage5_compare.EVIDENCE_TIER_DARCY)
+        bench_bad = tmp_path / "bad_darcy.json"
+        bench_bad.write_text(json.dumps({"candidates": [ref_darcy, worse_darcy]}, indent=2))
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            stage5_cli.run_two_regime_cli(
+                benchmark_path=str(bench_bad),
+                output_dir=str(tmp_path / "out_bad_darcy"),
+            )
+
+        # Valid Darcy benchmark + mismatched external CHT JSON
+        bench_ok = tmp_path / "ok_darcy.json"
+        worse_darcy_ok = dict(worse_darcy)
+        worse_darcy_ok.pop("W_unseen_k")
+        bench_ok.write_text(json.dumps({"candidates": [ref_darcy, worse_darcy_ok]}, indent=2))
+        ext_bad = tmp_path / "bad_cht.json"
+        worse_cht = self._make_worse_candidate_with_fabricated_w(
+            stage5_compare.EVIDENCE_TIER_CHT, include_provenance=True
+        )
+        ext_bad.write_text(json.dumps({"candidates": [make_valid_openfoam_cht_payload()[0], worse_cht]}, indent=2))
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            stage5_cli.run_two_regime_cli(
+                benchmark_path=str(bench_ok),
+                external_cht_json=str(ext_bad),
+                output_dir=str(tmp_path / "out_bad_cht"),
             )
 
