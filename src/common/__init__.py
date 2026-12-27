@@ -8,6 +8,7 @@ from .path_safety import (
 )
 from .provenance import get_git_sha, get_git_status
 from .serialization import NumpyEncoder, to_json_safe
+from .volume_metrics import compute_connectivity_stats, compute_mask_edt_stats
 
 __all__ = [
     "CANDIDATE_ID_PATTERN",
@@ -18,4 +19,6 @@ __all__ = [
     "get_git_status",
     "NumpyEncoder",
     "to_json_safe",
+    "compute_mask_edt_stats",
+    "compute_connectivity_stats",
 ]
