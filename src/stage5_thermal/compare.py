@@ -20,9 +20,9 @@ EVIDENCE_TIER_SYNTHETIC_FIXTURE = stage4_compare.EVIDENCE_TIER_SYNTHETIC_FIXTURE
 
 # Power-regime straight-channel-first equal-power selection rule constants
 LOW_POWER_REFERENCE_CANDIDATE = "straight_ch_20_d50"   # Low pumping power near 0.03 W
-HIGH_POWER_REFERENCE_CANDIDATE = "straight_ch_10_d50"  # Nominal/high pumping power 0.15 W to 0.50 W
+HIGH_POWER_REFERENCE_CANDIDATE = "straight_ch_20_d50"  # Nominal/high pumping power 0.15 W to 0.50 W (turbulent_dw)
 LEGACY_REFERENCE_CANDIDATE = "straight_ch_12_d50"      # Legacy 18-candidate benchmark baseline
-LOW_POWER_REGIME_MAX_W = 0.075                         # <= 0.075 W -> straight_ch_20_d50; > 0.075 W -> straight_ch_10_d50
+LOW_POWER_REGIME_MAX_W = 0.075                         # <= 0.075 W -> low_power_0p03w; > 0.075 W -> nominal/high power
 DEFAULT_REFERENCE_CANDIDATE = HIGH_POWER_REFERENCE_CANDIDATE
 DEFAULT_DARCY_CHT_GATE_MARGIN_K = 5.0  # Candidates beating reference by < 5 K require CHT gate
 DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT = 3.0
@@ -53,9 +53,10 @@ POWER_REGIME_DEFAULTS: Dict[str, Dict[str, Any]] = {
 def select_power_regime_reference(target_pumping_power_w: float) -> Tuple[str, str]:
     """Return (power_regime_name, straight_channel_reference_id) for a target pumping power.
 
-    Codifies the calibrated equal-power straight-channel-first rule under dP <= 30 kPa:
+    Codifies the calibrated equal-power straight-channel-first rule under dP <= 30 kPa
+    with Stage 4 `turbulent_dw` friction:
     - Low power near 0.03 W (<= 0.075 W): ``straight_ch_20_d50``
-    - Nominal to high power 0.15 W to 0.50 W (> 0.075 W): ``straight_ch_10_d50``
+    - Nominal to high power 0.15 W to 0.50 W (> 0.075 W): ``straight_ch_20_d50``
     """
     p_w = float(target_pumping_power_w)
     if p_w <= 0.0:
@@ -332,7 +333,7 @@ def evaluate_two_regime_selection(
        mixed-tier batches raise ValueError.
     2. Codifies the power-regime straight-channel-first baseline under ``dP <= 30 kPa``:
        - Low power near 0.03 W (<= 0.075 W): ``straight_ch_20_d50``
-       - Nominal/high power 0.15 W to 0.50 W (> 0.075 W): ``straight_ch_10_d50``
+       - Nominal/high power 0.15 W to 0.50 W (> 0.075 W): ``straight_ch_20_d50``
        (Falls back to legacy ``straight_ch_12_d50`` only when evaluating legacy
        benchmarks that do not contain the regime baseline.)
     3. Keeps TopoBridge secondary ranking strictly disabled (``PROMOTION_BLOCKED``)
