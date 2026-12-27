@@ -13,17 +13,70 @@ Implements finite-volume steady-state heat transfer on a 3D voxel grid:
   BiCGSTAB / GMRES with lazy ILU and direct fallbacks for larger 3D grids
 """
 
+import concurrent.futures
+import contextlib
+import ctypes
 import logging
 import math
+import os
+import threading
 import numpy as np
 from scipy import sparse, ndimage
 from scipy.sparse import linalg as splinalg
-from typing import Dict, Any, Tuple, Optional
+from typing import Dict, Any, Tuple, Optional, Iterator
 import time
 
 logger = logging.getLogger(__name__)
 
 STAGGERED_FACE_VELOCITY_KEYS = ('vx_f', 'vy_f', 'vz_f', 'vz_in', 'vz_out')
+
+
+@contextlib.contextmanager
+def _single_thread_blas() -> Iterator[None]:
+    """Limit BLAS threadpools to 1 thread during parallel ThreadPoolExecutor solves."""
+    try:
+        from threadpoolctl import threadpool_limits  # type: ignore[import-not-found]
+    except ImportError:
+        threadpool_limits = None
+
+    if threadpool_limits is not None:
+        with threadpool_limits(limits=1):
+            yield
+        return
+
+    restorers = []
+    try:
+        if os.path.exists('/proc/self/maps'):
+            seen_paths = set()
+            with open('/proc/self/maps', 'r', encoding='utf-8', errors='ignore') as f:
+                for line in f:
+                    if 'openblas' in line.lower() and '.so' in line:
+                        path = line.strip().split()[-1]
+                        if os.path.isfile(path):
+                            seen_paths.add(path)
+            for path in seen_paths:
+                try:
+                    lib = ctypes.CDLL(path)
+                    for prefix in ('scipy_openblas_', 'openblas_'):
+                        for suffix in ('64_', ''):
+                            get_n = getattr(lib, f'{prefix}get_num_threads{suffix}', None)
+                            set_n = getattr(lib, f'{prefix}set_num_threads{suffix}', None)
+                            if get_n is not None and set_n is not None:
+                                get_n.restype = ctypes.c_int
+                                set_n.argtypes = [ctypes.c_int]
+                                prev = int(get_n())
+                                if prev > 1:
+                                    set_n(1)
+                                    restorers.append((set_n, prev))
+                except Exception:
+                    continue
+        yield
+    finally:
+        for set_n, prev in restorers:
+            try:
+                set_n(prev)
+            except Exception:
+                pass
 
 
 def _extract_active_fluid_masks(
@@ -958,23 +1011,34 @@ def build_thermal_operator(
 
 def _build_preconditioner(
     A: sparse.csr_matrix,
-) -> Tuple[splinalg.LinearOperator, str]:
-    """Build a diagonal Jacobi preconditioner for A."""
+) -> Tuple[Tuple[np.ndarray, sparse.csr_matrix], str]:
+    """Build a left-scaled CSR diagonal Jacobi representation for A."""
     diag = np.asarray(A.diagonal(), dtype=np.float64)
     inv_diag = np.divide(
         1.0, diag, out=np.ones_like(diag, dtype=np.float64), where=np.abs(diag) > 1e-30
     )
-    M = splinalg.LinearOperator(A.shape, matvec=lambda v: inv_diag * v)
-    return M, 'jacobi'
+    A_scaled = sparse.diags(inv_diag, format='csr') @ A
+    return (inv_diag, A_scaled), 'jacobi'
 
 
 def _build_spilu_preconditioner(
     A: sparse.csr_matrix,
+    thread_safe: bool = False,
 ) -> Optional[splinalg.LinearOperator]:
     """Build a lazy incomplete LU (spilu) preconditioner, returning None on failure."""
     try:
         ilu = splinalg.spilu(A.tocsc(), drop_tol=1e-3, fill_factor=10)
-        return splinalg.LinearOperator(A.shape, matvec=ilu.solve)
+        if thread_safe:
+            solve_lock = threading.Lock()
+
+            def _locked_solve(v: np.ndarray) -> np.ndarray:
+                with solve_lock:
+                    return ilu.solve(v)
+
+            matvec = _locked_solve
+        else:
+            matvec = ilu.solve
+        return splinalg.LinearOperator(A.shape, matvec=matvec, dtype=A.dtype)
     except Exception:
         return None
 
@@ -986,12 +1050,12 @@ def _solve_linear_system(
     solver_method: str = 'auto',
     tol: float = 1e-6,
     max_iter: int = 2000,
-    preconditioner: Optional[Tuple[splinalg.LinearOperator, str]] = None,
+    preconditioner: Optional[Tuple[Any, str]] = None,
     ilu_cache: Optional[Dict[str, Any]] = None,
 ) -> Tuple[np.ndarray, bool, str, int]:
     """
     Solve A @ x = rhs using direct spsolve for small grids (n <= 2000) or
-    explicit 'direct' mode, and Jacobi-preconditioned BiCGSTAB/GMRES with
+    explicit 'direct' mode, and left-scaled CSR Jacobi BiCGSTAB/GMRES with
     lazy incomplete LU (spilu) and direct spsolve fallbacks for larger grids.
     """
     n = A.shape[0]
@@ -1003,8 +1067,10 @@ def _solve_linear_system(
         return x, ok, 'direct_sparse', 1
 
     def _try_krylov(
-        M: splinalg.LinearOperator,
-        precond_name: str
+        mat: sparse.csr_matrix,
+        b: np.ndarray,
+        M: Optional[splinalg.LinearOperator],
+        precond_name: str,
     ) -> Optional[Tuple[np.ndarray, bool, str, int]]:
         iter_count = [0]
 
@@ -1013,7 +1079,7 @@ def _solve_linear_system(
 
         if solver_method in ('auto', 'iterative', 'bicgstab'):
             x, info = splinalg.bicgstab(
-                A, rhs, x0=x0, rtol=tol, atol=0.0, maxiter=max_iter, M=M, callback=_cb
+                mat, b, x0=x0, rtol=tol, atol=0.0, maxiter=max_iter, M=M, callback=_cb
             )
             if info == 0 and np.all(np.isfinite(x)):
                 return x, True, f'bicgstab_{precond_name}', max(iter_count[0], 1)
@@ -1021,7 +1087,7 @@ def _solve_linear_system(
         # Try GMRES (either explicitly requested or as fallback from BiCGSTAB)
         iter_count[0] = 0
         x, info = splinalg.gmres(
-            A, rhs, x0=x0, rtol=tol, atol=0.0, restart=50, maxiter=max_iter,
+            mat, b, x0=x0, rtol=tol, atol=0.0, restart=50, maxiter=max_iter,
             M=M, callback=_cb, callback_type='pr_norm'
         )
         if info == 0 and np.all(np.isfinite(x)):
@@ -1029,27 +1095,50 @@ def _solve_linear_system(
 
         return None
 
-    # Tier 1: Primary preconditioner (reused if provided, else diagonal Jacobi)
+    ilu_lock = ilu_cache.get('lock') if ilu_cache is not None else None
+    lock_ctx = ilu_lock if ilu_lock is not None else contextlib.nullcontext()
+    primary_name_hint = preconditioner[1] if preconditioner is not None else 'jacobi'
+
+    # Fast path: reuse an already-populated cached spilu preconditioner before Tier 1 Jacobi
+    if ilu_cache is not None and primary_name_hint != 'spilu':
+        with lock_ctx:
+            cached_M_ilu = ilu_cache.get('M_ilu')
+        if cached_M_ilu is not None:
+            result = _try_krylov(A, rhs, cached_M_ilu, 'spilu')
+            if result is not None:
+                return result
+            x = splinalg.spsolve(A, rhs)
+            ok = bool(np.all(np.isfinite(x)))
+            return x, ok, 'direct_sparse_fallback', 1
+
+    # Tier 1: Primary preconditioner (reused if provided, else left-scaled CSR Jacobi)
     if preconditioner is not None:
         M_primary, primary_name = preconditioner
     else:
         M_primary, primary_name = _build_preconditioner(A)
 
-    result = _try_krylov(M_primary, primary_name)
+    if isinstance(M_primary, tuple) and len(M_primary) == 2:
+        inv_diag, A_scaled = M_primary
+        result = _try_krylov(A_scaled, inv_diag * rhs, None, primary_name)
+    else:
+        result = _try_krylov(A, rhs, M_primary, primary_name)
     if result is not None:
         return result
 
     # Tier 2: Lazy incomplete LU (spilu) preconditioner fallback
     if primary_name != 'spilu':
         if ilu_cache is not None:
-            if 'M_ilu' not in ilu_cache:
-                ilu_cache['M_ilu'] = _build_spilu_preconditioner(A)
-            M_ilu = ilu_cache['M_ilu']
+            with lock_ctx:
+                if 'M_ilu' not in ilu_cache:
+                    ilu_cache['M_ilu'] = _build_spilu_preconditioner(
+                        A, thread_safe=ilu_lock is not None
+                    )
+                M_ilu = ilu_cache['M_ilu']
         else:
             M_ilu = _build_spilu_preconditioner(A)
 
         if M_ilu is not None:
-            result = _try_krylov(M_ilu, 'spilu')
+            result = _try_krylov(A, rhs, M_ilu, 'spilu')
             if result is not None:
                 return result
 
@@ -1312,7 +1401,7 @@ def solve_thermal_fields_batch(
     ilu_cache: Optional[Dict[str, Any]] = None
     if lu is None and heat_flux_maps and not use_direct:
         preconditioner = _build_preconditioner(A)
-        ilu_cache = {}
+        ilu_cache = {'lock': threading.Lock()}
 
     indices = np.arange(fluid.size, dtype=np.int64).reshape((nx, ny, nz))
     face_slice, face_shape = _get_heated_face_slice((nx, ny, nz), heated_face)
@@ -1326,15 +1415,19 @@ def solve_thermal_fields_batch(
         dirichlet_idx = inlet_idx[inlet_fluid] if np.any(inlet_fluid) else inlet_idx
 
     x0 = np.full(fluid.size, T_inlet, dtype=np.float64)
-    results: Dict[str, Dict[str, Any]] = {}
+    x0.setflags(write=False)
+
+    map_rhs: Dict[str, np.ndarray] = {}
     for map_id, flux_map in heat_flux_maps.items():
-        start_time = time.time()
         q_2d = resolve_bottom_heat_flux({'heat_flux_map_w_m2': flux_map}, face_shape)
         rhs_map = rhs_base.copy()
         rhs_map[heated_indices] += q_2d.ravel() / dx
         if dirichlet_idx is not None:
             rhs_map[dirichlet_idx] = T_inlet
+        map_rhs[map_id] = rhs_map
 
+    def _solve_single_map(map_id: str, rhs_map: np.ndarray) -> Dict[str, Any]:
+        start_time = time.time()
         try:
             if lu is not None:
                 T_flat = lu.solve(rhs_map)
@@ -1356,7 +1449,7 @@ def solve_thermal_fields_batch(
             residual = float('inf')
 
         solve_time = time.time() - start_time
-        results[map_id] = _build_thermal_result(
+        return _build_thermal_result(
             ctx=ctx,
             temperature=T_flat.reshape(fluid.shape),
             converged=converged,
@@ -1365,5 +1458,33 @@ def solve_thermal_fields_batch(
             solver=used_solver,
             iterations=iterations,
         )
+
+    params = solver_params if solver_params is not None else {}
+    raw_max_workers = params.get('max_workers')
+    if raw_max_workers is None:
+        max_workers = min(len(map_rhs), os.cpu_count() or 1)
+    else:
+        max_workers = min(len(map_rhs), max(1, int(raw_max_workers))) if map_rhs else 0
+
+    use_parallel = (
+        lu is None
+        and not use_direct
+        and len(map_rhs) > 1
+        and max_workers > 1
+    )
+
+    results: Dict[str, Dict[str, Any]] = {}
+    if use_parallel:
+        with _single_thread_blas():
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = {
+                    map_id: executor.submit(_solve_single_map, map_id, rhs_map)
+                    for map_id, rhs_map in map_rhs.items()
+                }
+                for map_id, future in futures.items():
+                    results[map_id] = future.result()
+    else:
+        for map_id, rhs_map in map_rhs.items():
+            results[map_id] = _solve_single_map(map_id, rhs_map)
 
     return results
