@@ -234,6 +234,25 @@ def _reference_dead_zone_fraction(
     return float(dead_zones.sum() / mask.sum())
 
 
+def _reference_spreading_proxy(mask: np.ndarray) -> float:
+    """Reference spreading proxy using the original per-row np.average loop."""
+    if mask.size == 0 or mask.sum() == 0:
+        return 0.0
+
+    ny, nx = mask.shape
+    row_centers = []
+    for i in range(ny):
+        row = mask[i, :]
+        if row.sum() > 0:
+            center = np.average(np.arange(nx), weights=row)
+            row_centers.append(center)
+
+    if len(row_centers) == 0:
+        return 0.0
+
+    return float(1.0 / (1.0 + np.std(row_centers) / nx))
+
+
 def _reference_all_metric_values(
     mask: np.ndarray,
     inlet_side: str = "left",
@@ -247,10 +266,7 @@ def _reference_all_metric_values(
         compute_porosity,
         compute_wetted_perimeter_proxy,
     )
-    from stage1_2d.metrics import (
-        _compute_spreading_proxy,
-        _compute_tortuosity_proxy,
-    )
+    from stage1_2d.metrics import _compute_tortuosity_proxy
 
     porosity_val = compute_porosity(mask)
     wetted_perimeter = compute_wetted_perimeter_proxy(mask)
@@ -291,9 +307,9 @@ def _reference_all_metric_values(
     resistance_proxy = (
         (wetted_perimeter / area) / (porosity_val + 1e-10) if area > 0 else np.inf
     )
-    tortuosity = _compute_tortuosity_proxy(mask, inlet_side, outlet_side)
+    tortuosity = _compute_tortuosity_proxy(mask)
     wall_contact_density = (wetted_perimeter / area) if area > 0 else 0.0
-    spreading = _compute_spreading_proxy(mask)
+    spreading = _reference_spreading_proxy(mask)
 
     return {
         "porosity": porosity_val,
@@ -515,6 +531,88 @@ class TestNumericalEquivalence:
                         f"Mismatch on {name} ({inlet_side}->{outlet_side}) metric {key}: "
                         f"actual={act_val!r} != expected={exp_val!r}"
                     )
+
+
+class TestSpreadingProxyVectorization:
+    """Unit and regression tests for vectorized _compute_spreading_proxy."""
+
+    def test_spreading_proxy_exact_parity_baseline_families(self):
+        """Vectorized _compute_spreading_proxy matches row-loop reference on all 6 baseline families."""
+        from stage1_2d.metrics import _compute_spreading_proxy
+
+        for name, mask in _build_baseline_family_masks(size=64):
+            actual = _compute_spreading_proxy(mask)
+            expected = _reference_spreading_proxy(mask)
+            assert actual == expected, f"Mismatch on {name}: actual={actual!r} != expected={expected!r}"
+
+    def test_spreading_proxy_exact_parity_edge_cases_and_dtypes(self):
+        """Vectorized _compute_spreading_proxy matches reference on edge cases and dtypes."""
+        from stage1_2d.metrics import _compute_spreading_proxy
+
+        rng = np.random.default_rng(12345)
+
+        empty = np.zeros((32, 32), dtype=np.uint8)
+        full = np.ones((32, 32), dtype=np.uint8)
+        zero_rows = np.zeros((0, 32), dtype=np.uint8)
+        zero_cols = np.zeros((32, 0), dtype=np.uint8)
+
+        single_row = np.zeros((32, 32), dtype=np.uint8)
+        single_row[10, 5:20] = 1
+
+        sparse_rows = np.zeros((40, 48), dtype=np.uint8)
+        sparse_rows[2, 3:8] = 1
+        sparse_rows[17, 20:35] = 1
+        sparse_rows[39, 40:48] = 1
+
+        bool_mask = sparse_rows.astype(bool)
+
+        # Non-binary uint8 with nx > 255 to guard against uint8 overflow
+        non_binary_uint8 = rng.integers(0, 10, size=(20, 300), dtype=np.uint8)
+        non_binary_uint8[::3, :] = 0
+
+        # Weighted float64 mask with sparse active rows
+        float64_mask = np.zeros((24, 64), dtype=np.float64)
+        float64_mask[0, 10:25] = np.linspace(0.25, 2.5, 15)
+        float64_mask[11, 0:40] = np.linspace(1.0, 4.0, 40)
+        float64_mask[23, 50:64] = 0.5
+
+        cases = [
+            ("empty", empty),
+            ("full", full),
+            ("zero_rows", zero_rows),
+            ("zero_cols", zero_cols),
+            ("single_row", single_row),
+            ("sparse_rows", sparse_rows),
+            ("bool_mask", bool_mask),
+            ("non_binary_uint8_wide", non_binary_uint8),
+            ("float64_mask", float64_mask),
+        ]
+
+        assert _compute_spreading_proxy(empty) == 0.0
+        assert _compute_spreading_proxy(zero_rows) == 0.0
+        assert _compute_spreading_proxy(zero_cols) == 0.0
+        assert _compute_spreading_proxy(full) == 1.0
+        assert _compute_spreading_proxy(single_row) == 1.0
+
+        for name, mask in cases:
+            actual = _compute_spreading_proxy(mask)
+            expected = _reference_spreading_proxy(mask)
+            assert actual == expected, f"Mismatch on {name}: actual={actual!r} != expected={expected!r}"
+
+    def test_spreading_proxy_does_not_call_np_average(self, monkeypatch):
+        """Regression guard ensuring _compute_spreading_proxy never reverts to per-row np.average."""
+        from stage1_2d.metrics import _compute_spreading_proxy
+
+        def forbid_average(*args, **kwargs):
+            raise AssertionError("np.average should not be called by _compute_spreading_proxy")
+
+        monkeypatch.setattr(np, "average", forbid_average)
+
+        for _, mask in _build_baseline_family_masks(size=64):
+            val = _compute_spreading_proxy(mask)
+            assert 0.0 <= val <= 1.0
+            metrics = compute_all_metrics(mask)
+            assert metrics["spreading_proxy"].value == val
 
 
 if __name__ == "__main__":

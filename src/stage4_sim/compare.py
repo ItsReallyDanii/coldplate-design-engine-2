@@ -605,7 +605,6 @@ def compute_comparison_metrics(
 
 
 def generate_comparison_summary(
-    results: List[Dict[str, Any]],
     comparison_metrics: Dict[str, Any],
     matched_conditions: Dict[str, Any]
 ) -> str:
@@ -613,7 +612,6 @@ def generate_comparison_summary(
     Generate human-readable comparison summary.
     
     Args:
-        results: List of simulation result dictionaries
         comparison_metrics: Output from compute_comparison_metrics
         matched_conditions: Output from verify_matched_conditions
         

@@ -196,7 +196,7 @@ def finalize_stage4_run(
     output_dir = Path(output_dir)
     matched = compare.verify_matched_conditions(results)
     comp_metrics = compare.compute_comparison_metrics(results)
-    summary_text = compare.generate_comparison_summary(results, comp_metrics, matched)
+    summary_text = compare.generate_comparison_summary(comp_metrics, matched)
 
     comparison_paths = io.save_comparison_results(
         output_dir, comp_metrics, matched, summary_text

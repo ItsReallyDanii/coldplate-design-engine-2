@@ -14,7 +14,6 @@ from typing import Tuple, Dict, Any
 
 def generate_straight_channel_3d(
     params: Dict[str, Any],
-    grid_config: Dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
@@ -34,7 +33,6 @@ def generate_straight_channel_3d(
         params: Parameters dict (must have 'num_channels', 'channel_width_fraction';
             optional 'orientation' in {'vertical', 'horizontal'} defaulting to
             'vertical', and optional 'baseplate_voxels' defaulting to 0)
-        grid_config: Grid configuration
         height_mm: Height of extrusion in mm
         resolution: Grid resolution (nx=ny=nz=resolution)
 
@@ -115,7 +113,6 @@ def generate_straight_channel_3d(
 
 def generate_serpentine_channel_3d(
     params: Dict[str, Any],
-    grid_config: Dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
@@ -131,7 +128,6 @@ def generate_serpentine_channel_3d(
 
     Args:
         params: Parameters dict (channel_width_px, num_passes)
-        grid_config: Grid configuration
         height_mm: Height of extrusion in mm
         resolution: Grid resolution
 
@@ -228,7 +224,6 @@ def generate_serpentine_channel_3d(
 
 def generate_pin_fin_3d(
     params: Dict[str, Any],
-    grid_config: Dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
@@ -238,7 +233,6 @@ def generate_pin_fin_3d(
     
     Args:
         params: Parameters dict (must have pin_diameter, spacing)
-        grid_config: Grid configuration
         height_mm: Height of pins in mm
         resolution: Grid resolution
         
