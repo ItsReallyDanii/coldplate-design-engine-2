@@ -5,9 +5,10 @@ Ensures matched conditions and honest relative ranking.
 """
 
 import math
-import subprocess
 import numpy as np
 from typing import Any
+
+from common.provenance import get_git_sha
 
 
 def is_finite_number(val: Any) -> bool:
@@ -53,23 +54,6 @@ LOCKED_PHYSICAL_ENVELOPE: dict[str, Any] = {
     "max_pressure_drop_pa": DEFAULT_MAX_PRESSURE_DROP_PA,
     "pumping_power_tolerance": DEFAULT_PUMPING_POWER_TOLERANCE,
 }
-
-
-def _get_git_commit() -> str:
-    """Return current git HEAD SHA or 'unknown' if unavailable."""
-    try:
-        proc = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return proc.stdout.strip()
-    except Exception:
-        pass
-    return "unknown"
 
 
 def compute_pumping_power_w(
@@ -375,7 +359,7 @@ def evaluate_two_regime_hydraulic_screen(
     surviving.sort(key=lambda x: -(x["flow_rate_lpm"] if is_finite_number(x["flow_rate_lpm"]) else float("-inf")))
 
     return {
-        "commit": commit or _get_git_commit(),
+        "commit": commit or get_git_sha(),
         "command": command or "stage4_sim.compare.evaluate_two_regime_hydraulic_screen",
         "evidence_tier": evidence_tier,
         "thresholds": {
@@ -465,6 +449,9 @@ def verify_matched_conditions(
         mean_p = float(np.mean(pumping_powers))
         max_rel_diff = float((max(pumping_powers) - min(pumping_powers)) / max(mean_p, 1e-15))
 
+    max_pressure_drop_pa: float | None = None
+    pressure_cap_violations: list[str] = []
+
     if modes[0] == 'equal_pumping_power':
         targets = [r['boundary_conditions'].get('target_pumping_power_w') for r in results]
         if any(t is None or not is_finite_number(t) for t in targets) or not all(
@@ -484,6 +471,44 @@ def verify_matched_conditions(
                 within_spread = (max_rel_diff is not None) and (max_rel_diff <= pumping_power_rel_tol)
                 if not (within_target and within_spread):
                     mismatches.append('pumping_power_w')
+
+        # Check max_pressure_drop_pa consistency across candidates
+        max_dps = [r['boundary_conditions'].get('max_pressure_drop_pa') for r in results]
+        if any(m is None for m in max_dps):
+            if not all(m is None for m in max_dps):
+                mismatches.append('max_pressure_drop_pa')
+        else:
+            first_cap = float(max_dps[0])
+            if not all(
+                abs(float(m) - first_cap) <= 1e-9 * max(abs(first_cap), 1.0)
+                for m in max_dps
+            ):
+                mismatches.append('max_pressure_drop_pa')
+            else:
+                max_pressure_drop_pa = first_cap
+
+        # Flag any candidate that exceeds its configured max_pressure_drop_pa ceiling
+        for idx, r in enumerate(results):
+            cid = r.get('candidate_id', f'candidate_{idx}')
+            cap_val = r['boundary_conditions'].get('max_pressure_drop_pa')
+            scaling = r.get('simulation_result', {}).get('pumping_power_scaling', {})
+            sim_dp = (
+                r.get('metrics', {})
+                .get('simulated_quantities', {})
+                .get('pressure_drop', {})
+                .get('pressure_drop_pa')
+            )
+            if sim_dp is None:
+                sim_dp = scaling.get('scaled_pressure_drop_pa')
+
+            exceeds_cap = bool(scaling.get('exceeds_max_pressure_drop', False))
+            if cap_val is not None and sim_dp is not None and float(sim_dp) > float(cap_val):
+                exceeds_cap = True
+            if exceeds_cap:
+                pressure_cap_violations.append(cid)
+
+        if pressure_cap_violations:
+            mismatches.append('exceeds_max_pressure_drop')
     else:
         # Legacy fixed-pressure-drop mode
         for key in ('inlet_pressure_pa', 'outlet_pressure_pa'):
@@ -499,6 +524,8 @@ def verify_matched_conditions(
         'pumping_power_rel_tol': float(pumping_power_rel_tol),
         'pumping_power_w_values': [float(p) if np.isfinite(p) else None for p in pumping_powers],
         'pumping_power_max_rel_diff': max_rel_diff,
+        'max_pressure_drop_pa': max_pressure_drop_pa,
+        'pressure_cap_violations': pressure_cap_violations,
     }
 
 

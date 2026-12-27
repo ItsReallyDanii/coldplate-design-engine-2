@@ -80,6 +80,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     needs: build
+    if: github.event_name == 'workflow_dispatch' || vars.AZURE_DEPLOY_ENABLED == 'true'
     environment:
       name: production
       url: ${{ steps.deploy-to-webapp.outputs.webapp-url }}
@@ -102,12 +103,38 @@ jobs:
           cd dist
           sha256sum -c SHA256SUMS.txt
 
+      - name: Verify Azure deployment configuration
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZUREAPPSERVICE_CLIENTID_7FE07E81F02B483FAD4797B54C0717E2 }}
+          AZURE_TENANT_ID: ${{ secrets.AZUREAPPSERVICE_TENANTID_BF68A8BEA7524278A2A1942272576498 }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_2793422E920B480DBF309016DDEF7235 }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "${AZURE_CLIENT_ID}" ] || missing+=("AZUREAPPSERVICE_CLIENTID_7FE07E81F02B483FAD4797B54C0717E2")
+          [ -n "${AZURE_TENANT_ID}" ] || missing+=("AZUREAPPSERVICE_TENANTID_BF68A8BEA7524278A2A1942272576498")
+          [ -n "${AZURE_SUBSCRIPTION_ID}" ] || missing+=("AZUREAPPSERVICE_SUBSCRIPTIONID_2793422E920B480DBF309016DDEF7235")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required Azure OIDC secret(s): ${missing[*]}."
+            echo "::error::Configure these secrets in GitHub repository or 'production' environment settings and ensure the Entra ID federated credential matches immutable subject 'repo:ItsReallyDanii@56597633/coldplate-design-engine-2@1174213630:environment:production'. See docs/azure_deployment_oidc.md."
+            exit 1
+          fi
+          echo "Required Azure OIDC secrets are present."
+
       - name: Login to Azure
+        id: azure-login
         uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
         with:
           client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_7FE07E81F02B483FAD4797B54C0717E2 }}
           tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_BF68A8BEA7524278A2A1942272576498 }}
           subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_2793422E920B480DBF309016DDEF7235 }}
+
+      - name: Print Azure OIDC login remediation guidance
+        if: ${{ failure() && steps.azure-login.outcome == 'failure' }}
+        run: |
+          echo "::error::Azure OIDC login failed (commonly AADSTS700213 when the Entra ID federated identity credential does not match this repository's immutable OIDC subject)."
+          echo "::error::Verify the Entra ID federated credential uses Issuer 'https://token.actions.githubusercontent.com', Audience 'api://AzureADTokenExchange', and Subject 'repo:ItsReallyDanii@56597633/coldplate-design-engine-2@1174213630:environment:production'."
+          echo "::error::Run './scripts/sync_production_environment.sh --check' and see docs/azure_deployment_oidc.md for setup instructions."
 
       - name: Deploy to Azure Web App
         uses: azure/webapps-deploy@02a81bead70021f5284939794bcec79c271ab383 # v3

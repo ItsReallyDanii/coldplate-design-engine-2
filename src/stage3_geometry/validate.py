@@ -7,44 +7,7 @@ import numpy as np
 from typing import Any
 from scipy import ndimage
 
-
-def _largest_component_stats(labeled: np.ndarray, num_components: int) -> tuple[int, float]:
-    """Compute largest component voxel count and fraction in one O(N) pass."""
-    if num_components <= 0:
-        return 0, 0
-
-    counts = np.bincount(labeled.ravel())[1:]
-    if counts.size == 0:
-        return 0, 0
-
-    total_voxels = int(counts.sum())
-    if total_voxels <= 0:
-        return 0, 0
-
-    largest_component_size = int(counts.max())
-    largest_component_fraction = largest_component_size / total_voxels
-    return largest_component_size, largest_component_fraction
-
-
-def _compute_connectivity_stats(
-    mask: np.ndarray,
-    labeled_mask: tuple[np.ndarray, int] | None = None,
-) -> tuple[int, int, float, bool]:
-    """Compute connected-component count, largest component size/fraction, and single-component flag."""
-    if labeled_mask is None:
-        labeled, num_components = ndimage.label(mask)
-    else:
-        labeled, num_components = labeled_mask
-
-    largest_component_size, largest_component_fraction = _largest_component_stats(
-        labeled, num_components
-    )
-    return (
-        int(num_components),
-        largest_component_size,
-        largest_component_fraction,
-        num_components == 1,
-    )
+from common.volume_metrics import compute_connectivity_stats, compute_mask_edt_stats
 
 
 def check_connectivity(
@@ -61,26 +24,26 @@ def check_connectivity(
     Returns:
         Dictionary with connectivity metrics
     """
-    num_components, largest_size, largest_fraction, is_connected = _compute_connectivity_stats(
+    stats = compute_connectivity_stats(
         volume if labeled_fluid is not None else volume > 0,
         labeled_mask=labeled_fluid,
     )
     return {
-        'num_fluid_components': num_components,
-        'largest_component_size': largest_size,
-        'largest_component_fraction': largest_fraction,
-        'is_connected': is_connected,
+        'num_fluid_components': stats['num_components'],
+        'largest_component_size': stats['largest_component_size'],
+        'largest_component_fraction': stats['largest_component_fraction'],
+        'is_connected': stats['num_components'] == 1,
     }
 
 
 def check_solid_connectivity(volume: np.ndarray) -> dict[str, Any]:
     """Check connectivity of solid regions (1=fluid, 0=solid)."""
-    num_components, largest_size, largest_fraction, is_connected = _compute_connectivity_stats(1 - volume)
+    stats = compute_connectivity_stats(volume == 0)
     return {
-        'num_solid_components': num_components,
-        'largest_solid_component_size': largest_size,
-        'largest_solid_component_fraction': largest_fraction,
-        'solid_is_connected': is_connected,
+        'num_solid_components': stats['num_components'],
+        'largest_solid_component_size': stats['largest_component_size'],
+        'largest_solid_component_fraction': stats['largest_component_fraction'],
+        'solid_is_connected': stats['num_components'] == 1,
     }
 
 
@@ -94,31 +57,14 @@ def estimate_minimum_feature_size(volume: np.ndarray, voxel_size: float = 0.25) 
     Returns:
         Dictionary with feature size estimates
     """
-    # Distance transform of fluid region
-    fluid_dist = ndimage.distance_transform_edt(volume)
-    
-    # Distance transform of solid region
-    solid_dist = ndimage.distance_transform_edt(1 - volume)
-    
-    # Estimate minimum channel width (2 * min distance in fluid)
-    if np.sum(volume) > 0:
-        min_channel_diameter_voxels = 2 * np.min(fluid_dist[volume > 0])
-        min_channel_diameter_mm = min_channel_diameter_voxels * voxel_size
-    else:
-        min_channel_diameter_mm = 0
-    
-    # Estimate minimum wall thickness (2 * min distance in solid)
-    if np.sum(1 - volume) > 0:
-        min_wall_thickness_voxels = 2 * np.min(solid_dist[volume == 0])
-        min_wall_thickness_mm = min_wall_thickness_voxels * voxel_size
-    else:
-        min_wall_thickness_mm = 0
-    
+    fluid_stats = compute_mask_edt_stats(volume > 0, voxel_size)
+    solid_stats = compute_mask_edt_stats(volume == 0, voxel_size)
+
     return {
-        'min_channel_diameter_mm': float(min_channel_diameter_mm),
-        'min_wall_thickness_mm': float(min_wall_thickness_mm),
-        'min_channel_diameter_voxels': float(min_channel_diameter_voxels) if np.sum(volume) > 0 else 0,
-        'min_wall_thickness_voxels': float(min_wall_thickness_voxels) if np.sum(1-volume) > 0 else 0,
+        'min_channel_diameter_mm': fluid_stats['min_diameter_mm'],
+        'min_wall_thickness_mm': solid_stats['min_diameter_mm'],
+        'min_channel_diameter_voxels': fluid_stats['min_diameter_voxels'],
+        'min_wall_thickness_voxels': solid_stats['min_diameter_voxels'],
     }
 
 

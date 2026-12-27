@@ -4,11 +4,10 @@ Comparison framework for Stage 5 thermal validation.
 Compares candidates under matched thermal boundary conditions.
 """
 
-import math
-import subprocess
 import numpy as np
 from typing import Any
 
+from common.provenance import get_git_sha
 from stage4_sim import compare as stage4_compare
 from stage4_sim.compare import is_finite_number, _coerce_float
 from . import load_cases
@@ -19,11 +18,53 @@ EVIDENCE_TIER_HEURISTIC = stage4_compare.EVIDENCE_TIER_HEURISTIC
 EVIDENCE_TIER_CHT = stage4_compare.EVIDENCE_TIER_CHT
 EVIDENCE_TIER_SYNTHETIC_FIXTURE = stage4_compare.EVIDENCE_TIER_SYNTHETIC_FIXTURE
 
-# Two-regime selection rule & CHT gate constants
-DEFAULT_REFERENCE_CANDIDATE = "straight_ch_12_d50"
+# Power-regime straight-channel-first equal-power selection rule constants
+LOW_POWER_REFERENCE_CANDIDATE = "straight_ch_20_d50"   # Low pumping power near 0.03 W
+HIGH_POWER_REFERENCE_CANDIDATE = "straight_ch_10_d50"  # Nominal/high pumping power 0.15 W to 0.50 W
+LEGACY_REFERENCE_CANDIDATE = "straight_ch_12_d50"      # Legacy 18-candidate benchmark baseline
+LOW_POWER_REGIME_MAX_W = 0.075                         # <= 0.075 W -> straight_ch_20_d50; > 0.075 W -> straight_ch_10_d50
+DEFAULT_REFERENCE_CANDIDATE = HIGH_POWER_REFERENCE_CANDIDATE
 DEFAULT_DARCY_CHT_GATE_MARGIN_K = 5.0  # Candidates beating reference by < 5 K require CHT gate
 DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT = 3.0
 DOWNSTREAM_STRIP_MAP = "unseen_downstream_strip"
+
+POWER_REGIME_DEFAULTS: dict[str, dict[str, Any]] = {
+    "low_power_0p03w": {
+        "target_pumping_power_w": 0.03,
+        "reference_candidate_id": LOW_POWER_REFERENCE_CANDIDATE,
+        "max_pressure_drop_pa": stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+        "pumping_power_tolerance": stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
+    },
+    "nominal_0p15w": {
+        "target_pumping_power_w": 0.15,
+        "reference_candidate_id": HIGH_POWER_REFERENCE_CANDIDATE,
+        "max_pressure_drop_pa": stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+        "pumping_power_tolerance": stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
+    },
+    "high_power_0p50w": {
+        "target_pumping_power_w": 0.50,
+        "reference_candidate_id": HIGH_POWER_REFERENCE_CANDIDATE,
+        "max_pressure_drop_pa": stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+        "pumping_power_tolerance": stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
+    },
+}
+
+
+def select_power_regime_reference(target_pumping_power_w: float) -> tuple[str, str]:
+    """Return (power_regime_name, straight_channel_reference_id) for a target pumping power.
+
+    Codifies the calibrated equal-power straight-channel-first rule under dP <= 30 kPa:
+    - Low power near 0.03 W (<= 0.075 W): ``straight_ch_20_d50``
+    - Nominal to high power 0.15 W to 0.50 W (> 0.075 W): ``straight_ch_10_d50``
+    """
+    p_w = float(target_pumping_power_w)
+    if p_w <= 0.0:
+        raise ValueError(f"target_pumping_power_w must be positive, got {target_pumping_power_w}")
+    if p_w <= LOW_POWER_REGIME_MAX_W:
+        return "low_power_0p03w", LOW_POWER_REFERENCE_CANDIDATE
+    if p_w <= 0.30:
+        return "nominal_0p15w", HIGH_POWER_REFERENCE_CANDIDATE
+    return "high_power_0p50w", HIGH_POWER_REFERENCE_CANDIDATE
 
 
 def _resolve_w_unseen_k(
@@ -203,33 +244,22 @@ def verify_comparison_preconditions(
     }
 
 
-def _get_git_commit() -> str:
-    """Return current git HEAD SHA or 'unknown' if unavailable."""
-    try:
-        proc = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return proc.stdout.strip()
-    except Exception:
-        pass
-    return "unknown"
-
-
 def verify_constant_benchmark_envelope(
     results: list[dict[str, Any]],
     expected_conditions: dict[str, Any] | None = None,
+    target_pumping_power_w: float | None = None,
+    max_pressure_drop_pa: float | None = None,
 ) -> dict[str, Any]:
     """
     Verify that every candidate holds physical size (20 mm x 20 mm x 4 mm),
     materials (k_solid = 385 W/m-K, water at T_inlet = 25 C), total heat load
-    (100 W), and pumping power (0.15 W) constant across families.
+    (100 W), and target pumping power (within 2%) constant across families.
     """
     expected = dict(expected_conditions or load_cases.LOCKED_BENCHMARK_CONDITIONS)
+    if target_pumping_power_w is not None:
+        expected["pumping_power_w"] = float(target_pumping_power_w)
+    if max_pressure_drop_pa is not None:
+        expected["max_pressure_drop_pa"] = float(max_pressure_drop_pa)
     mismatches: list[str] = []
 
     for r in results:
@@ -280,11 +310,11 @@ def verify_constant_benchmark_envelope(
 
 def evaluate_two_regime_selection(
     results: list[dict[str, Any]],
-    reference_candidate_id: str = DEFAULT_REFERENCE_CANDIDATE,
+    reference_candidate_id: str | None = None,
     target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
     pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
     max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
-    min_flow_rate_lpm: float = stage4_compare.DEFAULT_MIN_FLOW_RATE_LPM,
+    min_flow_rate_lpm: float | None = None,
     min_wetted_area_cm2: float = stage4_compare.DEFAULT_MIN_WETTED_AREA_CM2,
     min_darcy_margin_k: float = DEFAULT_DARCY_CHT_GATE_MARGIN_K,
     max_cht_grid_error_pct: float = DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT,
@@ -293,31 +323,36 @@ def evaluate_two_regime_selection(
     commit: str | None = None,
 ) -> dict[str, Any]:
     """
-    Evaluate fixed cold plate candidates using the two-regime wetted-area and
-    flow-capacity screening rule with a mandatory matched-power CHT CFD gate.
+    Evaluate fixed cold plate candidates using the straight-channel-first equal-power
+    selection rule with a mandatory matched-power 3D Navier-Stokes CHT CFD gate.
 
     Rules enforced:
-    1. Strictly separates exploratory Darcy screening results from calibrated
-       Navier-Stokes CHT CFD results (mixed-tier batches raise ValueError).
-    2. Verifies constant physical/operating envelope (20x20x4 mm, Cu 385 W/m-K,
+    1. Strictly separates exploratory Darcy screening results (``EXPLORATORY_DARCY``)
+       from calibrated Navier-Stokes CHT CFD results (``CALIBRATED_NAVIER_STOKES_CHT``);
+       mixed-tier batches raise ValueError.
+    2. Codifies the power-regime straight-channel-first baseline under ``dP <= 30 kPa``:
+       - Low power near 0.03 W (<= 0.075 W): ``straight_ch_20_d50``
+       - Nominal/high power 0.15 W to 0.50 W (> 0.075 W): ``straight_ch_10_d50``
+       (Falls back to legacy ``straight_ch_12_d50`` only when evaluating legacy
+       benchmarks that do not contain the regime baseline.)
+    3. Keeps TopoBridge secondary ranking strictly disabled (``PROMOTION_BLOCKED``)
+       for all ``EXPLORATORY_DARCY`` runs.
+    4. Verifies constant physical/operating envelope (20x20x4 mm, Cu 385 W/m-K,
        water at 25 C, 100 W heat load) and matched pumping power
-       (P_pump = dP * Q within 2% of 0.15 W) under dP_max = 30 kPa.
-    3. Rejects candidates violating hydraulic capacity (Q < 2.0 LPM, e.g.
-       serpentine_3p at 1.67 LPM and serpentine_4p at 1.28 LPM) or wetted area
-       (wetted_area_cm2 <= 8.75 cm^2, e.g. sparse pin-fins).
-    4. Evaluates all six locked unseen shifting heat maps without hiding
-       per-map regressions inside an average, computing W(reference) - W(candidate)
-       in kelvin, per-map deltas, and worst-map regression.
-    5. Routes any candidate that beats `straight_ch_12_d50` by < 5 K in Darcy
-       screening OR exhibits any regression on `unseen_downstream_strip` through
-       a mandatory matched-power Navier-Stokes CHT CFD verification gate before
-       manufacturing approval.
+       (``P_pump = dP * Q`` within 2% of ``target_pumping_power_w``) under ``dP <= 30 kPa``.
+    5. Evaluates all six locked unseen shifting heat maps without hiding
+       per-map regressions inside an average, computing ``W(reference) - W(candidate)``
+       in kelvin, per-map peak temperature rise, per-map deltas, pumping-power error,
+       and two-grid mesh independence, and emitting a clear keep-or-overturn decision
+       for every unseen heat map on ``CALIBRATED_NAVIER_STOKES_CHT`` runs.
 
     Returns:
         Structured decision summary dictionary.
     """
     if not results:
         raise ValueError("At least one candidate result is required for two-regime selection")
+
+    power_regime, regime_default_ref = select_power_regime_reference(target_pumping_power_w)
 
     # Enforce strict evidence-tier separation
     tiers = sorted({r.get("evidence_tier", EVIDENCE_TIER_DARCY) for r in results})
@@ -327,18 +362,27 @@ def evaluate_two_regime_selection(
         )
     evidence_tier = tiers[0]
 
-    # Verify constant envelope (respecting active target_pumping_power_w) and Stage 4 guards
-    expected_conditions = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
-    expected_conditions["pumping_power_w"] = float(target_pumping_power_w)
+    # Scale hydraulic flow-capacity guard physically as Q ~ sqrt(P_pump) when not explicitly overridden
+    if min_flow_rate_lpm is None:
+        resolved_min_flow_rate_lpm = float(
+            stage4_compare.DEFAULT_MIN_FLOW_RATE_LPM
+            * np.sqrt(float(target_pumping_power_w) / stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W)
+        )
+    else:
+        resolved_min_flow_rate_lpm = float(min_flow_rate_lpm)
+
+    # Verify constant envelope and Stage 4 two-regime hydraulic/wetted-area guards
     envelope_check = verify_constant_benchmark_envelope(
-        results, expected_conditions=expected_conditions
+        results,
+        target_pumping_power_w=target_pumping_power_w,
+        max_pressure_drop_pa=max_pressure_drop_pa,
     )
     hydraulic_screen = stage4_compare.evaluate_two_regime_hydraulic_screen(
         results,
         target_pumping_power_w=target_pumping_power_w,
         pumping_power_tolerance=pumping_power_tolerance,
         max_pressure_drop_pa=max_pressure_drop_pa,
-        min_flow_rate_lpm=min_flow_rate_lpm,
+        min_flow_rate_lpm=resolved_min_flow_rate_lpm,
         min_wetted_area_cm2=min_wetted_area_cm2,
         command=command,
         commit=commit,
@@ -370,24 +414,33 @@ def evaluate_two_regime_selection(
             "evidence_tier": evidence_tier,
         })
 
-    if reference_candidate_id not in by_id:
+    if reference_candidate_id is not None:
+        resolved_reference_id = reference_candidate_id
+    elif regime_default_ref in by_id:
+        resolved_reference_id = regime_default_ref
+    elif LEGACY_REFERENCE_CANDIDATE in by_id:
+        resolved_reference_id = LEGACY_REFERENCE_CANDIDATE
+    else:
+        resolved_reference_id = regime_default_ref
+
+    if resolved_reference_id not in by_id:
         raise ValueError(
-            f"Reference candidate '{reference_candidate_id}' not found in candidate results"
+            f"Reference candidate '{resolved_reference_id}' not found in candidate results"
         )
 
-    ref_raw = by_id[reference_candidate_id]
+    ref_raw = by_id[resolved_reference_id]
     ref_per_map = load_cases.extract_per_map_temperatures(ref_raw, required_maps=required_maps)
     ref_w_unseen = _resolve_w_unseen_k(ref_raw, ref_per_map)
     if not is_finite_number(ref_w_unseen):
         raise ValueError(
-            f"Reference candidate '{reference_candidate_id}' has non-finite W_unseen_k: {ref_raw.get('W_unseen_k')!r}"
+            f"Reference candidate '{resolved_reference_id}' has non-finite W_unseen_k: {ref_raw.get('W_unseen_k')!r}"
         )
 
     finalist_comparisons: list[dict[str, Any]] = []
     has_non_finite_finalist = False
     global_worst_regression_k = 0.0
     global_worst_counterexample: dict[str, Any] = {
-        "candidate_id": reference_candidate_id,
+        "candidate_id": resolved_reference_id,
         "map_name": None,
         "delta_k": 0.0,
     }
@@ -397,6 +450,16 @@ def evaluate_two_regime_selection(
         hyd = stage4_compare._extract_hydraulic_record(raw)
         per_map = load_cases.extract_per_map_temperatures(raw, required_maps=required_maps)
         w_unseen = _resolve_w_unseen_k(raw, per_map)
+
+        # Preserve explicit peak temperature rise if provided; otherwise normalize from per_map
+        if isinstance(raw.get("per_map_peak_temp_rise_k"), dict):
+            per_map_rise_k = {m: float(raw["per_map_peak_temp_rise_k"][m]) for m in required_maps}
+        else:
+            inlet_c = float(raw.get("conditions", {}).get("inlet_temperature_c", 25.0))
+            if min(per_map.values()) > 273.15:
+                per_map_rise_k = {m: round(per_map[m] - (273.15 + inlet_c), 4) for m in required_maps}
+            else:
+                per_map_rise_k = {m: round(per_map[m], 4) for m in required_maps}
 
         # Positive delta means candidate is cooler (better) than reference
         margin_vs_ref_k = (
@@ -415,7 +478,7 @@ def evaluate_two_regime_selection(
         downstream_delta_k = per_map_deltas_k.get(DOWNSTREAM_STRIP_MAP, 0.0)
 
         if (
-            cid != reference_candidate_id
+            cid != resolved_reference_id
             and is_finite_number(worst_delta_k)
             and worst_delta_k < global_worst_regression_k
         ):
@@ -428,7 +491,7 @@ def evaluate_two_regime_selection(
                 "reference_temp_k": ref_per_map[worst_map],
             }
 
-        is_reference = (cid == reference_candidate_id)
+        is_reference = (cid == resolved_reference_id)
         is_tpms = "tpms" in str(raw.get("family", "")).lower() or any(
             tok in cid.lower() for tok in ("diamond", "gyroid", "primitive")
         )
@@ -448,6 +511,8 @@ def evaluate_two_regime_selection(
                 p_err_pct = float("nan")
         else:
             p_err_pct = None
+        per_map_keep_or_overturn: dict[str, str] = {}
+        darcy_ranking_decision: str | None = None
 
         non_finite_reasons: list[str] = []
         if not is_finite_number(w_unseen):
@@ -474,6 +539,9 @@ def evaluate_two_regime_selection(
                 if evidence_tier == EVIDENCE_TIER_CHT
                 else "NON_FINITE_METRIC_REJECTED"
             )
+            if evidence_tier == EVIDENCE_TIER_CHT:
+                darcy_ranking_decision = "INCONCLUSIVE_GATE_FAILED"
+                per_map_keep_or_overturn = {m: "INCONCLUSIVE_GATE_FAILED" for m in required_maps}
             workload_recommendation = (
                 "Rejected due to non-finite thermal, hydraulic, or convergence metrics."
             )
@@ -500,12 +568,41 @@ def evaluate_two_regime_selection(
                 "Navier-Stokes CHT CFD results with full provenance for manufacturing approval."
             )
         elif is_reference:
-            requires_cht_gate = False
-            manufacturing_approved = True
-            gate_status = "REFERENCE_BASELINE_ELIGIBLE"
+            if evidence_tier == EVIDENCE_TIER_CHT:
+                if grid_err_val is None:
+                    gate_reasons.append("missing_grid_independence_error_pct")
+                elif not (
+                    is_finite_number(grid_err_val)
+                    and is_finite_number(max_cht_grid_error_pct)
+                    and 0.0 <= grid_err_val <= max_cht_grid_error_pct
+                ):
+                    gate_reasons.append(
+                        f"grid_independence_error_exceeds_limit ({grid_err_val:.2f}% > {max_cht_grid_error_pct:.2f}%)"
+                    )
+                if not (
+                    is_finite_number(p_err_pct)
+                    and is_finite_number(pumping_power_tolerance)
+                    and (p_err_pct / 100.0) <= pumping_power_tolerance
+                ):
+                    gate_reasons.append("pumping_power_tolerance_exceeded")
+                requires_cht_gate = False
+                manufacturing_approved = len(gate_reasons) == 0
+                gate_status = (
+                    "REFERENCE_BASELINE_ELIGIBLE" if len(gate_reasons) == 0 else "CHT_GATE_FAILED"
+                )
+                darcy_ranking_decision = (
+                    "KEEP_STRAIGHT_CHANNEL" if len(gate_reasons) == 0 else "INCONCLUSIVE_GATE_FAILED"
+                )
+                per_map_keep_or_overturn = {
+                    m: darcy_ranking_decision for m in required_maps
+                }
+            else:
+                requires_cht_gate = False
+                manufacturing_approved = True
+                gate_status = "REFERENCE_BASELINE_ELIGIBLE"
             workload_recommendation = (
-                f"Select {reference_candidate_id} (machined fine channels) when downstream strip "
-                f"loads dominate or lowest fabrication cost is required."
+                f"Select {resolved_reference_id} (machined straight channels) as the "
+                f"equal-power baseline at {target_pumping_power_w:.2f} W (dP <= {max_pressure_drop_pa/1000.0:.0f} kPa)."
             )
         elif evidence_tier != EVIDENCE_TIER_CHT:
             # Exploratory Darcy tier: enforce mandatory CHT gate (fail-closed compliance checks)
@@ -565,19 +662,37 @@ def evaluate_two_regime_selection(
             if len(gate_reasons) > 0:
                 manufacturing_approved = False
                 gate_status = "CHT_GATE_FAILED"
+                darcy_ranking_decision = "INCONCLUSIVE_GATE_FAILED"
+                per_map_keep_or_overturn = {m: "INCONCLUSIVE_GATE_FAILED" for m in required_maps}
             elif not (is_finite_number(downstream_delta_k) and downstream_delta_k >= 0.0):
                 manufacturing_approved = False
                 gate_status = "CHT_VERIFIED_REGIME_SPECIFIC_ONLY"
                 gate_reasons.append(
                     f"confirmed_downstream_strip_regression ({downstream_delta_k:+.2f} K)"
                 )
+                darcy_ranking_decision = (
+                    "OVERTURN_REGIME_SPECIFIC" if margin_vs_ref_k > 0.0 else "KEEP_STRAIGHT_CHANNEL"
+                )
+                per_map_keep_or_overturn = {
+                    m: ("OVERTURN_DARCY_RANKING" if per_map_deltas_k[m] > 0.0 else "KEEP_STRAIGHT_CHANNEL")
+                    for m in required_maps
+                }
             else:
                 manufacturing_approved = bool(is_finite_number(margin_vs_ref_k) and margin_vs_ref_k > 0.0)
                 gate_status = "CHT_GATE_PASSED" if manufacturing_approved else "CHT_NO_IMPROVEMENT"
+                darcy_ranking_decision = (
+                    "OVERTURN_DARCY_RANKING"
+                    if (manufacturing_approved and worst_delta_k >= 0.0)
+                    else ("OVERTURN_REGIME_SPECIFIC" if manufacturing_approved else "KEEP_STRAIGHT_CHANNEL")
+                )
+                per_map_keep_or_overturn = {
+                    m: ("OVERTURN_DARCY_RANKING" if per_map_deltas_k[m] > 0.0 else "KEEP_STRAIGHT_CHANNEL")
+                    for m in required_maps
+                }
 
             workload_recommendation = (
-                f"CHT-verified for edge/corner-dominated profiles; use {reference_candidate_id} "
-                f"for downstream-strip workloads."
+                f"CHT-verified for edge/corner-dominated profiles; use {resolved_reference_id} "
+                "for downstream-strip workloads."
                 if not (is_finite_number(downstream_delta_k) and downstream_delta_k >= 0.0)
                 else "CHT-verified across all six unseen maps."
             )
@@ -589,7 +704,10 @@ def evaluate_two_regime_selection(
             "W_unseen_k": w_unseen,
             "W_reference_minus_candidate_k": margin_vs_ref_k,
             "per_map_temperatures_k": per_map,
+            "per_map_peak_temp_rise_k": per_map_rise_k,
             "per_map_deltas_k": per_map_deltas_k,
+            "per_map_keep_or_overturn": per_map_keep_or_overturn,
+            "darcy_ranking_decision": darcy_ranking_decision,
             "worst_map_regression_k": worst_delta_k,
             "worst_counterexample_map": worst_map,
             "best_map_gain_k": best_delta_k,
@@ -642,12 +760,94 @@ def evaluate_two_regime_selection(
     else:
         two_regime_verdict = "PASS"
 
+    # Straight-channel-first selection and per-map keep-or-overturn summary
+    per_map_decisions: dict[str, dict[str, Any]] = {}
+    if evidence_tier == EVIDENCE_TIER_CHT:
+        valid_non_ref = [
+            f for f in finalist_comparisons
+            if not f["is_reference"] and f["gate_status"] != "CHT_GATE_FAILED"
+        ]
+        ref_failed = any(
+            f["is_reference"] and f["gate_status"] == "CHT_GATE_FAILED"
+            for f in finalist_comparisons
+        )
+        for m in required_maps:
+            if ref_failed or two_regime_verdict == "FAIL":
+                per_map_decisions[m] = {
+                    "reference_candidate_id": resolved_reference_id,
+                    "reference_temp_k": ref_per_map[m],
+                    "best_candidate_id": resolved_reference_id,
+                    "best_candidate_temp_k": ref_per_map[m],
+                    "delta_ref_minus_best_k": 0.0,
+                    "decision": "INCONCLUSIVE_GATE_FAILED",
+                }
+            elif valid_non_ref:
+                best_f = min(valid_non_ref, key=lambda f: f["per_map_temperatures_k"][m])
+                delta_k = round(ref_per_map[m] - best_f["per_map_temperatures_k"][m], 4)
+                overturn = delta_k > 0.0
+                per_map_decisions[m] = {
+                    "reference_candidate_id": resolved_reference_id,
+                    "reference_temp_k": ref_per_map[m],
+                    "best_candidate_id": best_f["candidate_id"] if overturn else resolved_reference_id,
+                    "best_candidate_temp_k": best_f["per_map_temperatures_k"][m] if overturn else ref_per_map[m],
+                    "delta_ref_minus_best_k": delta_k,
+                    "decision": "OVERTURN_DARCY_RANKING" if overturn else "KEEP_STRAIGHT_CHANNEL",
+                }
+            else:
+                per_map_decisions[m] = {
+                    "reference_candidate_id": resolved_reference_id,
+                    "reference_temp_k": ref_per_map[m],
+                    "best_candidate_id": resolved_reference_id,
+                    "best_candidate_temp_k": ref_per_map[m],
+                    "delta_ref_minus_best_k": 0.0,
+                    "decision": "KEEP_STRAIGHT_CHANNEL",
+                }
+
+        approved_overturns = [
+            f for f in finalist_comparisons
+            if not f["is_reference"] and f["gate_status"] == "CHT_GATE_PASSED"
+        ]
+        if two_regime_verdict == "FAIL":
+            selected_candidate_id = resolved_reference_id
+            cht_falsification_verdict = "INCONCLUSIVE_GATE_FAILED"
+        elif approved_overturns:
+            selected_candidate_id = approved_overturns[0]["candidate_id"]
+            cht_falsification_verdict = "OVERTURN_DARCY_RANKING"
+        else:
+            selected_candidate_id = resolved_reference_id
+            cht_falsification_verdict = "KEEP_STRAIGHT_CHANNEL"
+        topobridge_gate_status = "REQUIRES_LOFO_8_CHECK_GATE"
+    else:
+        # Under EXPLORATORY_DARCY, straight-channel-first rule selects the power-regime baseline
+        # and keeps TopoBridge secondary ranking strictly gated off (PROMOTION_BLOCKED).
+        selected_candidate_id = resolved_reference_id
+        cht_falsification_verdict = None
+        topobridge_gate_status = "PROMOTION_BLOCKED"
+        for m in required_maps:
+            per_map_decisions[m] = {
+                "reference_candidate_id": resolved_reference_id,
+                "reference_temp_k": ref_per_map[m],
+                "best_candidate_id": resolved_reference_id,
+                "best_candidate_temp_k": ref_per_map[m],
+                "delta_ref_minus_best_k": 0.0,
+                "decision": "KEEP_STRAIGHT_CHANNEL_PENDING_CHT",
+            }
+
     return {
-        "commit": commit or _get_git_commit(),
+        "commit": commit or get_git_sha(),
         "command": command or "stage5_thermal.compare.evaluate_two_regime_selection",
         "evidence_tier": evidence_tier,
-        "reference_candidate_id": reference_candidate_id,
+        "power_regime": power_regime,
+        "target_pumping_power_w": float(target_pumping_power_w),
+        "max_pressure_drop_pa": float(max_pressure_drop_pa),
+        "recommended_baseline_id": regime_default_ref,
+        "reference_candidate_id": resolved_reference_id,
+        "selected_candidate_id": selected_candidate_id,
+        "topobridge_secondary_ranking_enabled": False,
+        "topobridge_gate_status": topobridge_gate_status,
+        "cht_falsification_verdict": cht_falsification_verdict,
         "unseen_heat_maps": list(required_maps),
+        "per_map_decisions": per_map_decisions,
         "envelope_verification": envelope_check,
         "hydraulic_screen": hydraulic_screen,
         "n_candidates_total": len(results),
@@ -664,8 +864,16 @@ def _render_tier_section(decision: dict[str, Any], section_title: str) -> list[s
     """Render a single evidence-tier section cleanly without mixing tiers."""
     lines: list[str] = [f"## {section_title}", ""]
     lines.append(f"- **Evidence Tier:** `{decision['evidence_tier']}`")
+    lines.append(f"- **Power Regime:** `{decision.get('power_regime', 'nominal_0p15w')}` (`P_pump = {decision.get('target_pumping_power_w', 0.15):.2f} W`)")
     lines.append(f"- **Verdict:** `{decision['two_regime_verdict']}`")
     lines.append(f"- **Reference Baseline:** `{decision['reference_candidate_id']}`")
+    lines.append(f"- **Selected Candidate:** `{decision.get('selected_candidate_id', decision['reference_candidate_id'])}`")
+    if decision["evidence_tier"] == EVIDENCE_TIER_DARCY:
+        lines.append(
+            f"- **TopoBridge Secondary Ranking:** `DISABLED` (`{decision.get('topobridge_gate_status', 'PROMOTION_BLOCKED')}`)"
+        )
+    elif decision.get("cht_falsification_verdict"):
+        lines.append(f"- **CHT Falsification Verdict:** `{decision['cht_falsification_verdict']}`")
     lines.append(
         f"- **Candidates:** {decision['n_candidates_total']} total | "
         f"{decision['n_surviving_finalists']} surviving finalists | "
@@ -784,7 +992,7 @@ def generate_two_regime_decision_report(
         )
 
     primary = cht_decision or darcy_decision
-    resolved_commit = commit or primary.get("commit") or _get_git_commit()
+    resolved_commit = commit or primary.get("commit") or get_git_sha()
     resolved_command = command or primary.get("command") or "stage5_thermal.compare.generate_two_regime_decision_report"
 
     tiers_present = []
@@ -813,9 +1021,11 @@ def generate_two_regime_decision_report(
     else:
         lines.append("- **Worst Counterexample:** None")
 
+    p_target = primary.get("target_pumping_power_w", 0.15)
+    ref_id = primary.get("reference_candidate_id", DEFAULT_REFERENCE_CANDIDATE)
     lines.extend([
         "- **Locked Operating Envelope:** `20 mm x 20 mm x 4 mm`, Copper `k_solid = 385 W/m-K`, "
-        "Water `T_inlet = 25 C`, `Q_heat = 100 W`, `P_pump = 0.15 W (±2%)`, `dP_max = 30 kPa`",
+        f"Water `T_inlet = 25 C`, `Q_heat = 100 W`, `P_pump = {p_target:.2f} W (±2%)`, `dP_max = 30 kPa`",
         "",
         "---",
         "",
@@ -831,7 +1041,7 @@ def generate_two_regime_decision_report(
         lines.extend([
             "## Section B: Calibrated Navier-Stokes CHT CFD Verification (CALIBRATED_NAVIER_STOKES_CHT)",
             "",
-            "- **Status:** `NOT_EXECUTED` — Mandatory matched-power Navier-Stokes CHT CFD gate is required before manufacturing approval for any candidate beating `straight_ch_12_d50` by `< 5 K` or regressing on `unseen_downstream_strip`.",
+            f"- **Status:** `NOT_EXECUTED` — Mandatory matched-power Navier-Stokes CHT CFD gate is required before manufacturing approval for any candidate beating `{ref_id}` by `< 5 K` or regressing on `unseen_downstream_strip`.",
             "",
         ])
 

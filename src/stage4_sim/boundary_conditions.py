@@ -4,6 +4,8 @@ Boundary conditions for Stage 4 flow simulation.
 
 from typing import Any
 
+from .compare import DEFAULT_MAX_PRESSURE_DROP_PA
+
 VALID_FRICTION_MODELS = ('laminar_darcy', 'turbulent_dw', 'turbulent_dw_minor')
 DEFAULT_FRICTION_MODEL = 'turbulent_dw'
 DEFAULT_K_MINOR = 1.5
@@ -14,6 +16,7 @@ def get_matched_boundary_conditions(
     target_pumping_power_w: float | None = None,
     reference_pressure_drop_pa: float = 1000.0,
     outlet_pressure_pa: float = 101325.0,
+    max_pressure_drop_pa: float | None = DEFAULT_MAX_PRESSURE_DROP_PA,
     friction_model: str = DEFAULT_FRICTION_MODEL,
     k_minor: float | None = None,
 ) -> dict[str, Any]:
@@ -40,6 +43,8 @@ def get_matched_boundary_conditions(
             for 'equal_pumping_power' mode; defaults to 1.0 W if omitted in that mode)
         reference_pressure_drop_pa: Reference pressure drop in Pa for initial solve
         outlet_pressure_pa: Outlet reference pressure in Pa
+        max_pressure_drop_pa: Maximum allowable pressure drop ceiling in Pa for
+            'equal_pumping_power' mode (default: 30000.0 Pa; pass None to disable cap)
         friction_model: Friction model ('laminar_darcy', 'turbulent_dw', 'turbulent_dw_minor')
         k_minor: Optional minor-loss coefficient K_minor (defaults to 1.5 for
             'turbulent_dw_minor', 0.0 otherwise)
@@ -57,6 +62,14 @@ def get_matched_boundary_conditions(
         raise ValueError(
             f"reference_pressure_drop_pa must be positive, got {reference_pressure_drop_pa}"
         )
+
+    validated_max_dp: float | None = None
+    if max_pressure_drop_pa is not None:
+        validated_max_dp = float(max_pressure_drop_pa)
+        if validated_max_dp <= 0:
+            raise ValueError(
+                f"max_pressure_drop_pa must be positive, got {validated_max_dp}"
+            )
 
     if friction_model not in VALID_FRICTION_MODELS:
         raise ValueError(
@@ -92,6 +105,7 @@ def get_matched_boundary_conditions(
                 f"target_pumping_power_w must be positive, got {power_w}"
             )
         bc['target_pumping_power_w'] = power_w
+        bc['max_pressure_drop_pa'] = validated_max_dp
 
     return bc
 
@@ -100,6 +114,7 @@ def get_equal_pumping_power_boundary_conditions(
     target_pumping_power_w: float = 1.0,
     reference_pressure_drop_pa: float = 1000.0,
     outlet_pressure_pa: float = 101325.0,
+    max_pressure_drop_pa: float | None = DEFAULT_MAX_PRESSURE_DROP_PA,
     friction_model: str = DEFAULT_FRICTION_MODEL,
     k_minor: float | None = None,
 ) -> dict[str, Any]:
@@ -109,6 +124,7 @@ def get_equal_pumping_power_boundary_conditions(
         target_pumping_power_w=target_pumping_power_w,
         reference_pressure_drop_pa=reference_pressure_drop_pa,
         outlet_pressure_pa=outlet_pressure_pa,
+        max_pressure_drop_pa=max_pressure_drop_pa,
         friction_model=friction_model,
         k_minor=k_minor,
     )

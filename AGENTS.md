@@ -16,7 +16,7 @@ Install runtime and test dependencies:
 pip install -r requirements-dev.txt
 ```
 
-Install the package in editable mode without re-resolving dependencies (verifies `pyproject.toml` metadata):
+Install the package in editable mode without re-resolving dependencies (verifies `pyproject.toml` metadata and is required before running stage CLIs, emitter scripts, or tests because `src/` and `scripts/` rely on standard package imports rather than `sys.path` shims; alternatively set `PYTHONPATH=src`):
 
 ```bash
 pip install -e . --no-deps
@@ -38,6 +38,12 @@ Verify local alignment between `.github/rulesets/main.json` and `.github/workflo
 ./scripts/sync_main_ruleset.sh --check-local
 ```
 
+Verify local Azure deploy workflow gating and print required `production` environment / Entra ID OIDC settings:
+
+```bash
+./scripts/sync_production_environment.sh --check-local
+```
+
 ## Merge Gate and Branch Ruleset
 
 - Merges to `main` are gated by the strict GitHub branch ruleset defined in `.github/rulesets/main.json`: pull requests are required, force pushes and branch deletion are blocked, and the required CI status check `pytest` must report `success` before merging.
@@ -47,6 +53,23 @@ Verify local alignment between `.github/rulesets/main.json` and `.github/workflo
 ```bash
 ./scripts/sync_main_ruleset.sh --apply
 ./scripts/sync_main_ruleset.sh --check
+```
+
+## Azure Deployment and Production Environment
+
+- In `.github/workflows/main_coldplate-design-engine.yml`, the `build` job runs on every push to `main` and on `workflow_dispatch` to verify package imports, generate `SHA256SUMS.txt`, and attest build provenance.
+- The `deploy` job is gated and runs only on manual `workflow_dispatch` or when repository variable `AZURE_DEPLOY_ENABLED` equals `'true'`.
+- Maintainers can audit live `production` environment protections (`required_reviewers`, `main`-only `deployment_branch_policy`, `can_admins_bypass: false`) and apply them using an authenticated `gh` CLI session:
+
+```bash
+./scripts/sync_production_environment.sh --check
+./scripts/sync_production_environment.sh --apply
+```
+
+- To trigger a gated deployment manually after configuring the immutable Entra ID federated credential (see `docs/azure_deployment_oidc.md`):
+
+```bash
+gh workflow run main_coldplate-design-engine.yml --ref main
 ```
 
 ## Guardrails

@@ -5,21 +5,10 @@ Records full traceability from Stage 2 candidates through 3D geometry.
 
 import json
 import os
-import numpy as np
 from typing import Any
 from datetime import datetime, UTC
 
-
-class NumpyEncoder(json.JSONEncoder):
-    """JSON encoder that handles numpy types."""
-    def default(self, obj):
-        if isinstance(obj, np.integer):
-            return int(obj)
-        elif isinstance(obj, np.floating):
-            return float(obj)
-        elif isinstance(obj, np.ndarray):
-            return obj.tolist()
-        return super().default(obj)
+from common.serialization import NumpyEncoder
 
 
 def create_promotion_manifest(

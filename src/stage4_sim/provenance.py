@@ -3,31 +3,11 @@ Provenance tracking for Stage 4 simulation.
 """
 
 import json
-import subprocess
 from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
-
-def get_git_sha() -> str:
-    """
-    Get current git commit SHA.
-    
-    Returns:
-        Git SHA string or 'unknown' if not available
-    """
-    try:
-        result = subprocess.run(
-            ['git', 'rev-parse', 'HEAD'],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
-        if result.returncode == 0:
-            return result.stdout.strip()
-    except Exception:
-        pass
-    return "unknown"
+from common.provenance import get_git_sha
 
 
 def create_provenance_record(

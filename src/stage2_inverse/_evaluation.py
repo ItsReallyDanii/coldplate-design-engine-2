@@ -1,13 +1,10 @@
 """Package-private evaluation, sampling, and ranking helpers for Stage 2."""
 
 from datetime import datetime, UTC
-import os
-import sys
 from typing import Any
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from stage1_2d.evaluate import evaluate_mask
 from stage1_2d.generators import generate_baseline_mask
 from stage1_2d.schemas import BaselineFamily, BaselineParams, GridConfig
