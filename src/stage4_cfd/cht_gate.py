@@ -49,6 +49,27 @@ CHT_HIGH_POWER_BLOCK_THRESHOLD_W = 0.50
 # Pre-CHT low-drag gate threshold for uniform TPMS lattices relative to straight_ch_20_d50
 CHT_TPMS_MAX_DRAG_RATIO_EF = 3.0
 
+# Verified 3D Navier-Stokes E_f provenance sources accepted by the pre-CHT TPMS drag gate
+VERIFIED_3D_NS_DRAG_SOURCES: Tuple[str, ...] = (
+    "openfoam_v1912_cht_audit",
+    "openfoam_3d_ns_cht",
+    "calibrated_navier_stokes_cht",
+)
+
+_DISALLOWED_DRAG_PROVENANCE_TOKENS: Tuple[str, ...] = (
+    "surrogate",
+    "screened",
+    "unscreened",
+    "unverified",
+    "heuristic",
+    "plug_flow",
+    "darcy",
+    "synthetic",
+    "mock",
+    "missing_in_provenance",
+    "invalid_candidate_payload",
+)
+
 # Prior-measured (OpenFOAM v1912 3D NS CHT) and screened quadratic drag ratios E_f
 # relative to straight_ch_20_d50 for uniform TPMS lattices.
 PRIOR_MEASURED_TPMS_DRAG_RATIOS: Dict[str, Dict[str, Any]] = {
@@ -71,10 +92,13 @@ PRIOR_MEASURED_TPMS_DRAG_RATIOS: Dict[str, Dict[str, Any]] = {
         "notes": "Screened quadratic drag ratio relative to straight_ch_20_d50.",
     },
     "primitive_p4_t00": {
-        "E_f": 2.15,
-        "source": "screened_quadratic_drag_vs_straight_ch_20_d50",
+        "E_f": 8.55,
+        "source": "openfoam_v1912_cht_audit",
         "is_uniform_tpms": True,
-        "notes": "Lowest-drag uniform TPMS lattice; passes E_f <= 3.0 pre-CHT drag screen.",
+        "notes": (
+            "Measured E_f = 8.55x (8.5507x; laminar dP/Q 4.1785x) vs straight_ch_20_d50 "
+            "in audited OpenFOAM v1912 3D NS CHT at 0.15 W; runs +19.08 +/- 1.54 K hotter on W_unseen."
+        ),
     },
 }
 
@@ -127,7 +151,7 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "max_pumping_power_w": 0.09,
         "default_reference_candidate": "straight_ch_20_d50",
         "default_primary_candidate": "manifold_straight_ch_20_d50",
-        "default_tpms_candidate": "primitive_p4_t00",
+        "default_tpms_candidate": None,
         "reference_w_unseen_k": 31.04,
         "tpms_escalation_allowed": True,
         "max_tpms_drag_ratio_ef": CHT_TPMS_MAX_DRAG_RATIO_EF,
@@ -147,7 +171,7 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "max_pumping_power_w": CHT_HIGH_POWER_BLOCK_THRESHOLD_W,
         "default_reference_candidate": "straight_ch_20_d50",
         "default_primary_candidate": "manifold_straight_ch_20_d50",
-        "default_tpms_candidate": "primitive_p4_t00",
+        "default_tpms_candidate": None,
         "reference_w_unseen_k": 26.17,
         "openfoam_reference_w_unseen_k": 27.444,
         "tpms_escalation_allowed": True,
@@ -168,7 +192,7 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "max_pumping_power_w": None,
         "default_reference_candidate": "straight_ch_20_d50",
         "default_primary_candidate": "manifold_straight_ch_20_d50",
-        "default_tpms_candidate": "primitive_p4_t00",
+        "default_tpms_candidate": None,
         "reference_w_unseen_k": 21.38,
         "tpms_escalation_allowed": True,
         "max_tpms_drag_ratio_ef": CHT_TPMS_MAX_DRAG_RATIO_EF,
@@ -335,7 +359,14 @@ def _resolve_candidate_drag_ratio(
             raw_ef = candidate_item["E_f"]
         if raw_ef is not None:
             if stage4_compare.is_finite_number(raw_ef) and float(raw_ef) > 0.0:
-                return float(raw_ef), "candidate_payload"
+                explicit_src = (
+                    (prov.get("E_f_source") or prov.get("source")) if has_provenance else None
+                ) or candidate_item.get("E_f_source") or candidate_item.get("source")
+                if isinstance(explicit_src, str) and explicit_src.strip():
+                    return float(raw_ef), explicit_src.strip()
+                if has_provenance:
+                    return float(raw_ef), "candidate_payload"
+                return float(raw_ef), "unverified_candidate_payload"
             return None, "invalid_candidate_payload"
         if has_provenance:
             return None, "missing_in_provenance"
@@ -344,6 +375,33 @@ def _resolve_candidate_drag_ratio(
     if prior is not None:
         return float(prior["E_f"]), str(prior["source"])
     return None, "unscreened"
+
+
+def _has_verified_3d_ns_drag_provenance(
+    candidate_item: Optional[Union[str, Dict[str, Any]]],
+    e_f_source: str,
+) -> bool:
+    """Return True only when a TPMS candidate's E_f has verified 3D Navier-Stokes provenance."""
+    src_lower = str(e_f_source or "").strip().lower()
+    if any(tok in src_lower for tok in _DISALLOWED_DRAG_PROVENANCE_TOKENS):
+        return False
+
+    prov = candidate_item.get("provenance") if isinstance(candidate_item, dict) else None
+    has_prov = isinstance(prov, dict)
+    if has_prov:
+        solver_name = prov.get("solver_name")
+        if isinstance(solver_name, str) and solver_name.strip():
+            lower_solver = solver_name.strip().lower()
+            if any(tok in lower_solver for tok in _DISALLOWED_EXTERNAL_SOLVER_TOKENS) or any(
+                tok in lower_solver for tok in ("surrogate", "screened")
+            ):
+                return False
+            return True
+        if src_lower in VERIFIED_3D_NS_DRAG_SOURCES:
+            return True
+        return False
+
+    return src_lower in VERIFIED_3D_NS_DRAG_SOURCES
 
 
 def screen_cht_regime(
@@ -356,12 +414,14 @@ def screen_cht_regime(
     """
     Pre-CHT regime and low-drag screen selecting the regime-matched straight-channel
     baseline (`straight_ch_20_d50`) and primary finned straight-channel targets, while
-    blocking uniform TPMS candidates whose screened or prior-measured quadratic drag
-    ratio exceeds `E_f <= 3.0` relative to `straight_ch_20_d50`.
+    blocking uniform TPMS candidates that lack verified 3D Navier-Stokes `E_f`
+    provenance or whose quadratic drag ratio exceeds `E_f <= 3.0` relative to
+    `straight_ch_20_d50`.
 
     Pass `allow_high_drag_tpms_override=True` to document an explicit override for
-    high-drag uniform TPMS lattices. Accepts `allow_high_power_override` for backward
-    API compatibility. Never launches heuristic simulation or external CHT promotion.
+    high-drag or unmeasured uniform TPMS lattices. Accepts `allow_high_power_override`
+    for backward API compatibility. Never launches heuristic simulation or external
+    CHT promotion.
     """
     if not stage4_compare.is_finite_number(max_tpms_drag_ratio_ef) or float(max_tpms_drag_ratio_ef) <= 0.0:
         raise ValueError(
@@ -382,6 +442,7 @@ def screen_cht_regime(
     candidate_ids: List[str] = []
     tpms_candidates: List[str] = []
     high_drag_tpms_candidates: List[str] = []
+    unverified_tpms_candidates: List[str] = []
     drag_screen_details: Dict[str, Dict[str, Any]] = {}
 
     for item in candidate_items:
@@ -394,10 +455,12 @@ def screen_cht_regime(
         candidate_ids.append(cid)
         is_tpms = stage5_compare.is_tpms_candidate(cid, fam)
         e_f_val, e_f_source = _resolve_candidate_drag_ratio(cid, item)
+        verified_3d_ns = _has_verified_3d_ns_drag_provenance(item, e_f_source) if is_tpms else False
 
         if is_tpms:
             tpms_candidates.append(cid)
             exceeds_drag = (e_f_val is not None) and (e_f_val > max_ef)
+            unverified_drag = (e_f_val is None) or (not verified_3d_ns)
             if exceeds_drag:
                 high_drag_tpms_candidates.append(cid)
                 cand_verdict = (
@@ -405,10 +468,15 @@ def screen_cht_regime(
                     if allow_high_drag_tpms_override
                     else "BLOCKED_HIGH_DRAG_TPMS"
                 )
-            elif e_f_val is not None:
-                cand_verdict = "PASS_LOW_DRAG_TPMS"
+            elif unverified_drag:
+                unverified_tpms_candidates.append(cid)
+                cand_verdict = (
+                    "OVERRIDDEN_UNVERIFIED_TPMS"
+                    if allow_high_drag_tpms_override
+                    else "BLOCKED_UNVERIFIED_TPMS"
+                )
             else:
-                cand_verdict = "UNSCREENED_TPMS"
+                cand_verdict = "PASS_LOW_DRAG_TPMS"
         else:
             if e_f_val is None and e_f_source == "unscreened":
                 e_f_val = 1.0
@@ -420,18 +488,21 @@ def screen_cht_regime(
             "is_tpms": is_tpms,
             "E_f": e_f_val,
             "E_f_source": e_f_source,
+            "verified_3d_ns_provenance": verified_3d_ns,
             "max_E_f": max_ef,
             "verdict": cand_verdict,
         }
 
     in_high_drag_block = len(high_drag_tpms_candidates) > 0
+    in_unverified_tpms_block = len(unverified_tpms_candidates) > 0
+    in_tpms_drag_block = in_high_drag_block or in_unverified_tpms_block
     in_high_power_block = (not regime.get("tpms_escalation_allowed", True)) and (len(tpms_candidates) > 0)
 
     if in_high_drag_block and not allow_high_drag_tpms_override:
         status = "BLOCKED"
         allowed = False
         override_applied = False
-        blocked_candidates = list(high_drag_tpms_candidates)
+        blocked_candidates = list(high_drag_tpms_candidates) + list(unverified_tpms_candidates)
         drag_screen_verdict = "BLOCKED"
         reason_code = "HIGH_DRAG_TPMS_EXCEEDS_EF_LIMIT"
         offenders = ", ".join(
@@ -443,32 +514,59 @@ def screen_cht_regime(
             f"{regime['default_reference_candidate']}: {offenders}. "
             "Pass allow_high_drag_tpms_override=True to document an explicit override."
         )
+    elif in_unverified_tpms_block and not allow_high_drag_tpms_override:
+        status = "BLOCKED"
+        allowed = False
+        override_applied = False
+        blocked_candidates = list(unverified_tpms_candidates)
+        drag_screen_verdict = "BLOCKED"
+        reason_code = "UNVERIFIED_TPMS_DRAG_PROVENANCE"
+        offenders = ", ".join(
+            f"{cid} (E_f={drag_screen_details[cid]['E_f']}, source={drag_screen_details[cid]['E_f_source']})"
+            for cid in unverified_tpms_candidates
+        )
+        reason = (
+            f"Uniform TPMS CHT launch blocked due to unmeasured or non-3D-NS E_f provenance "
+            f"relative to {regime['default_reference_candidate']}: {offenders}. "
+            f"Supply audited 3D Navier-Stokes E_f data meeting E_f <= {max_ef:.1f} or "
+            "pass allow_high_drag_tpms_override=True to document an explicit override."
+        )
     elif in_high_power_block and not allow_high_power_override:
         status = "BLOCKED"
         allowed = False
         override_applied = False
         blocked_candidates = list(tpms_candidates)
-        drag_screen_verdict = "PASS" if not in_high_drag_block else "ALLOWED_WITH_OVERRIDE"
+        drag_screen_verdict = "PASS" if not in_tpms_drag_block else "ALLOWED_WITH_OVERRIDE"
         reason_code = "BASEPLATE_CONDUCTION_DOMINATED_HIGH_POWER"
         reason = (
             f"TPMS CHT escalation blocked at P_pump = {p:.3f} W: "
             f"{regime['rationale']} Pass allow_high_power_override=True to explicitly override."
         )
-    elif in_high_drag_block and allow_high_drag_tpms_override:
+    elif in_tpms_drag_block and allow_high_drag_tpms_override:
         status = "ALLOWED_WITH_OVERRIDE"
         allowed = True
         override_applied = True
         blocked_candidates = []
         drag_screen_verdict = "ALLOWED_WITH_OVERRIDE"
-        reason_code = "HIGH_DRAG_TPMS_OVERRIDE_ENABLED"
-        offenders = ", ".join(
-            f"{cid} (E_f={drag_screen_details[cid]['E_f']:.2f}x > {max_ef:.1f}x)"
-            for cid in high_drag_tpms_candidates
-        )
-        reason = (
-            f"Explicit high-drag TPMS override enabled for E_f <= {max_ef:.1f} gate at "
-            f"P_pump = {p:.3f} W: {offenders}."
-        )
+        if in_high_drag_block:
+            reason_code = "HIGH_DRAG_TPMS_OVERRIDE_ENABLED"
+            offenders = ", ".join(
+                f"{cid} (E_f={drag_screen_details[cid]['E_f']:.2f}x > {max_ef:.1f}x)"
+                for cid in high_drag_tpms_candidates
+            )
+            reason = (
+                f"Explicit high-drag TPMS override enabled for E_f <= {max_ef:.1f} gate at "
+                f"P_pump = {p:.3f} W: {offenders}."
+            )
+        else:
+            reason_code = "UNVERIFIED_TPMS_OVERRIDE_ENABLED"
+            offenders = ", ".join(
+                f"{cid} (E_f={drag_screen_details[cid]['E_f']}, source={drag_screen_details[cid]['E_f_source']})"
+                for cid in unverified_tpms_candidates
+            )
+            reason = (
+                f"Explicit unverified TPMS override enabled at P_pump = {p:.3f} W: {offenders}."
+            )
     elif in_high_power_block and allow_high_power_override:
         status = "ALLOWED_WITH_OVERRIDE"
         allowed = True
@@ -503,6 +601,7 @@ def screen_cht_regime(
         "drag_screen_verdict": drag_screen_verdict,
         "drag_screen_details": drag_screen_details,
         "high_drag_tpms_candidates": high_drag_tpms_candidates,
+        "unverified_tpms_candidates": unverified_tpms_candidates,
         "candidates": candidate_ids,
         "tpms_candidates": tpms_candidates,
         "blocked_candidates": blocked_candidates,
@@ -1838,9 +1937,31 @@ def evaluate_external_cht_results(
     )
 
     regime = get_cht_regime_config(resolved_power)
+
+    normalized: List[Dict[str, Any]] = []
+    for c in cht_candidates:
+        if isinstance(c, dict):
+            tier = c.get("evidence_tier")
+            if tier is not None and tier != stage5_compare.EVIDENCE_TIER_CHT:
+                raise ValueError(
+                    f"Cannot ingest non-CHT record '{c.get('candidate_id', 'unknown')}' "
+                    f"with evidence_tier='{tier}' into CALIBRATED_NAVIER_STOKES_CHT gate."
+                )
+        validated = validate_external_cht_candidate(
+            c,
+            target_pumping_power_w=resolved_power,
+            pumping_power_tolerance=pumping_power_tolerance,
+            max_pressure_drop_pa=max_pressure_drop_pa,
+            max_grid_independence_error_pct=resolved_grid_limit,
+            max_continuity_residual=max_continuity_residual,
+            max_energy_residual=max_energy_residual,
+            max_energy_balance_error_pct=max_energy_balance_error_pct,
+        )
+        normalized.append(validated)
+
     regime_screen = screen_cht_regime(
         target_pumping_power_w=resolved_power,
-        candidates=cht_candidates,
+        candidates=normalized,
         allow_high_power_override=allow_high_power_override,
         allow_high_drag_tpms_override=allow_high_drag_tpms_override,
         max_tpms_drag_ratio_ef=max_tpms_drag_ratio_ef,
@@ -1889,32 +2010,13 @@ def evaluate_external_cht_results(
             "two_regime_verdict": "BLOCKED",
         }
 
-    normalized: List[Dict[str, Any]] = []
-    for c in cht_candidates:
-        if isinstance(c, dict):
-            tier = c.get("evidence_tier")
-            if tier is not None and tier != stage5_compare.EVIDENCE_TIER_CHT:
-                raise ValueError(
-                    f"Cannot ingest non-CHT record '{c.get('candidate_id', 'unknown')}' "
-                    f"with evidence_tier='{tier}' into CALIBRATED_NAVIER_STOKES_CHT gate."
-                )
-        validated = validate_external_cht_candidate(
-            c,
-            target_pumping_power_w=resolved_power,
-            pumping_power_tolerance=pumping_power_tolerance,
-            max_pressure_drop_pa=max_pressure_drop_pa,
-            max_grid_independence_error_pct=resolved_grid_limit,
-            max_continuity_residual=max_continuity_residual,
-            max_energy_residual=max_energy_residual,
-            max_energy_balance_error_pct=max_energy_balance_error_pct,
-        )
+    for validated in normalized:
         validated["evidence_tier"] = stage5_compare.EVIDENCE_TIER_CHT
         if "conditions" not in validated or not validated["conditions"]:
             cond = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
             cond["pumping_power_w"] = resolved_power
             cond["max_pressure_drop_pa"] = float(max_pressure_drop_pa)
             validated["conditions"] = cond
-        normalized.append(validated)
 
     resolved_ref = _resolve_reference_candidate_id(
         [c["candidate_id"] for c in normalized],
