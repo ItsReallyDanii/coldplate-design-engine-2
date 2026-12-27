@@ -18,10 +18,29 @@ This is NOT:
 """
 
 import numpy as np
-from scipy import sparse
+from scipy import ndimage, sparse
 from scipy.sparse import linalg as splinalg
 from typing import Dict, Any, Tuple, Optional, Callable
 import time
+
+
+def _connected_fluid_mask(fluid_mask: np.ndarray, bc_mask: np.ndarray) -> np.ndarray:
+    """Return 6-connected fluid voxels reachable from ``bc_mask`` (inlet | outlet)."""
+    fluid = np.asarray(fluid_mask, dtype=bool)
+    bc = np.asarray(bc_mask, dtype=bool)
+    if not np.any(fluid):
+        return np.zeros_like(fluid, dtype=bool)
+    structure = ndimage.generate_binary_structure(3, 1)
+    labeled, n_comp = ndimage.label(fluid, structure=structure)
+    if n_comp == 0:
+        return np.zeros_like(fluid, dtype=bool)
+    bc_labels = np.unique(labeled[bc])
+    bc_labels = bc_labels[bc_labels > 0]
+    if bc_labels.size == 0:
+        return np.zeros_like(fluid, dtype=bool)
+    keep = np.zeros(n_comp + 1, dtype=bool)
+    keep[bc_labels] = True
+    return keep[labeled]
 
 
 def _compute_harmonic_face_coeffs(
@@ -65,7 +84,7 @@ def _solve_spd_interior_cg(
         A_ii, rhs_i, x0=x0_i, rtol=tol, atol=0.0, maxiter=max_iter, M=M, callback=_cb
     )
     if info == 0 and np.all(np.isfinite(p_i)):
-        p_flat = np.empty(n_total, dtype=np.float64)
+        p_flat = np.full(n_total, outlet_pressure_pa, dtype=np.float64)
         p_flat[interior] = p_i + p_offset
         p_flat[flat_inlet] = inlet_pressure_pa
         p_flat[flat_outlet] = outlet_pressure_pa
@@ -292,6 +311,7 @@ class _InteriorPoissonCSR:
         voxel_size_mm: float,
         inlet_mask: np.ndarray,
         outlet_mask: np.ndarray,
+        fluid_mask: Optional[np.ndarray] = None,
     ) -> None:
         self.shape = tuple(int(s) for s in shape)
         nx, ny, nz = self.shape
@@ -304,10 +324,25 @@ class _InteriorPoissonCSR:
         self.flat_inlet = self.inlet_mask.ravel()
         self.flat_outlet = self.outlet_mask.ravel()
         self.flat_bc = self.flat_inlet | self.flat_outlet
-        self.interior = ~self.flat_bc
+        bc_3d = self.inlet_mask | self.outlet_mask
+
+        if fluid_mask is not None:
+            fluid_3d = np.asarray(fluid_mask, dtype=bool)
+            if fluid_3d.shape != self.shape:
+                raise ValueError(
+                    f"fluid_mask shape {fluid_3d.shape} does not match grid shape {self.shape}"
+                )
+            connected_fluid = _connected_fluid_mask(fluid_3d, bc_3d)
+            self.interior = (connected_fluid & ~bc_3d).ravel()
+            bc_active_3d = bc_3d & fluid_3d
+            inlet_only_3d = (self.flat_inlet & ~self.flat_outlet).reshape(self.shape) & fluid_3d
+        else:
+            self.interior = ~self.flat_bc
+            bc_active_3d = bc_3d
+            inlet_only_3d = (self.flat_inlet & ~self.flat_outlet).reshape(self.shape)
+
         self.n_int = int(np.sum(self.interior))
 
-        inlet_only_3d = (self.flat_inlet & ~self.flat_outlet).reshape(self.shape)
         int_map = np.full(self.n_total, -1, dtype=np.int32)
         int_map[self.interior] = np.arange(self.n_int, dtype=np.int32)
         int_map_3d = int_map.reshape(self.shape)
@@ -331,6 +366,8 @@ class _InteriorPoissonCSR:
 
             u_map = int_map_3d[sl_lo_t].ravel()
             v_map = int_map_3d[sl_hi_t].ravel()
+            bc_lo = bc_active_3d[sl_lo_t].ravel()
+            bc_hi = bc_active_3d[sl_hi_t].ravel()
             inlet_lo = inlet_only_3d[sl_lo_t].ravel()
             inlet_hi = inlet_only_3d[sl_hi_t].ravel()
 
@@ -360,13 +397,13 @@ class _InteriorPoissonCSR:
                 lo_slot_start = 0
                 hi_slot_start = 0
 
-            lo_bc_mask = (u_map >= 0) & (v_map < 0)
+            lo_bc_mask = (u_map >= 0) & bc_hi
             lo_bc_idx = np.flatnonzero(lo_bc_mask)
             lo_bc_u = u_map[lo_bc_idx]
             lo_inlet_idx = np.flatnonzero(lo_bc_mask & inlet_hi)
             lo_inlet_u = u_map[lo_inlet_idx]
 
-            hi_bc_mask = (v_map >= 0) & (u_map < 0)
+            hi_bc_mask = (v_map >= 0) & bc_lo
             hi_bc_idx = np.flatnonzero(hi_bc_mask)
             hi_bc_v = v_map[hi_bc_idx]
             hi_inlet_idx = np.flatnonzero(hi_bc_mask & inlet_lo)
@@ -474,23 +511,34 @@ class _InteriorPoissonCSR:
         tol: float,
         max_iter: int,
         x0_pressure: Optional[np.ndarray],
-        fluid_mask: np.ndarray,
-        permeability: np.ndarray,
-        voxel_size_mm: float,
+        fluid_mask: Optional[np.ndarray] = None,
+        permeability: Optional[np.ndarray] = None,
+        voxel_size_mm: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Solve interior SPD system with warm-started Jacobi CG and spsolve fallback."""
         start_time = time.time()
+        if self.n_int == 0:
+            p_flat = np.full(self.n_total, outlet_pressure_pa, dtype=np.float64)
+            p_flat[self.flat_inlet] = inlet_pressure_pa
+            p_flat[self.flat_outlet] = outlet_pressure_pa
+            return {
+                'pressure': p_flat.reshape(self.shape),
+                'converged': True,
+                'iterations': 1,
+                'solve_time_s': time.time() - start_time,
+                'tolerance': tol,
+            }
+
         dp = inlet_pressure_pa - outlet_pressure_pa
         rhs_i = dp * self.rhs_unit
 
         def _direct_fallback() -> np.ndarray:
-            A_full, rhs_full = build_pressure_poisson_operator(
-                fluid_mask, permeability, voxel_size_mm, self.inlet_mask, self.outlet_mask
-            )
-            rhs_bc = rhs_full.copy()
-            rhs_bc[self.flat_inlet] = inlet_pressure_pa
-            rhs_bc[self.flat_outlet] = outlet_pressure_pa
-            return splinalg.spsolve(A_full, rhs_bc)
+            p_i = np.asarray(splinalg.spsolve(self.A_ii, rhs_i), dtype=np.float64).ravel()
+            p_flat = np.full(self.n_total, outlet_pressure_pa, dtype=np.float64)
+            p_flat[self.interior] = p_i + outlet_pressure_pa
+            p_flat[self.flat_inlet] = inlet_pressure_pa
+            p_flat[self.flat_outlet] = outlet_pressure_pa
+            return p_flat
 
         try:
             p_flat, converged, iterations = _solve_spd_interior_cg(
@@ -948,11 +996,22 @@ def run_flow_simulation(
         and has_fluid
         and n_total > direct_threshold
     ):
-        flat_bc = np.asarray(inlet_mask, dtype=bool).ravel() | np.asarray(outlet_mask, dtype=bool).ravel()
-        if bool(np.any(~flat_bc)):
+        bc_3d = np.asarray(inlet_mask, dtype=bool) | np.asarray(outlet_mask, dtype=bool)
+        if k_solid_override is None:
+            connected_fluid = _connected_fluid_mask(fluid_mask, bc_3d)
+            has_interior = bool(np.any(connected_fluid & ~bc_3d))
+        else:
+            has_interior = bool(np.any(~bc_3d))
+        if has_interior:
             use_inexact_cg = True
             if solve_pressure_field is _DEFAULT_SOLVE_PRESSURE_FIELD:
-                interior_op = _InteriorPoissonCSR(shape, voxel_size_mm, inlet_mask, outlet_mask)
+                interior_op = _InteriorPoissonCSR(
+                    shape,
+                    voxel_size_mm,
+                    inlet_mask,
+                    outlet_mask,
+                    fluid_mask=fluid_mask if k_solid_override is None else None,
+                )
 
     anderson: Optional[_AndersonAccelerator] = (
         _AndersonAccelerator(m=2)
