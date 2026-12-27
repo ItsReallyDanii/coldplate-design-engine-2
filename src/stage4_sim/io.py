@@ -6,7 +6,7 @@ import json
 import numpy as np
 from pathlib import Path
 from typing import Dict, Any, List
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 def save_candidate_results(
@@ -86,7 +86,7 @@ def save_run_manifest(
         Path to manifest file
     """
     manifest = {
-        'timestamp': datetime.utcnow().isoformat() + 'Z',
+        'timestamp': datetime.now(timezone.utc).isoformat(),
         'stage': 'stage4_sim',
         'git_sha': git_sha,
         'config': config,

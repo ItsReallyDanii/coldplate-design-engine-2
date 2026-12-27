@@ -33,8 +33,6 @@ def generate_straight_channel(
     Returns:
         Binary mask (ny, nx) and generation metadata
     """
-    np.random.seed(seed)
-    
     mask = np.zeros((grid.ny, grid.nx), dtype=np.uint8)
     
     # Calculate channel pitch
@@ -78,8 +76,6 @@ def generate_serpentine_channel(
     Returns:
         Binary mask (ny, nx) and generation metadata
     """
-    np.random.seed(seed)
-    
     mask = np.zeros((grid.ny, grid.nx), dtype=np.uint8)
     
     # Calculate pass spacing
@@ -142,8 +138,6 @@ def generate_pin_fin(
     Returns:
         Binary mask (ny, nx) and generation metadata
     """
-    np.random.seed(seed)
-    
     # Start with all fluid
     mask = np.ones((grid.ny, grid.nx), dtype=np.uint8)
     
@@ -192,8 +186,6 @@ def generate_gyroid_2d_proxy(
     Returns:
         Binary mask (ny, nx) and generation metadata
     """
-    np.random.seed(seed)
-    
     # Create coordinate grids
     y, x = np.ogrid[:grid.ny, :grid.nx]
     
@@ -241,8 +233,6 @@ def generate_diamond_2d_proxy(
     Returns:
         Binary mask (ny, nx) and generation metadata
     """
-    np.random.seed(seed)
-    
     # Create coordinate grids
     y, x = np.ogrid[:grid.ny, :grid.nx]
     
@@ -289,8 +279,6 @@ def generate_primitive_2d_proxy(
     Returns:
         Binary mask (ny, nx) and generation metadata
     """
-    np.random.seed(seed)
-    
     # Create coordinate grids
     y, x = np.ogrid[:grid.ny, :grid.nx]
     
