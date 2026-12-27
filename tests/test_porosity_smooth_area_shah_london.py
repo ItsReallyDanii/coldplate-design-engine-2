@@ -61,13 +61,14 @@ class TestStraightChannelFractionalPorosity:
             vol10[0, :, 0].astype(bool)
         ) == pytest.approx(2.0)
 
-        # N=8 at res=40, f=0.50 -> odd width 3 voxels (within 0.5 voxel of 2.5)
+        # N=8 at res=40, f=0.50 -> exact 0.50 porosity (20/40 fluid columns, mean run length 2.5)
         vol8, _ = generate_straight_channel_3d(
             {"num_channels": 8, "channel_width_fraction": 0.50}, resolution=40
         )
+        assert float(np.mean(vol8)) == pytest.approx(0.50, abs=1e-12)
         assert mesh_or_grid._mean_contiguous_run_length(
             vol8[0, :, 0].astype(bool)
-        ) == pytest.approx(3.0)
+        ) == pytest.approx(2.5)
 
         # N=20 at res=40, f=0.50 -> exact odd width 1 voxel, porosity 0.50 (no banker's rounding collapse)
         vol20, _ = generate_straight_channel_3d(

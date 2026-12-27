@@ -28,6 +28,53 @@ def create_stage5_provenance(
     Returns:
         Provenance dictionary
     """
+    solver_info = candidate.get("solver_info", {})
+    scaling = (
+        solver_info.get("pumping_power_scaling", {})
+        if isinstance(solver_info, dict)
+        else {}
+    )
+    if not isinstance(scaling, dict):
+        scaling = {}
+
+    max_dp_pa = candidate.get("max_pressure_drop_pa")
+    if max_dp_pa is None:
+        max_dp_pa = scaling.get("max_pressure_drop_pa")
+    if max_dp_pa is None:
+        max_dp_pa = (
+            candidate.get("metrics", {})
+            .get("simulated_quantities", {})
+            .get("pressure_drop", {})
+            .get("max_pressure_drop_pa")
+        )
+    if max_dp_pa is not None:
+        max_dp_pa = float(max_dp_pa)
+
+    raw_exceeds = candidate.get("exceeds_max_pressure_drop")
+    if raw_exceeds is None:
+        raw_exceeds = scaling.get("exceeds_max_pressure_drop")
+    if raw_exceeds is None:
+        raw_exceeds = (
+            candidate.get("metrics", {})
+            .get("simulated_quantities", {})
+            .get("pressure_drop", {})
+            .get("exceeds_max_pressure_drop")
+        )
+
+    raw_feasible = candidate.get("pressure_cap_feasible")
+    if raw_feasible is None:
+        raw_feasible = scaling.get("pressure_cap_feasible")
+    if raw_feasible is None:
+        raw_feasible = (
+            candidate.get("metrics", {})
+            .get("simulated_quantities", {})
+            .get("pressure_drop", {})
+            .get("pressure_cap_feasible")
+        )
+
+    exceeds_max_dp = bool((raw_exceeds is True) or (raw_feasible is False))
+    pressure_cap_feasible = not exceeds_max_dp
+
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "stage": "stage5_thermal",
@@ -37,7 +84,12 @@ def create_stage5_provenance(
         "stage4_source": {
             "candidate_id": candidate["candidate_id"],
             "provenance": candidate.get("provenance", {}),
-            "flow_converged": candidate.get("solver_info", {}).get("converged", False),
+            "flow_converged": solver_info.get("converged", False)
+            if isinstance(solver_info, dict)
+            else False,
+            "max_pressure_drop_pa": max_dp_pa,
+            "exceeds_max_pressure_drop": exceeds_max_dp,
+            "pressure_cap_feasible": pressure_cap_feasible,
             "stage4_metrics": candidate.get("metrics", {}),
         },
         "thermal_simulation": {

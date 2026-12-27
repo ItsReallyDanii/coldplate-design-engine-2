@@ -277,6 +277,9 @@ def make_valid_openfoam_cht_payload() -> list:
                 "grid_independence_error_pct": 1.45,
                 "E_Nu": 1.0,
                 "E_f": 1.0,
+                "turbulence_model": "kOmegaSST",
+                "reynolds_number": 3800.0,
+                "max_wall_y_plus": 0.72,
             },
         },
         {
@@ -306,6 +309,8 @@ def make_valid_openfoam_cht_payload() -> list:
                 "grid_independence_error_pct": 1.85,
                 "E_Nu": 3.5,
                 "E_f": 1.0,
+                "turbulence_model": "laminar",
+                "reynolds_number": 1047.0,
             },
         },
     ]
@@ -751,10 +756,176 @@ class TestExploratoryHeuristicIsolationAndTemperatureRise:
             candidates=candidates,
             coarse_grid=(12, 24, 4),
             fine_grid=(16, 24, 8),
+            allow_high_drag_tpms_override=True,
         )
 
         # 2 candidates x 2 grids (fine + coarse) = 4 factorizations (not 24)
         assert len(splu_calls) == len(candidates) * 2
+
+    def test_iterative_bicgstab_matches_direct_splu_across_all_maps(self, monkeypatch):
+        grid = (12, 24, 4)
+        for cid in ("straight_ch_12_d50", "diamond_p3_t00"):
+            geom = cht_gate.build_matched_power_geometry(cid, *grid)
+            flow = cht_gate._solve_matched_power_flow(geom)
+
+            op_direct = cht_gate._build_cht_linear_operator(geom, flow)
+            assert op_direct["solver_mode"] == "direct_lu"
+
+            # Force iterative mode by lowering threshold below n = 1,152
+            monkeypatch.setattr(cht_gate, "DIRECT_LU_MAX_CELLS", 0)
+            op_iter = cht_gate._build_cht_linear_operator(geom, flow)
+            assert op_iter["solver_mode"] == "iterative_bicgstab"
+            assert op_iter["lu"] is None
+            assert op_iter["A"].format == "csr"
+            assert op_iter["A_scaled"].format == "csr"
+
+            for map_name in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES:
+                q = load_cases.generate_unseen_heat_map_flux(
+                    map_name, nx=grid[0], ny=grid[1], total_heat_load_w=100.0
+                )
+                res_direct = cht_gate._solve_cht_with_operator(op_direct, q)
+                res_iter = cht_gate._solve_cht_with_operator(op_iter, q)
+
+                assert res_iter["converged"] is True
+                assert res_iter["relative_residual"] < 1e-6
+                assert abs(res_iter["T_peak_c"] - res_direct["T_peak_c"]) < 1e-3
+                assert (
+                    abs(res_iter["T_mean_base_c"] - res_direct["T_mean_base_c"]) < 1e-3
+                )
+                assert (
+                    abs(res_iter["delta_T_max_k"] - res_direct["delta_T_max_k"]) < 1e-3
+                )
+
+            monkeypatch.undo()
+
+    def test_iterative_bicgstab_zero_flux_converges_immediately(self, monkeypatch):
+        grid = (12, 24, 4)
+        custom_inlet = 37.5
+        q_zero = np.zeros((grid[0], grid[1]), dtype=np.float64)
+
+        splu_calls = []
+        monkeypatch.setattr(
+            cht_gate.splinalg,
+            "splu",
+            lambda *args, **kwargs: splu_calls.append(args),
+        )
+        monkeypatch.setattr(cht_gate, "DIRECT_LU_MAX_CELLS", 0)
+
+        for cid in ("straight_ch_12_d50", "diamond_p3_t00"):
+            geom = cht_gate.build_matched_power_geometry(cid, *grid)
+            flow = cht_gate._solve_matched_power_flow(geom)
+            op = cht_gate._build_cht_linear_operator(
+                geom, flow, inlet_temp_c=custom_inlet
+            )
+            res = cht_gate._solve_cht_with_operator(op, q_zero)
+
+            assert res["converged"] is True
+            assert res["relative_residual"] < 1e-12
+            assert abs(res["T_peak_c"] - custom_inlet) < 1e-9
+            assert abs(res["T_mean_base_c"] - custom_inlet) < 1e-9
+            assert abs(res["delta_T_max_k"]) < 1e-9
+
+        assert len(splu_calls) == 0
+
+    @pytest.mark.parametrize(
+        "failure_mode", ["nonzero_info", "nonfinite", "high_residual"]
+    )
+    def test_iterative_bicgstab_falls_back_to_cached_splu_on_failure(
+        self, monkeypatch, failure_mode
+    ):
+        grid = (12, 24, 4)
+        geom = cht_gate.build_matched_power_geometry("diamond_p3_t00", *grid)
+        flow = cht_gate._solve_matched_power_flow(geom)
+        op_direct = cht_gate._build_cht_linear_operator(geom, flow)
+
+        splu_calls = []
+        orig_splu = cht_gate.splinalg.splu
+
+        def counting_splu(*args, **kwargs):
+            splu_calls.append((args, kwargs))
+            return orig_splu(*args, **kwargs)
+
+        monkeypatch.setattr(cht_gate.splinalg, "splu", counting_splu)
+        monkeypatch.setattr(cht_gate, "DIRECT_LU_MAX_CELLS", 0)
+
+        op_iter = cht_gate._build_cht_linear_operator(geom, flow)
+        assert op_iter["solver_mode"] == "iterative_bicgstab"
+        assert op_iter["lu"] is None
+        assert len(splu_calls) == 0
+
+        def failing_bicgstab(A_scaled, b_scaled, x0=None, **kwargs):
+            if failure_mode == "nonzero_info":
+                return np.asarray(x0, dtype=np.float64).copy(), 1
+            if failure_mode == "nonfinite":
+                out = np.full(b_scaled.shape, np.nan, dtype=np.float64)
+                return out, 0
+            # high_residual: return uniform inlet guess with info=0 on non-zero heat flux
+            return np.asarray(x0, dtype=np.float64).copy(), 0
+
+        monkeypatch.setattr(cht_gate.splinalg, "bicgstab", failing_bicgstab)
+
+        q1 = load_cases.generate_unseen_heat_map_flux(
+            load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES[0],
+            nx=grid[0],
+            ny=grid[1],
+            total_heat_load_w=100.0,
+        )
+        q2 = load_cases.generate_unseen_heat_map_flux(
+            load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES[1],
+            nx=grid[0],
+            ny=grid[1],
+            total_heat_load_w=100.0,
+        )
+
+        res1 = cht_gate._solve_cht_with_operator(op_iter, q1)
+        direct1 = cht_gate._solve_cht_with_operator(op_direct, q1)
+        assert res1["converged"] is True
+        assert abs(res1["T_peak_c"] - direct1["T_peak_c"]) < 1e-10
+        assert op_iter["lu"] is not None
+        assert len(splu_calls) == 1
+
+        # Second failing solve must reuse the cached LU factorization without re-factorizing
+        res2 = cht_gate._solve_cht_with_operator(op_iter, q2)
+        direct2 = cht_gate._solve_cht_with_operator(op_direct, q2)
+        assert res2["converged"] is True
+        assert abs(res2["T_peak_c"] - direct2["T_peak_c"]) < 1e-10
+        assert len(splu_calls) == 1
+
+    def test_large_grid_above_threshold_skips_splu(self, monkeypatch):
+        # 24 * 48 * 12 = 13,824 > DIRECT_LU_MAX_CELLS (12,000)
+        large_grid = (24, 48, 12)
+        assert (
+            large_grid[0] * large_grid[1] * large_grid[2] > cht_gate.DIRECT_LU_MAX_CELLS
+        )
+
+        splu_calls = []
+        orig_splu = cht_gate.splinalg.splu
+
+        def counting_splu(*args, **kwargs):
+            splu_calls.append((args, kwargs))
+            return orig_splu(*args, **kwargs)
+
+        monkeypatch.setattr(cht_gate.splinalg, "splu", counting_splu)
+
+        geom = cht_gate.build_matched_power_geometry("straight_ch_12_d50", *large_grid)
+        flow = cht_gate._solve_matched_power_flow(geom)
+        op = cht_gate._build_cht_linear_operator(geom, flow)
+
+        assert op["solver_mode"] == "iterative_bicgstab"
+        assert op["lu"] is None
+        assert op["A"].format == "csr"
+        assert len(splu_calls) == 0
+
+        q = load_cases.generate_unseen_heat_map_flux(
+            load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES[0],
+            nx=large_grid[0],
+            ny=large_grid[1],
+            total_heat_load_w=100.0,
+        )
+        res = cht_gate._solve_cht_with_operator(op, q)
+        assert res["converged"] is True
+        assert res["relative_residual"] < 1e-6
+        assert len(splu_calls) == 0
 
 
 class TestStrictExternalCHTAdapter:
@@ -1014,8 +1185,17 @@ class TestTwoRegimeExternalCHTFalsification:
             "diamond_p3_t00": ("tpms_diamond", 2500.00, 3.6000, 13.94),
         }
 
+        legacy_tpms_comparison_candidates = (
+            "straight_ch_20_d50",
+            "straight_ch_10_d50",
+            "primitive_p4_t00",
+            "gyroid_p3_t00",
+            "diamond_p3_t00",
+        )
+        from stage4_cfd import openfoam_protocol
+
         records = []
-        for cid in cht_gate.CHT_FALSIFICATION_CANDIDATES:
+        for cid in legacy_tpms_comparison_candidates:
             fam, dp_015, q_015, area_cm2 = hydraulics_015[cid]
             dp_pa = round(dp_015 * scale * power_scale_err, 4)
             q_lpm = round(q_015 * scale, 4)
@@ -1027,6 +1207,24 @@ class TestTwoRegimeExternalCHTFalsification:
             is_tpms = fam.startswith("tpms_")
             e_nu = (3.5 if tpms_overturns else 1.5) if is_tpms else 1.0
             e_f = (1.0 if tpms_overturns else 2.0) if is_tpms else 1.0
+            re_est = openfoam_protocol.estimate_candidate_reynolds_number(cid, p_pump_w)
+            turb_spec = openfoam_protocol.select_turbulence_model(re_est)
+            prov = {
+                "solver_name": "chtMultiRegionFoam",
+                "solver_version": "OpenFOAM-v2312",
+                "coarse_cell_count": 1500000,
+                "fine_cell_count": 4500000,
+                "continuity_residual": 1.5e-5,
+                "energy_residual": 3.5e-7,
+                "energy_balance_error_pct": 0.55,
+                "grid_independence_error_pct": grid_err_pct,
+                "E_Nu": e_nu,
+                "E_f": e_f,
+                "turbulence_model": turb_spec["turbulence_model"],
+                "reynolds_number": re_est,
+            }
+            if turb_spec["turbulence_model"] == "kOmegaSST":
+                prov["max_wall_y_plus"] = 0.75
             records.append(
                 {
                     "candidate_id": cid,
@@ -1039,18 +1237,7 @@ class TestTwoRegimeExternalCHTFalsification:
                     "grid_independence_error_pct": grid_err_pct,
                     "evidence_tier": stage5_compare.EVIDENCE_TIER_CHT,
                     "conditions": dict(cond),
-                    "provenance": {
-                        "solver_name": "chtMultiRegionFoam",
-                        "solver_version": "OpenFOAM-v2312",
-                        "coarse_cell_count": 1500000,
-                        "fine_cell_count": 4500000,
-                        "continuity_residual": 1.5e-5,
-                        "energy_residual": 3.5e-7,
-                        "energy_balance_error_pct": 0.55,
-                        "grid_independence_error_pct": grid_err_pct,
-                        "E_Nu": e_nu,
-                        "E_f": e_f,
-                    },
+                    "provenance": prov,
                 }
             )
         return records
@@ -1180,6 +1367,179 @@ class TestTwoRegimeExternalCHTFalsification:
         loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
         assert set(loaded["regimes"].keys()) == {"low_power_0p03w", "nominal_0p15w"}
 
+        mesh = proto["mesh_independence"]
+        assert mesh["coarse_grid"] == [160, 160, 32]
+        assert mesh["fine_grid"] == [240, 240, 48]
+        assert mesh["coarse_voxel_mm"] == pytest.approx(0.125)
+        assert mesh["fine_voxel_mm"] == pytest.approx(20.0 / 240.0)
+        assert mesh["coarse_cell_spacing_mm"] == {
+            "x": pytest.approx(0.125),
+            "y": pytest.approx(0.125),
+            "z": pytest.approx(0.125),
+        }
+        assert mesh["fine_cell_spacing_mm"] == {
+            "x": pytest.approx(20.0 / 240.0),
+            "y": pytest.approx(20.0 / 240.0),
+            "z": pytest.approx(4.0 / 48.0),
+        }
+        assert mesh["refinement_ratio"] == {
+            "x": pytest.approx(1.5),
+            "y": pytest.approx(1.5),
+            "z": pytest.approx(1.5),
+        }
+        assert mesh["min_cells_per_feature"] == 4
+        assert mesh["min_refinement_ratio"] == pytest.approx(1.5)
+        assert mesh["integer_channel_alignment_required"] is True
+
+        sc20_coarse = mesh["candidate_resolution"]["coarse"]["straight_ch_20_d50"]
+        sc20_fine = mesh["candidate_resolution"]["fine"]["straight_ch_20_d50"]
+        assert sc20_coarse["cells_per_fluid_channel"] == pytest.approx(4.0)
+        assert sc20_coarse["cells_per_solid_fin"] == pytest.approx(4.0)
+        assert sc20_coarse["integer_channel_aligned"] is True
+        assert sc20_fine["cells_per_fluid_channel"] == pytest.approx(6.0)
+        assert sc20_fine["cells_per_solid_fin"] == pytest.approx(6.0)
+        assert sc20_fine["integer_channel_aligned"] is True
+
+        assert case_spec["grid_cells"] == [240, 240, 48]
+        assert case_spec["voxel_mm"] == pytest.approx(20.0 / 240.0)
+        assert case_spec["cell_spacing_mm"] == {
+            "x": pytest.approx(20.0 / 240.0),
+            "y": pytest.approx(20.0 / 240.0),
+            "z": pytest.approx(4.0 / 48.0),
+        }
+        assert case_spec["feature_resolution"]["min_cells_per_feature"] >= 4.0
+
+        assert loaded["mesh_independence"]["coarse_grid"] == [160, 160, 32]
+        assert loaded["mesh_independence"]["fine_grid"] == [240, 240, 48]
+
+    def test_openfoam_default_grids_discretize_straight_ch_20_without_aliasing(self):
+        from stage4_cfd import openfoam_protocol
+
+        for grid, expected_cells in (
+            (openfoam_protocol.DEFAULT_COARSE_CELLS, 4),
+            (openfoam_protocol.DEFAULT_FINE_CELLS, 6),
+        ):
+            geom = cht_gate.build_matched_power_geometry("straight_ch_20_d50", *grid)
+            row = geom["volume"][0, :, grid[2] // 2]
+            boundaries = np.where(np.diff(row) != 0)[0] + 1
+            runs = np.split(row, boundaries)
+            fluid_widths = {len(r) for r in runs if r[0] == 1}
+            solid_widths = {len(r) for r in runs if r[0] == 0}
+            assert fluid_widths == {expected_cells}
+            assert solid_widths == {expected_cells}
+            assert sum(1 for r in runs if r[0] == 1) == 20
+            assert sum(1 for r in runs if r[0] == 0) == 20
+
+    def test_openfoam_protocol_dynamic_voxel_spacing_and_grid_guards(self):
+        from stage4_cfd import openfoam_protocol
+
+        # Custom aligned grid pair compatible with straight_ch_12_d50, straight_ch_20_d50, and TPMS
+        custom = openfoam_protocol.build_openfoam_cht_protocol(
+            candidates=(
+                "straight_ch_20_d50",
+                "straight_ch_12_d50",
+                "straight_ch_10_d50",
+                "gyroid_p3_t00",
+            ),
+            coarse_grid=(240, 240, 48),
+            fine_grid=(360, 360, 72),
+        )
+        mesh = custom["mesh_independence"]
+        assert mesh["coarse_voxel_mm"] == pytest.approx(20.0 / 240.0)
+        assert mesh["fine_voxel_mm"] == pytest.approx(20.0 / 360.0)
+        assert mesh["refinement_ratio"] == {
+            "x": pytest.approx(1.5),
+            "y": pytest.approx(1.5),
+            "z": pytest.approx(1.5),
+        }
+        assert mesh["candidate_resolution"]["coarse"]["straight_ch_12_d50"][
+            "cells_per_fluid_channel"
+        ] == pytest.approx(10.0)
+        assert mesh["candidate_resolution"]["fine"]["straight_ch_12_d50"][
+            "cells_per_fluid_channel"
+        ] == pytest.approx(15.0)
+
+        # Old under-resolved 40x40x8 / 50x50x10 pair is rejected with candidate and axis details
+        with pytest.raises(ValueError, match=r"straight_ch_20_d50.*axis 'y'"):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(40, 40, 8),
+                fine_grid=(50, 50, 10),
+            )
+
+        # Under-resolved coarse channel (3 cells/channel on straight_ch_20_d50) is rejected
+        with pytest.raises(ValueError, match=r"straight_ch_20_d50.*axis 'y'"):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(120, 120, 24),
+                fine_grid=(240, 240, 48),
+            )
+
+        # Under-resolved z-axis (3 cells across 1.0 mm baseplate/TPMS half-period) is rejected
+        with pytest.raises(ValueError, match=r"axis 'z'"):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(160, 160, 12),
+                fine_grid=(240, 240, 24),
+            )
+
+        # Non-integer channel divisor on straight_ch_20_d50 (ny=180 -> 4.5 cells/channel) is rejected
+        with pytest.raises(
+            ValueError, match=r"straight_ch_20_d50.*integer channel alignment.*axis 'y'"
+        ):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(180, 180, 32),
+                fine_grid=(280, 280, 48),
+            )
+
+        # Non-integer channel divisor on straight_ch_12_d50 (ny=160 -> 6.6667 cells/channel) is rejected
+        with pytest.raises(
+            ValueError, match=r"straight_ch_12_d50.*integer channel alignment.*axis 'y'"
+        ):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                candidates=("straight_ch_12_d50",),
+                coarse_grid=(160, 160, 32),
+                fine_grid=(240, 240, 48),
+            )
+
+        # Non-integer channel divisor on fine grid is also rejected
+        with pytest.raises(
+            ValueError, match=r"straight_ch_20_d50.*fine_grid.*axis 'y'"
+        ):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(160, 160, 32),
+                fine_grid=(260, 260, 48),
+            )
+
+        # Refinement ratio < 1.5x on any axis is rejected
+        with pytest.raises(ValueError, match=r"refinement ratio on axis 'y'"):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(160, 160, 32),
+                fine_grid=(240, 200, 48),
+            )
+        with pytest.raises(ValueError, match=r"refinement ratio on axis 'z'"):
+            openfoam_protocol.build_openfoam_cht_protocol(
+                coarse_grid=(160, 160, 32),
+                fine_grid=(240, 240, 40),
+            )
+
+        # generate_openfoam_case_spec applies the same validation guard
+        with pytest.raises(ValueError, match=r"straight_ch_20_d50.*axis 'y'"):
+            openfoam_protocol.generate_openfoam_case_spec(
+                "straight_ch_20_d50",
+                0.03,
+                "unseen_downstream_strip",
+                grid_level="coarse",
+                grid_cells=(40, 40, 8),
+            )
+        with pytest.raises(
+            ValueError, match=r"straight_ch_20_d50.*integer channel alignment.*axis 'y'"
+        ):
+            openfoam_protocol.generate_openfoam_case_spec(
+                "straight_ch_20_d50",
+                0.03,
+                "unseen_downstream_strip",
+                grid_level="fine",
+                grid_cells=(180, 180, 32),
+            )
+
 
 def _make_regime_external_payload(
     target_pumping_power_w: float,
@@ -1231,6 +1591,11 @@ def _make_regime_external_payload(
                 "grid_independence_error_pct": 1.25,
                 "E_Nu": 1.0,
                 "E_f": 1.0,
+                "turbulence_model": "laminar"
+                if target_pumping_power_w <= 0.05
+                else "kOmegaSST",
+                "reynolds_number": 1116.0 if target_pumping_power_w <= 0.05 else 2197.0,
+                "max_wall_y_plus": None if target_pumping_power_w <= 0.05 else 0.78,
             },
         },
         {
@@ -1253,6 +1618,8 @@ def _make_regime_external_payload(
                 "grid_independence_error_pct": 1.65,
                 "E_Nu": tpms_e_nu,
                 "E_f": tpms_e_f,
+                "turbulence_model": "laminar",
+                "reynolds_number": 1047.0,
             },
         },
     ]
@@ -1303,7 +1670,7 @@ class TestCrossoverRegimeCHTGate:
     ):
         screen = cht_gate.screen_cht_regime(
             target_pumping_power_w=power_w,
-            candidates=("straight_ch_20_d50", "diamond_p4_t00", "primitive_p4_t00"),
+            candidates=("straight_ch_20_d50", "primitive_p4_t00"),
         )
         assert screen["status"] == "ALLOWED"
         assert screen["allowed"] is True
@@ -1333,7 +1700,7 @@ class TestCrossoverRegimeCHTGate:
     def test_high_power_override_flag_remains_backward_compatible(self):
         screen = cht_gate.screen_cht_regime(
             target_pumping_power_w=0.50,
-            candidates=("straight_ch_20_d50", "diamond_p4_t00"),
+            candidates=("straight_ch_20_d50", "primitive_p4_t00"),
             allow_high_power_override=True,
         )
         assert screen["status"] == "ALLOWED"
@@ -1419,7 +1786,7 @@ class TestCrossoverRegimeCHTGate:
 
         s015 = cht_gate.screen_cht_regime(
             target_pumping_power_w=0.15,
-            candidates=("straight_ch_20_d50", "gyroid_p3_t00"),
+            candidates=("straight_ch_20_d50", "primitive_p4_t00"),
         )
         assert s015["status"] == "ALLOWED"
         assert s015["allowed"] is True
@@ -1637,7 +2004,7 @@ class TestCrossoverRegimeCHTGate:
         assert res["decision"]["reference_candidate_id"] == "straight_ch_20_d50"
         assert {c["candidate_id"] for c in res["candidates"]} == {
             "straight_ch_20_d50",
-            "diamond_p4_t00",
+            "manifold_straight_ch_20_d50",
         }
         assert res["pumping_power_check"]["matched"] is True
         for f in res["decision"]["surviving_finalists"]:
@@ -2039,6 +2406,10 @@ class TestWUnseenConsistencyValidation:
                 "energy_balance_error_pct": 0.65,
                 "pumping_power_error_pct": 0.06,
                 "grid_independence_error_pct": 1.5,
+                "E_Nu": 2.0,
+                "E_f": 1.5,
+                "turbulence_model": "laminar",
+                "reynolds_number": 1047.0,
             }
         return cand
 
@@ -2252,11 +2623,14 @@ class TestConsolidatedChtChecks:
         assert stage4_cfd.SUPPORTED_CHT_CANDIDATES is cht_gate.SUPPORTED_CHT_CANDIDATES
         assert "SUPPORTED_CHT_CANDIDATES" in stage4_cfd.__all__
         assert "SUPPORTED_CHT_GEOMETRIES" in stage4_cfd.__all__
-        assert len(cht_gate.SUPPORTED_CHT_CANDIDATES) == 7
+        assert len(cht_gate.SUPPORTED_CHT_CANDIDATES) == 14
         assert set(cht_gate.CHT_FALSIFICATION_CANDIDATES).issubset(
             set(cht_gate.SUPPORTED_CHT_CANDIDATES)
         )
         assert len(cht_gate.CHT_FALSIFICATION_CANDIDATES) == 5
+        assert "diamond_p3_t00" not in cht_gate.CHT_FALSIFICATION_CANDIDATES
+        assert "straight_ch_20_d50" in cht_gate.CHT_FALSIFICATION_CANDIDATES
+        assert "manifold_straight_ch_20_d50" in cht_gate.CHT_FALSIFICATION_CANDIDATES
 
     def test_low_and_mid_power_regimes_share_crossover_thresholds_tuple(self):
         low_cfg = cht_gate.CHT_REGIME_CONFIGS["low_power_003w"]
@@ -2330,3 +2704,520 @@ class TestConsolidatedChtChecks:
         assert by_id_miss["diamond_p3_t00"]["gate_reasons"] == [
             "missing_grid_independence_error_pct"
         ]
+
+
+class TestStraightChannelPivotAndTpmsDragGate:
+    """Verify straight-channel baseline pivot, E_f <= 3.0 pre-CHT TPMS drag gate, and fresh maps."""
+
+    @pytest.mark.parametrize("power_w", [0.03, 0.15, 0.50])
+    def test_screen_cht_regime_blocks_diamond_p3_t00_citing_ef_drag_gate(self, power_w):
+        screen = cht_gate.screen_cht_regime(
+            target_pumping_power_w=power_w,
+            candidates=("straight_ch_20_d50", "diamond_p3_t00"),
+        )
+        assert screen["status"] == "BLOCKED"
+        assert screen["allowed"] is False
+        assert screen["override_applied"] is False
+        assert screen["drag_screen_verdict"] == "BLOCKED"
+        assert screen["reason_code"] == "HIGH_DRAG_TPMS_EXCEEDS_EF_LIMIT"
+        assert "E_f <= 3.0" in screen["reason"]
+        assert screen["blocked_candidates"] == ["diamond_p3_t00"]
+        assert screen["drag_screen_details"]["diamond_p3_t00"]["E_f"] == pytest.approx(
+            9.61
+        )
+        assert (
+            screen["drag_screen_details"]["diamond_p3_t00"]["verdict"]
+            == "BLOCKED_HIGH_DRAG_TPMS"
+        )
+
+    @pytest.mark.parametrize("power_w", [0.03, 0.15])
+    def test_screen_cht_regime_allows_diamond_p3_t00_with_explicit_override(
+        self, power_w
+    ):
+        screen = cht_gate.screen_cht_regime(
+            target_pumping_power_w=power_w,
+            candidates=("straight_ch_20_d50", "diamond_p3_t00"),
+            allow_high_drag_tpms_override=True,
+        )
+        assert screen["status"] == "ALLOWED_WITH_OVERRIDE"
+        assert screen["allowed"] is True
+        assert screen["override_applied"] is True
+        assert screen["drag_screen_verdict"] == "ALLOWED_WITH_OVERRIDE"
+        assert screen["blocked_candidates"] == []
+        assert (
+            screen["drag_screen_details"]["diamond_p3_t00"]["verdict"]
+            == "OVERRIDDEN_HIGH_DRAG_TPMS"
+        )
+
+    def test_screen_cht_regime_defaults_to_finned_straight_channels(self):
+        for power_w in (0.03, 0.15, 0.50):
+            screen = cht_gate.screen_cht_regime(target_pumping_power_w=power_w)
+            assert screen["status"] == "ALLOWED"
+            assert screen["allowed"] is True
+            assert screen["reference_candidate_id"] == "straight_ch_20_d50"
+            assert screen["candidates"] == [
+                "straight_ch_20_d50",
+                "manifold_straight_ch_20_d50",
+            ]
+            assert screen["tpms_candidates"] == []
+            assert screen["drag_screen_verdict"] == "PASS"
+
+    @pytest.mark.parametrize(
+        "candidate_id,expected_family,expected_meets_min_feature",
+        [
+            ("straight_ch_16_d50", "straight_channel", True),
+            ("straight_ch_20_d50", "straight_channel", True),
+            ("straight_ch_24_d50", "straight_channel", False),
+            ("straight_ch_28_d50", "straight_channel", False),
+            ("straight_ch_32_d50", "straight_channel", False),
+            ("manifold_straight_ch_16_d50", "manifold_straight_channel", True),
+            ("manifold_straight_ch_20_d50", "manifold_straight_channel", True),
+            ("manifold_straight_ch_24_d50", "manifold_straight_channel", False),
+        ],
+    )
+    def test_new_straight_and_manifold_geometries_build_and_solve_matched_power(
+        self, candidate_id, expected_family, expected_meets_min_feature
+    ):
+        geom = cht_gate.build_matched_power_geometry(candidate_id, nx=20, ny=64, nz=8)
+        assert geom["family"] == expected_family
+        assert geom["meets_min_feature_size"] is expected_meets_min_feature
+        assert geom["manufacturing_exception_required"] is (
+            not expected_meets_min_feature
+        )
+        assert 0.1 < geom["porosity"] < 0.9
+        assert geom["wetted_area_cm2"] > 0.0
+
+        flow = cht_gate._solve_matched_power_flow(geom, target_pumping_power_w=0.15)
+        assert flow["pumping_power_w"] == pytest.approx(0.15, rel=0.02)
+        assert flow["pressure_drop_pa"] <= 30000.0
+
+        if not expected_meets_min_feature:
+            with pytest.raises(ValueError, match="MIN_FEATURE_SIZE_MM"):
+                cht_gate.build_matched_power_geometry(
+                    candidate_id, nx=20, ny=64, nz=8, enforce_min_feature_size=True
+                )
+            geom_exc = cht_gate.build_matched_power_geometry(
+                candidate_id,
+                nx=20,
+                ny=64,
+                nz=8,
+                enforce_min_feature_size=True,
+                allow_manufacturing_exception=True,
+            )
+            assert geom_exc["candidate_id"] == candidate_id
+
+    def test_openfoam_protocol_generates_two_grid_specs_for_straight_variants_and_fresh_maps(
+        self,
+    ):
+        from stage4_cfd import openfoam_protocol
+
+        proto = openfoam_protocol.build_openfoam_cht_protocol()
+        assert proto["candidates"] == list(cht_gate.CHT_PRIMARY_CANDIDATES)
+        assert "diamond_p3_t00" not in proto["candidates"]
+        assert proto["tpms_drag_gate"]["max_E_f"] == pytest.approx(3.0)
+        assert proto["fresh_confirmation_heat_maps"] == [
+            "fresh_outlet_edge_bot",
+            "fresh_center_sharp",
+        ]
+        assert "drag_screen_verdict" in proto["required_report_fields"]
+
+        for cid in (
+            "straight_ch_20_d50",
+            "manifold_straight_ch_20_d50",
+            "straight_ch_24_d50",
+        ):
+            for grid_level in ("coarse", "fine"):
+                for map_name in (
+                    "unseen_downstream_strip",
+                    "fresh_outlet_edge_bot",
+                    "fresh_center_sharp",
+                ):
+                    spec = openfoam_protocol.generate_openfoam_case_spec(
+                        cid, 0.15, map_name, grid_level=grid_level
+                    )
+                    assert spec["candidate_id"] == cid
+                    assert spec["heat_map_name"] == map_name
+                    assert spec["grid_level"] == grid_level
+                    assert spec["reference_candidate_id"] == "straight_ch_20_d50"
+
+        # Verify fresh confirmation heat maps integrate to exactly 100 W on 20x20 mm
+        for fresh_map in load_cases.FRESH_CONFIRMATION_HEAT_MAP_NAMES:
+            q = load_cases.generate_unseen_heat_map_flux(
+                fresh_map, nx=20, ny=20, total_heat_load_w=100.0
+            )
+            cell_area_m2 = (0.02 / 20) * (0.02 / 20)
+            assert float(np.sum(q) * cell_area_m2) == pytest.approx(100.0, rel=1e-9)
+
+    def test_evaluate_external_cht_results_blocks_high_drag_tpms_and_records_drag_and_fresh_summary(
+        self,
+    ):
+        # High-drag TPMS (E_f = 9.61) blocked without override
+        high_drag_payload = _make_regime_external_payload(
+            target_pumping_power_w=0.15,
+            ref_id="straight_ch_20_d50",
+            ref_w_k=27.444,
+            tpms_id="diamond_p3_t00",
+            tpms_family="tpms_diamond",
+            tpms_w_k=44.010,
+            tpms_e_nu=0.60,
+            tpms_e_f=9.61,
+        )
+        blocked = cht_gate.evaluate_external_cht_results(
+            high_drag_payload, target_pumping_power_w=0.15
+        )
+        assert blocked["status"] == "BLOCKED"
+        assert blocked["evidence_tier"] is None
+        assert blocked["drag_screen_summary"]["drag_screen_verdict"] == "BLOCKED"
+        assert blocked["drag_screen_summary"]["blocked_candidates"] == [
+            "diamond_p3_t00"
+        ]
+
+        # With explicit override and fresh maps, external CHT records E_f verdict, drag ratio, and W_fresh
+        high_drag_payload[0]["fresh_map_temperatures_k"] = {
+            "fresh_outlet_edge_bot": 33.913,
+            "fresh_center_sharp": 31.200,
+        }
+        high_drag_payload[1]["fresh_map_temperatures_k"] = {
+            "fresh_outlet_edge_bot": 51.908,
+            "fresh_center_sharp": 48.500,
+        }
+        overridden = cht_gate.evaluate_external_cht_results(
+            high_drag_payload,
+            target_pumping_power_w=0.15,
+            allow_high_drag_tpms_override=True,
+        )
+        assert overridden["status"] == "COMPLETED"
+        assert overridden["evidence_tier"] == stage5_compare.EVIDENCE_TIER_CHT
+        assert (
+            overridden["drag_screen_summary"]["drag_screen_verdict"]
+            == "ALLOWED_WITH_OVERRIDE"
+        )
+        assert overridden["drag_screen_summary"]["override_applied"] is True
+        by_cid = {
+            c["candidate_id"]: c
+            for c in overridden["drag_screen_summary"]["candidates"]
+        }
+        assert by_cid["diamond_p3_t00"]["E_f"] == pytest.approx(9.61)
+        assert (
+            by_cid["diamond_p3_t00"]["drag_screen_verdict"]
+            == "OVERRIDDEN_HIGH_DRAG_TPMS"
+        )
+        assert by_cid["diamond_p3_t00"][
+            "W_reference_minus_candidate_k"
+        ] == pytest.approx(-16.566, abs=1e-2)
+        assert overridden["fresh_confirmation_summary"][
+            "reference_W_fresh_k"
+        ] == pytest.approx(33.913)
+        fresh_by_cid = {
+            c["candidate_id"]: c
+            for c in overridden["fresh_confirmation_summary"]["candidates"]
+        }
+        assert fresh_by_cid["diamond_p3_t00"]["W_fresh_k"] == pytest.approx(51.908)
+        assert fresh_by_cid["diamond_p3_t00"][
+            "W_fresh_reference_minus_candidate_k"
+        ] == pytest.approx(-17.995, abs=1e-2)
+
+
+class TestReynoldsRegimeTurbulenceSelectorAndGate:
+    """Verify Reynolds-regime turbulence selection, y+ enforcement, transitional audit, and docs alignment."""
+
+    @pytest.mark.parametrize(
+        "re_val,expected_regime,expected_model,expected_y_plus,expected_trans_req",
+        [
+            (500.0, "laminar", "laminar", None, False),
+            (1047.0, "laminar", "laminar", None, False),
+            (2099.9, "laminar", "laminar", None, False),
+            (2100.0, "transitional", "kOmegaSST", 1.0, True),
+            (2197.0, "transitional", "kOmegaSST", 1.0, True),
+            (3999.9, "transitional", "kOmegaSST", 1.0, True),
+            (4000.0, "turbulent", "kOmegaSST", 1.0, False),
+            (4713.0, "turbulent", "kOmegaSST", 1.0, False),
+        ],
+    )
+    def test_select_turbulence_model_regime_boundaries(
+        self,
+        re_val,
+        expected_regime,
+        expected_model,
+        expected_y_plus,
+        expected_trans_req,
+    ):
+        from stage4_cfd import openfoam_protocol
+
+        spec = openfoam_protocol.select_turbulence_model(re_val)
+        assert spec["estimated_reynolds_number"] == pytest.approx(re_val)
+        assert spec["flow_regime"] == expected_regime
+        assert spec["turbulence_model"] == expected_model
+        assert spec["max_wall_y_plus_target"] == expected_y_plus
+        assert spec["transitional_sensitivity_required"] is expected_trans_req
+
+    @pytest.mark.parametrize(
+        "bad_re", [-10.0, float("nan"), float("inf"), True, "2500"]
+    )
+    def test_select_turbulence_model_rejects_invalid_reynolds(self, bad_re):
+        from stage4_cfd import openfoam_protocol
+
+        with pytest.raises(ValueError, match="reynolds_number"):
+            openfoam_protocol.select_turbulence_model(bad_re)
+
+    def test_protocol_and_case_spec_assign_turbulence_metadata_and_replace_placeholder(
+        self,
+    ):
+        from stage4_cfd import openfoam_protocol
+
+        default_proto = openfoam_protocol.build_openfoam_cht_protocol(
+            include_high_power_0p50w=True
+        )
+        assert (
+            default_proto["regions"]["fluid"]["turbulence_model"]
+            == "reynolds_regime_selected"
+        )
+
+        proto = openfoam_protocol.build_openfoam_cht_protocol(
+            include_high_power_0p50w=True,
+            candidates=("straight_ch_20_d50", "straight_ch_10_d50", "diamond_p3_t00"),
+        )
+        fluid_cfg = proto["regions"]["fluid"]
+        assert fluid_cfg["turbulence_model"] != "laminar_or_kOmegaSST_lowRe"
+        assert fluid_cfg["turbulence_model"] == "reynolds_regime_selected"
+        rule = fluid_cfg["turbulence_selection_rule"]
+        assert rule["laminar_max_re_exclusive"] == 2100.0
+        assert rule["transitional_re_range"] == [2100.0, 4000.0]
+        assert rule["turbulent_min_re_inclusive"] == 4000.0
+        assert rule["max_wall_y_plus_turbulent"] == 1.0
+
+        # Check nominal 0.15 W per-candidate specs in protocol manifest
+        nom_specs = proto["regimes"]["nominal_0p15w"]["candidate_turbulence_specs"]
+        assert nom_specs["straight_ch_10_d50"]["turbulence_model"] == "kOmegaSST"
+        assert nom_specs["straight_ch_10_d50"]["max_wall_y_plus_target"] == 1.0
+        assert (
+            nom_specs["straight_ch_10_d50"]["transitional_sensitivity_required"]
+            is False
+        )
+        assert nom_specs["straight_ch_10_d50"]["estimated_reynolds_number"] >= 4000.0
+
+        assert nom_specs["diamond_p3_t00"]["turbulence_model"] == "laminar"
+        assert nom_specs["diamond_p3_t00"]["max_wall_y_plus_target"] is None
+        assert nom_specs["diamond_p3_t00"]["transitional_sensitivity_required"] is False
+        assert nom_specs["diamond_p3_t00"]["estimated_reynolds_number"] < 2100.0
+
+        assert nom_specs["straight_ch_20_d50"]["turbulence_model"] == "kOmegaSST"
+        assert nom_specs["straight_ch_20_d50"]["max_wall_y_plus_target"] == 1.0
+        assert (
+            nom_specs["straight_ch_20_d50"]["transitional_sensitivity_required"] is True
+        )
+        assert (
+            2100.0
+            <= nom_specs["straight_ch_20_d50"]["estimated_reynolds_number"]
+            < 4000.0
+        )
+
+        # Check generate_openfoam_case_spec matches manifest rules
+        spec_10ch = openfoam_protocol.generate_openfoam_case_spec(
+            "straight_ch_10_d50", 0.15, "unseen_downstream_strip", grid_level="fine"
+        )
+        assert spec_10ch["turbulence_model"] == "kOmegaSST"
+        assert spec_10ch["max_wall_y_plus_target"] == 1.0
+        assert spec_10ch["transitional_sensitivity_required"] is False
+        assert spec_10ch["estimated_reynolds_number"] >= 4000.0
+
+        spec_diamond = openfoam_protocol.generate_openfoam_case_spec(
+            "diamond_p3_t00", 0.15, "unseen_downstream_strip", grid_level="fine"
+        )
+        assert spec_diamond["turbulence_model"] == "laminar"
+        assert spec_diamond["max_wall_y_plus_target"] is None
+        assert spec_diamond["transitional_sensitivity_required"] is False
+        assert spec_diamond["estimated_reynolds_number"] < 2100.0
+
+        spec_trans = openfoam_protocol.generate_openfoam_case_spec(
+            "straight_ch_20_d50", 0.15, "unseen_downstream_strip", grid_level="fine"
+        )
+        assert spec_trans["turbulence_model"] == "kOmegaSST"
+        assert spec_trans["max_wall_y_plus_target"] == 1.0
+        assert spec_trans["transitional_sensitivity_required"] is True
+
+        # Custom estimated_reynolds_number override
+        spec_override = openfoam_protocol.generate_openfoam_case_spec(
+            "diamond_p3_t00",
+            0.15,
+            "unseen_downstream_strip",
+            estimated_reynolds_number=2500.0,
+        )
+        assert spec_override["turbulence_model"] == "kOmegaSST"
+        assert spec_override["transitional_sensitivity_required"] is True
+        assert spec_override["max_wall_y_plus_target"] == 1.0
+
+    def test_validate_external_cht_candidate_rejects_laminar_on_turbulent_and_high_y_plus(
+        self,
+    ):
+        payload = make_valid_openfoam_cht_payload()
+        cand_10ch = dict(payload[0])
+        cand_10ch["candidate_id"] = "straight_ch_10_d50"
+        cand_10ch["provenance"] = dict(payload[0]["provenance"])
+        cand_10ch["provenance"]["reynolds_number"] = 4713.0
+        cand_10ch["provenance"]["turbulence_model"] = "laminar"
+        cand_10ch["provenance"].pop("max_wall_y_plus", None)
+
+        with pytest.raises(
+            ValueError,
+            match="turbulence_model='laminar' is rejected for turbulent flow",
+        ):
+            cht_gate.validate_external_cht_candidate(cand_10ch)
+
+        # Even attaching a transitional_sensitivity_delta cannot bypass Re >= 4000 rejection
+        cand_10ch["provenance"]["transitional_sensitivity_delta"] = {
+            "comparison_turbulence_model": "kOmegaSST",
+            "delta_W_unseen_k": 0.1,
+            "delta_dp_pct": 0.2,
+        }
+        with pytest.raises(
+            ValueError,
+            match="turbulence_model='laminar' is rejected for turbulent flow",
+        ):
+            cht_gate.validate_external_cht_candidate(cand_10ch)
+
+        # kOmegaSST with max_wall_y_plus > 1.0 must fail closed
+        cand_bad_y = dict(payload[0])
+        cand_bad_y["candidate_id"] = "straight_ch_10_d50"
+        cand_bad_y["provenance"] = dict(payload[0]["provenance"])
+        cand_bad_y["provenance"]["reynolds_number"] = 4713.0
+        cand_bad_y["provenance"]["turbulence_model"] = "kOmegaSST"
+        cand_bad_y["provenance"]["max_wall_y_plus"] = 1.45
+        with pytest.raises(ValueError, match="max_wall_y_plus"):
+            cht_gate.validate_external_cht_candidate(cand_bad_y)
+
+        # kOmegaSST missing max_wall_y_plus must fail closed
+        cand_miss_y = dict(cand_bad_y)
+        cand_miss_y["provenance"] = dict(cand_bad_y["provenance"])
+        cand_miss_y["provenance"].pop("max_wall_y_plus")
+        with pytest.raises(ValueError, match="max_wall_y_plus"):
+            cht_gate.validate_external_cht_candidate(cand_miss_y)
+
+    def test_validate_external_cht_candidate_transitional_sensitivity_rules(self):
+        payload = make_valid_openfoam_cht_payload()
+        cand_trans = dict(payload[0])
+        cand_trans["candidate_id"] = "straight_ch_20_d50"
+        cand_trans["provenance"] = dict(payload[0]["provenance"])
+        cand_trans["provenance"]["reynolds_number"] = 2197.0
+        cand_trans["provenance"]["turbulence_model"] = "laminar"
+        cand_trans["provenance"].pop("max_wall_y_plus", None)
+
+        # Rejected without transitional_sensitivity_delta
+        with pytest.raises(ValueError, match="transitional_sensitivity_delta"):
+            cht_gate.validate_external_cht_candidate(cand_trans)
+
+        # Rejected when delta_W_unseen_k exceeds tolerance
+        cand_trans_bad_w = dict(cand_trans)
+        cand_trans_bad_w["provenance"] = dict(
+            cand_trans["provenance"],
+            transitional_sensitivity_delta={
+                "comparison_turbulence_model": "kOmegaSST",
+                "delta_W_unseen_k": -5.5,
+                "delta_dp_pct": 1.0,
+            },
+        )
+        with pytest.raises(ValueError, match="delta_W_unseen_k"):
+            cht_gate.validate_external_cht_candidate(cand_trans_bad_w)
+
+        # Rejected when comparison_turbulence_model is not kOmegaSST
+        cand_trans_bad_model = dict(cand_trans)
+        cand_trans_bad_model["provenance"] = dict(
+            cand_trans["provenance"],
+            transitional_sensitivity_delta={
+                "comparison_turbulence_model": "laminar",
+                "delta_W_unseen_k": 0.2,
+                "delta_dp_pct": 0.3,
+            },
+        )
+        with pytest.raises(ValueError, match="comparison_turbulence_model"):
+            cht_gate.validate_external_cht_candidate(cand_trans_bad_model)
+
+        # Accepted with valid transitional_sensitivity_delta
+        cand_trans_ok = dict(cand_trans)
+        cand_trans_ok["provenance"] = dict(
+            cand_trans["provenance"],
+            transitional_sensitivity_delta={
+                "comparison_turbulence_model": "kOmegaSST",
+                "delta_W_unseen_k": -0.35,
+                "delta_dp_pct": 0.85,
+                "max_wall_y_plus": 0.82,
+            },
+        )
+        rec = cht_gate.validate_external_cht_candidate(cand_trans_ok)
+        assert rec["provenance"]["turbulence_model"] == "laminar"
+        assert rec["provenance"]["reynolds_number"] == pytest.approx(2197.0)
+        assert rec["provenance"]["transitional_sensitivity_delta"][
+            "delta_W_unseen_k"
+        ] == pytest.approx(-0.35)
+
+    def test_validate_external_cht_candidate_accepts_compliant_records_and_persists_provenance(
+        self,
+    ):
+        payload = make_valid_openfoam_cht_payload()
+
+        # Compliant kOmegaSST record
+        cand_turb = dict(payload[0])
+        cand_turb["candidate_id"] = "straight_ch_10_d50"
+        cand_turb["provenance"] = dict(payload[0]["provenance"])
+        cand_turb["provenance"]["reynolds_number"] = 4713.0
+        cand_turb["provenance"]["turbulence_model"] = "kOmegaSST"
+        cand_turb["provenance"]["max_wall_y_plus"] = 0.88
+        rec_turb = cht_gate.validate_external_cht_candidate(cand_turb)
+        assert rec_turb["provenance"]["turbulence_model"] == "kOmegaSST"
+        assert rec_turb["provenance"]["reynolds_number"] == pytest.approx(4713.0)
+        assert rec_turb["provenance"]["max_wall_y_plus"] == pytest.approx(0.88)
+
+        # Compliant laminar record (Re < 2100)
+        rec_lam = cht_gate.validate_external_cht_candidate(payload[1])
+        assert rec_lam["provenance"]["turbulence_model"] == "laminar"
+        assert rec_lam["provenance"]["reynolds_number"] == pytest.approx(1047.0)
+        assert rec_lam["provenance"]["max_wall_y_plus"] is None
+
+    @pytest.mark.parametrize(
+        "mutator,expected_msg",
+        [
+            (lambda p: p.pop("turbulence_model"), "turbulence_model"),
+            (
+                lambda p: p.__setitem__(
+                    "turbulence_model", "laminar_or_kOmegaSST_lowRe"
+                ),
+                "turbulence_model",
+            ),
+            (lambda p: p.pop("reynolds_number"), "reynolds_number"),
+            (lambda p: p.__setitem__("reynolds_number", 0.0), "reynolds_number"),
+            (
+                lambda p: p.__setitem__("reynolds_number", float("nan")),
+                "reynolds_number",
+            ),
+        ],
+    )
+    def test_validate_external_cht_candidate_rejects_missing_or_invalid_turbulence_fields(
+        self, mutator, expected_msg
+    ):
+        payload = make_valid_openfoam_cht_payload()
+        cand = dict(payload[1])
+        cand["provenance"] = dict(payload[1]["provenance"])
+        mutator(cand["provenance"])
+        with pytest.raises(ValueError, match=expected_msg):
+            cht_gate.validate_external_cht_candidate(cand)
+
+    def test_protocol_doc_and_docstring_lock_straight_ch_20_baseline_and_turbulence_rules(
+        self,
+    ):
+        from pathlib import Path
+
+        doc_path = (
+            Path(__file__).resolve().parent.parent
+            / "docs"
+            / "openfoam_cht_falsification_protocol.md"
+        )
+        doc_text = doc_path.read_text(encoding="utf-8")
+        assert "Nominal power (`P_pump = 0.15 W`): `straight_ch_20_d50`" in doc_text
+        assert "Re < 2100" in doc_text
+        assert "2100 <= Re < 4000" in doc_text
+        assert "Re >= 4000" in doc_text
+        assert "y+ <= 1.0" in doc_text
+
+        docstring = cht_gate._resolve_reference_candidate_id.__doc__ or ""
+        assert "straight_ch_20_d50" in docstring
+        assert "straight_ch_10_d50" not in docstring

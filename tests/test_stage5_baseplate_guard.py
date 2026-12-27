@@ -427,8 +427,17 @@ class TestSolidBaseplatePrepend:
             c: np.pad(
                 sim4["velocity"][c], pad_width, mode="constant", constant_values=0.0
             )
-            for c in ("vx", "vy", "vz")
+            for c in ("vx", "vy", "vz", "vx_f", "vy_f", "vz_f")
+            if c in sim4["velocity"]
         }
+        for c in ("vz_in", "vz_out"):
+            if c in sim4["velocity"]:
+                vel_manual[c] = np.pad(
+                    sim4["velocity"][c],
+                    (pad_width[0], pad_width[1]),
+                    mode="constant",
+                    constant_values=0.0,
+                )
         bc_manual = s5_bc.get_matched_thermal_boundary_conditions(heat_flux_w_m2=1e6)
         bc_manual["k_solid_w_m_k"] = 385.0
         res_manual = s5_solver.solve_thermal_field(

@@ -198,6 +198,152 @@ def _extract_heatmap_suite_signature(
     return None
 
 
+def _extract_pressure_cap_status(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract normalized pressure-cap feasibility status from a Stage 5 result dict."""
+    prov = (
+        result.get("provenance", {})
+        if isinstance(result.get("provenance"), dict)
+        else {}
+    )
+    s4_src = (
+        prov.get("stage4_source", {})
+        if isinstance(prov.get("stage4_source"), dict)
+        else {}
+    )
+    s4_prov = (
+        s4_src.get("provenance", {})
+        if isinstance(s4_src.get("provenance"), dict)
+        else {}
+    )
+    s4_sim = (
+        s4_prov.get("simulation", {})
+        if isinstance(s4_prov.get("simulation"), dict)
+        else {}
+    )
+    s4_scaling = (
+        s4_sim.get("pumping_power_scaling", {})
+        if isinstance(s4_sim.get("pumping_power_scaling"), dict)
+        else {}
+    )
+    s4_bc = (
+        s4_sim.get("boundary_conditions", {})
+        if isinstance(s4_sim.get("boundary_conditions"), dict)
+        else {}
+    )
+
+    metrics = (
+        result.get("metrics", {}) if isinstance(result.get("metrics"), dict) else {}
+    )
+    met_si = (
+        metrics.get("solver_info", {})
+        if isinstance(metrics.get("solver_info"), dict)
+        else {}
+    )
+    flow_q = (
+        metrics.get("flow_simulated_quantities", {})
+        if isinstance(metrics.get("flow_simulated_quantities"), dict)
+        else {}
+    )
+    dp_dict = (
+        flow_q.get("pressure_drop", {})
+        if isinstance(flow_q.get("pressure_drop"), dict)
+        else {}
+    )
+    bc = (
+        result.get("boundary_conditions", {})
+        if isinstance(result.get("boundary_conditions"), dict)
+        else {}
+    )
+
+    # Measured uncapped pressure drop (Pa)
+    dp_pa = None
+    for val in (
+        result.get("pressure_drop_pa"),
+        dp_dict.get("pressure_drop_pa"),
+        s4_scaling.get("scaled_pressure_drop_pa"),
+    ):
+        if val is not None:
+            dp_pa = _coerce_float(val)
+            break
+
+    # Max pressure drop cap (Pa)
+    max_dp = None
+    for val in (
+        result.get("max_pressure_drop_pa"),
+        s4_src.get("max_pressure_drop_pa"),
+        met_si.get("max_pressure_drop_pa"),
+        dp_dict.get("max_pressure_drop_pa"),
+        s4_scaling.get("max_pressure_drop_pa"),
+        s4_bc.get("max_pressure_drop_pa"),
+        bc.get("max_pressure_drop_pa"),
+    ):
+        if val is not None:
+            max_dp = _coerce_float(val)
+            break
+
+    raw_exceeds = None
+    for val in (
+        result.get("exceeds_max_pressure_drop"),
+        s4_src.get("exceeds_max_pressure_drop"),
+        met_si.get("exceeds_max_pressure_drop"),
+        dp_dict.get("exceeds_max_pressure_drop"),
+        s4_scaling.get("exceeds_max_pressure_drop"),
+    ):
+        if val is not None:
+            raw_exceeds = bool(val)
+            break
+
+    raw_feasible = None
+    for val in (
+        result.get("pressure_cap_feasible"),
+        s4_src.get("pressure_cap_feasible"),
+        met_si.get("pressure_cap_feasible"),
+        dp_dict.get("pressure_cap_feasible"),
+        s4_scaling.get("pressure_cap_feasible"),
+    ):
+        if val is not None:
+            raw_feasible = bool(val)
+            break
+
+    computed_exceeds = (
+        is_finite_number(max_dp)
+        and is_finite_number(dp_pa)
+        and float(dp_pa) > float(max_dp)
+    )
+    exceeds = bool((raw_exceeds is True) or (raw_feasible is False) or computed_exceeds)
+    feasible = not exceeds
+
+    return {
+        "pressure_drop_pa": dp_pa,
+        "max_pressure_drop_pa": max_dp,
+        "exceeds_max_pressure_drop": exceeds,
+        "pressure_cap_feasible": feasible,
+    }
+
+
+def _build_infeasible_record(
+    result: Dict[str, Any], cap_status: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Create a normalized infeasible candidate report entry."""
+    dp_pa = cap_status.get("pressure_drop_pa")
+    max_dp = cap_status.get("max_pressure_drop_pa")
+    if is_finite_number(dp_pa) and is_finite_number(max_dp):
+        reason = (
+            f"Uncapped pressure drop {float(dp_pa):.2f} Pa exceeds "
+            f"max_pressure_drop_pa ceiling {float(max_dp):.2f} Pa"
+        )
+    else:
+        reason = "Flagged pressure_cap_feasible=False / exceeds_max_pressure_drop=True"
+    return {
+        "candidate_id": result.get("candidate_id", "unknown"),
+        "pressure_drop_pa": float(dp_pa) if is_finite_number(dp_pa) else dp_pa,
+        "max_pressure_drop_pa": float(max_dp) if is_finite_number(max_dp) else max_dp,
+        "exceeds_max_pressure_drop": True,
+        "pressure_cap_feasible": False,
+        "reason": reason,
+    }
+
+
 def verify_comparison_preconditions(
     results: List[Dict[str, Any]], pumping_power_rel_tol: float = 0.005
 ) -> Dict[str, Any]:
@@ -209,16 +355,39 @@ def verify_comparison_preconditions(
        measured pumping power matches target within ``pumping_power_rel_tol``
        when equal-pumping-power mode is active).
     3. Matching locked heat map suite ID, checksum hash, and evaluated splits.
+    4. Matching ``max_pressure_drop_pa`` ceilings across compared candidates
+       and at least one pressure-cap feasible candidate remaining.
 
     Returns:
         Dictionary with ``passed`` (bool) and ``errors`` (list of strings)
     """
-    if len(results) < 2:
+    if not results:
         return {"passed": True, "errors": []}
 
-    from . import boundary_conditions
-
     errors: List[str] = []
+
+    # Pressure-cap feasibility and ceiling validity (applies even for 1 candidate)
+    cap_statuses = [_extract_pressure_cap_status(r) for r in results]
+    for r, st in zip(results, cap_statuses):
+        cap = st["max_pressure_drop_pa"]
+        if cap is not None and (not is_finite_number(cap) or float(cap) <= 0.0):
+            errors.append(
+                f"Invalid max_pressure_drop_pa ceiling for {r.get('candidate_id')}: {cap!r}"
+            )
+
+    if not any(st["pressure_cap_feasible"] for st in cap_statuses):
+        errors.append(
+            "Zero feasible candidates remain: all compared candidates exceed "
+            "the max_pressure_drop_pa cap"
+        )
+
+    if len(results) < 2:
+        return {
+            "passed": len(errors) == 0,
+            "errors": errors,
+        }
+
+    from . import boundary_conditions
 
     # 1. Thermal boundary conditions match
     bc_ref = results[0].get("boundary_conditions", {})
@@ -289,6 +458,26 @@ def verify_comparison_preconditions(
             errors.append(
                 f"Mismatched heat map suites across compared candidates: {signatures}"
             )
+
+    # 4. Pressure-drop ceiling (max_pressure_drop_pa) consistency
+    caps = [st["max_pressure_drop_pa"] for st in cap_statuses]
+    if any(c is not None for c in caps):
+        if any(c is None for c in caps):
+            errors.append(
+                "Mismatched max_pressure_drop_pa ceilings: some candidates specify "
+                "max_pressure_drop_pa while others do not"
+            )
+        elif all(is_finite_number(c) and float(c) > 0.0 for c in caps):
+            ref_cap = float(caps[0])
+            for r, cap in zip(results[1:], caps[1:]):
+                cap_f = float(cap)
+                if abs(cap_f - ref_cap) > 1e-9 * max(abs(ref_cap), 1.0):
+                    errors.append(
+                        f"Mismatched max_pressure_drop_pa ceilings: "
+                        f"{results[0].get('candidate_id')}={ref_cap} Pa vs "
+                        f"{r.get('candidate_id')}={cap_f} Pa"
+                    )
+                    break
 
     return {
         "passed": len(errors) == 0,
@@ -1244,10 +1433,16 @@ def _get_split_W(result: Dict[str, Any], split: str) -> float:
 
 
 def rank_candidates_by_thermal_performance(
-    results: List[Dict[str, Any]], split: Optional[str] = None
+    results: List[Dict[str, Any]],
+    split: Optional[str] = None,
+    exclude_infeasible: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Rank candidates by thermal performance.
+
+    By default (``exclude_infeasible=True``), candidates with
+    ``exceeds_max_pressure_drop=True`` or ``pressure_cap_feasible=False`` are
+    excluded from the ranking.
 
     When ``split`` is specified (e.g., ``'dev'`` or ``'held_out'``), or when all
     results contain locked shifting-hotspot evaluations (defaulting to ``'dev'``),
@@ -1261,10 +1456,22 @@ def rank_candidates_by_thermal_performance(
     Args:
         results: List of candidate result dictionaries
         split: Optional hotspot split name ('dev' or 'held_out')
+        exclude_infeasible: If True (default), exclude pressure-cap infeasible candidates
 
     Returns:
         Sorted list (best to worst)
     """
+    if exclude_infeasible:
+        eligible = [
+            r
+            for r in results
+            if _extract_pressure_cap_status(r)["pressure_cap_feasible"]
+        ]
+    else:
+        eligible = list(results)
+
+    if not eligible:
+        return []
 
     def get_thermal_resistance(result):
         metrics = result.get("metrics", {})
@@ -1278,24 +1485,24 @@ def rank_candidates_by_thermal_performance(
         temp_stats = thermal_sim.get("temperature_statistics", {})
         return temp_stats.get("T_max_c", float("inf"))
 
-    has_hotspot = bool(results) and all(
+    has_hotspot = bool(eligible) and all(
         isinstance(r.get("hotspot_evaluation"), dict)
         and bool(r["hotspot_evaluation"].get("splits"))
-        for r in results
+        for r in eligible
     )
 
     active_split = split
     if active_split is None and has_hotspot:
         # Default to 'dev' split for candidate selection to avoid overfitting to held_out
-        if all("dev" in r["hotspot_evaluation"]["splits"] for r in results):
+        if all("dev" in r["hotspot_evaluation"]["splits"] for r in eligible):
             active_split = "dev"
         else:
-            first_splits = list(results[0]["hotspot_evaluation"]["splits"].keys())
+            first_splits = list(eligible[0]["hotspot_evaluation"]["splits"].keys())
             active_split = first_splits[0] if first_splits else None
 
     if active_split is not None:
         return sorted(
-            results,
+            eligible,
             key=lambda r: (
                 _get_split_W(r, active_split),
                 get_thermal_resistance(r),
@@ -1305,7 +1512,7 @@ def rank_candidates_by_thermal_performance(
 
     # Legacy single-case ranking: sort by thermal resistance, then peak temperature
     return sorted(
-        results, key=lambda r: (get_thermal_resistance(r), get_peak_temperature(r))
+        eligible, key=lambda r: (get_thermal_resistance(r), get_peak_temperature(r))
     )
 
 
@@ -1313,39 +1520,132 @@ def compute_comparison_metrics(
     results: List[Dict[str, Any]],
     fail_closed: bool = True,
     pumping_power_rel_tol: float = 0.005,
+    infeasible_candidates: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
-    Compute comparison metrics across candidates.
+    Compute comparison metrics across feasible candidates.
 
     Fails closed (raises ``ValueError``) when ``fail_closed=True`` and compared
-    candidates differ in target pumping power, thermal BCs, or heat map suites.
+    candidates differ in target pumping power, thermal BCs, heat map suites, or
+    ``max_pressure_drop_pa`` ceilings, or when zero feasible candidates remain.
+
+    Infeasible candidates (``exceeds_max_pressure_drop=True`` or
+    ``pressure_cap_feasible=False``) are excluded from ``best_candidate``
+    selection and feasible statistics, and recorded separately under
+    ``infeasible_candidates``.
 
     Args:
         results: List of candidate result dictionaries
         fail_closed: Whether to raise ValueError on precondition mismatch
         pumping_power_rel_tol: Relative tolerance for pumping power verification
+        infeasible_candidates: Optional pre-excluded infeasible candidate records
+            (e.g., filtered during Stage 4 loading in ``cli.py``)
 
     Returns:
         Comparison metrics dictionary
     """
     if not results:
+        if fail_closed and infeasible_candidates:
+            raise ValueError(
+                "Stage 5 comparison failed closed: Zero feasible candidates remain "
+                "(all candidates exceeded the max_pressure_drop_pa cap)"
+            )
         return {}
 
     preconditions = verify_comparison_preconditions(
         results, pumping_power_rel_tol=pumping_power_rel_tol
     )
+
+    # Also verify cap ceiling consistency against any pre-excluded infeasible candidates
+    if infeasible_candidates:
+        result_caps = [
+            _extract_pressure_cap_status(r)["max_pressure_drop_pa"] for r in results
+        ]
+        extra_caps = [
+            _coerce_float(ic.get("max_pressure_drop_pa"))
+            for ic in infeasible_candidates
+            if isinstance(ic, dict)
+        ]
+        all_caps = result_caps + extra_caps
+        if any(c is not None for c in all_caps):
+            if any(c is None for c in all_caps):
+                preconditions["passed"] = False
+                preconditions["errors"].append(
+                    "Mismatched max_pressure_drop_pa ceilings across feasible and infeasible candidates"
+                )
+            elif all(is_finite_number(c) and float(c) > 0.0 for c in all_caps):
+                ref_cap = float(all_caps[0])
+                for cap in all_caps[1:]:
+                    if abs(float(cap) - ref_cap) > 1e-9 * max(abs(ref_cap), 1.0):
+                        preconditions["passed"] = False
+                        preconditions["errors"].append(
+                            f"Mismatched max_pressure_drop_pa ceilings across feasible and infeasible candidates: "
+                            f"{ref_cap} Pa vs {float(cap)} Pa"
+                        )
+                        break
+
     if fail_closed and not preconditions["passed"]:
         raise ValueError(
             "Stage 5 comparison failed closed due to mismatched conditions: "
             + "; ".join(preconditions["errors"])
         )
 
-    # Extract thermal resistances
+    # Partition candidates into feasible vs infeasible
+    feasible_results: List[Dict[str, Any]] = []
+    excluded_by_id: Dict[str, Dict[str, Any]] = {}
+    if infeasible_candidates:
+        for ic in infeasible_candidates:
+            if isinstance(ic, dict) and ic.get("candidate_id"):
+                excluded_by_id[ic["candidate_id"]] = dict(ic)
+
+    max_dp_cap: Optional[float] = None
+    for result in results:
+        cap_status = _extract_pressure_cap_status(result)
+        if max_dp_cap is None and is_finite_number(cap_status["max_pressure_drop_pa"]):
+            max_dp_cap = float(cap_status["max_pressure_drop_pa"])
+        if cap_status["pressure_cap_feasible"]:
+            feasible_results.append(result)
+        else:
+            cid = result.get("candidate_id", "unknown")
+            excluded_by_id[cid] = _build_infeasible_record(result, cap_status)
+
+    excluded_list = list(excluded_by_id.values())
+
+    if not feasible_results:
+        return {
+            "n_candidates": 0,
+            "n_feasible_candidates": 0,
+            "n_infeasible_candidates": len(excluded_list),
+            "candidate_ids": [],
+            "max_pressure_drop_pa": max_dp_cap,
+            "preconditions_verified": preconditions["passed"],
+            "infeasible_candidates": excluded_list,
+            "thermal_resistance": {
+                "values_k_w": [],
+                "best_k_w": None,
+                "worst_k_w": None,
+                "mean_k_w": None,
+                "std_k_w": None,
+                "range_k_w": None,
+                "best_candidate": None,
+            },
+            "peak_temperature": {
+                "values_c": [],
+                "lowest_c": None,
+                "highest_c": None,
+                "mean_c": None,
+                "std_c": None,
+                "range_c": None,
+                "best_candidate": None,
+            },
+        }
+
+    # Extract thermal resistances strictly over feasible candidates
     R_th_list = []
     T_max_list = []
     candidate_ids = []
 
-    for result in results:
+    for result in feasible_results:
         candidate_ids.append(result["candidate_id"])
 
         metrics = result.get("metrics", {})
@@ -1360,11 +1660,15 @@ def compute_comparison_metrics(
     R_th_arr = np.array(R_th_list)
     T_max_arr = np.array(T_max_list)
 
-    # Compute statistics
+    # Compute statistics over feasible candidates only
     comparison: Dict[str, Any] = {
-        "n_candidates": len(results),
+        "n_candidates": len(feasible_results),
+        "n_feasible_candidates": len(feasible_results),
+        "n_infeasible_candidates": len(excluded_list),
         "candidate_ids": candidate_ids,
+        "max_pressure_drop_pa": max_dp_cap,
         "preconditions_verified": preconditions["passed"],
+        "infeasible_candidates": excluded_list,
         "thermal_resistance": {
             "values_k_w": R_th_list,
             "best_k_w": float(np.min(R_th_arr)),
@@ -1386,15 +1690,15 @@ def compute_comparison_metrics(
     }
 
     # Include per-split worst-case peak temperature rise W if hotspot evaluations present
-    if all(isinstance(r.get("hotspot_evaluation"), dict) for r in results):
-        hs_ref = results[0]["hotspot_evaluation"]
+    if all(isinstance(r.get("hotspot_evaluation"), dict) for r in feasible_results):
+        hs_ref = feasible_results[0]["hotspot_evaluation"]
         split_names = list(hs_ref.get("splits", {}).keys())
         hotspot_splits: Dict[str, Any] = {}
         for split_name in split_names:
-            W_vals = [_get_split_W(r, split_name) for r in results]
+            W_vals = [_get_split_W(r, split_name) for r in feasible_results]
             W_arr = np.array(W_vals, dtype=float)
             ranked_split = rank_candidates_by_thermal_performance(
-                results, split=split_name
+                feasible_results, split=split_name, exclude_infeasible=False
             )
             hotspot_splits[split_name] = {
                 "metric": "W = max_m (T_peak(m) - T_inlet)",
@@ -1527,6 +1831,22 @@ def generate_comparison_summary(
         )
 
     lines.append("")
+
+    infeasible = comparison.get("infeasible_candidates") or []
+    if infeasible:
+        lines.append("## Infeasible Candidates (Excluded from Ranking)\n")
+        lines.append("| Candidate | Uncapped ΔP (Pa) | Cap (Pa) | Reason |")
+        lines.append("|-----------|------------------|----------|--------|")
+        for ic in infeasible:
+            dp_val = ic.get("pressure_drop_pa")
+            cap_val = ic.get("max_pressure_drop_pa")
+            dp_str = f"{float(dp_val):.2f}" if is_finite_number(dp_val) else "N/A"
+            cap_str = f"{float(cap_val):.2f}" if is_finite_number(cap_val) else "N/A"
+            reason = ic.get("reason", "Exceeds max_pressure_drop_pa cap")
+            lines.append(
+                f"| {ic.get('candidate_id', 'unknown')} | {dp_str} | {cap_str} | {reason} |"
+            )
+        lines.append("")
     lines.append("## Quantity Labeling\n")
     lines.append("- **SIMULATED**: Thermal quantities from Stage 5 thermal solver")
     lines.append("- **FLOW_SIMULATED**: Flow quantities from Stage 4 flow solver")

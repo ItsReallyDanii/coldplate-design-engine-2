@@ -2,13 +2,13 @@
 I/O utilities for Stage 4 simulation results.
 """
 
-import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
 import numpy as np
 
+from common.io import save_json, save_text
 from common.path_safety import safe_child_dir
 
 
@@ -32,8 +32,7 @@ def save_candidate_results(
 
     # Save metrics as JSON
     metrics_path = candidate_dir / "metrics.json"
-    with open(metrics_path, "w") as f:
-        json.dump(result["metrics"], f, indent=2)
+    save_json(result["metrics"], metrics_path, log_label=None, create_parent=False)
 
     # Save solver info
     solver_info = {
@@ -51,20 +50,25 @@ def save_candidate_results(
         ),
     }
     solver_path = candidate_dir / "solver_info.json"
-    with open(solver_path, "w") as f:
-        json.dump(solver_info, f, indent=2)
+    save_json(solver_info, solver_path, log_label=None, create_parent=False)
 
     # Save pressure field (optional, can be large)
     pressure = result["simulation_result"]["pressure"]
     pressure_path = candidate_dir / "pressure_field.npy"
     np.save(pressure_path, pressure)
 
-    # Save velocity field (optional)
+    # Save velocity field (cell-centered plus optional staggered Darcy face velocities)
     velocity = result["simulation_result"]["velocity"]
     velocity_path = candidate_dir / "velocity_field.npz"
-    np.savez_compressed(
-        velocity_path, vx=velocity["vx"], vy=velocity["vy"], vz=velocity["vz"]
-    )
+    velocity_arrays = {
+        "vx": velocity["vx"],
+        "vy": velocity["vy"],
+        "vz": velocity["vz"],
+    }
+    for face_key in ("vx_f", "vy_f", "vz_f", "vz_in", "vz_out"):
+        if face_key in velocity and velocity[face_key] is not None:
+            velocity_arrays[face_key] = velocity[face_key]
+    np.savez_compressed(velocity_path, **velocity_arrays)
 
     return {
         "metrics": str(metrics_path),
@@ -102,8 +106,7 @@ def save_run_manifest(
     }
 
     manifest_path = output_dir / "run_manifest.json"
-    with open(manifest_path, "w") as f:
-        json.dump(manifest, f, indent=2)
+    save_json(manifest, manifest_path, log_label=None, create_parent=False)
 
     return manifest_path
 
@@ -132,13 +135,11 @@ def save_comparison_results(
         "matched_conditions": matched_conditions,
     }
     comparison_path = output_dir / "comparison.json"
-    with open(comparison_path, "w") as f:
-        json.dump(comparison_data, f, indent=2)
+    save_json(comparison_data, comparison_path, log_label=None, create_parent=False)
 
     # Save summary markdown
     summary_path = output_dir / "comparison_summary.md"
-    with open(summary_path, "w") as f:
-        f.write(summary_text)
+    save_text(summary_text, summary_path, log_label=None, create_parent=False)
 
     return {"comparison_json": str(comparison_path), "summary_md": str(summary_path)}
 
@@ -161,6 +162,17 @@ def save_stage4_summary(output_dir: Path, results: List[Dict[str, Any]]) -> Path
         dp_val = sim_q["pressure_drop"]["pressure_drop_pa"]
         q_val = sim_q["flow_rate"]["flow_rate_m3_s"]
         pp_val = sim_q.get("pumping_power", {}).get("pumping_power_w", dp_val * q_val)
+        scaling = r["simulation_result"].get("pumping_power_scaling") or {}
+        max_dp_pa = scaling.get("max_pressure_drop_pa")
+        exceeds_max_dp = bool(
+            scaling.get(
+                "exceeds_max_pressure_drop",
+                max_dp_pa is not None and dp_val > float(max_dp_pa),
+            )
+        )
+        pressure_cap_feasible = bool(
+            scaling.get("pressure_cap_feasible", not exceeds_max_dp)
+        )
         candidate_summary = {
             "candidate_id": r["candidate_id"],
             "converged": r["simulation_result"]["converged"],
@@ -172,11 +184,13 @@ def save_stage4_summary(output_dir: Path, results: List[Dict[str, Any]]) -> Path
                 "hydraulic_resistance_pa_s_m3"
             ],
             "porosity": r["metrics"]["geometric_quantities"]["porosity"],
+            "max_pressure_drop_pa": max_dp_pa,
+            "exceeds_max_pressure_drop": exceeds_max_dp,
+            "pressure_cap_feasible": pressure_cap_feasible,
         }
         summary["candidates"].append(candidate_summary)
 
     summary_path = output_dir / "stage4_summary.json"
-    with open(summary_path, "w") as f:
-        json.dump(summary, f, indent=2)
+    save_json(summary, summary_path, log_label=None, create_parent=False)
 
     return summary_path
