@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from common.path_safety import validate_candidate_id
+from common.path_safety import resolve_confined_path, validate_candidate_id
 
 
 def load_stage3_summary(stage3_dir: Path) -> Dict[str, Any]:
@@ -21,7 +21,8 @@ def load_stage3_summary(stage3_dir: Path) -> Dict[str, Any]:
     Returns:
         Dictionary containing summary data with provenance_records
     """
-    summary_path = stage3_dir / "summary.json"
+    stage3_root = Path(stage3_dir).resolve(strict=False)
+    summary_path = resolve_confined_path(stage3_root / "summary.json", stage3_root)
     if not summary_path.exists():
         raise FileNotFoundError(f"Stage 3 summary not found: {summary_path}")
 
@@ -47,16 +48,23 @@ def load_candidate_geometry(candidate_dir: Path) -> Dict[str, Any]:
         - provenance: Full provenance record
         - metadata: Volume metadata from promotion
     """
-    # Load provenance
-    prov_path = candidate_dir / "provenance.json"
+    candidate_root = Path(candidate_dir).resolve(strict=False)
+
+    # Load provenance (confined to candidate_dir to prevent symlink escapes)
+    prov_path = resolve_confined_path(
+        candidate_root / "provenance.json", candidate_root
+    )
     if not prov_path.exists():
         raise FileNotFoundError(f"Provenance not found: {prov_path}")
 
     with open(prov_path) as f:
         provenance = json.load(f)
 
-    # Load volume
-    volume_path = candidate_dir / "geometry" / "volume.npy"
+    # Load volume (confined to candidate_dir to prevent symlink escapes)
+    volume_path = resolve_confined_path(
+        candidate_root / "geometry" / "volume.npy",
+        candidate_root,
+    )
     if not volume_path.exists():
         raise FileNotFoundError(f"Volume not found: {volume_path}")
 
@@ -101,8 +109,10 @@ def load_candidates_for_simulation(
     Returns:
         List of candidate dictionaries with volume, provenance, metadata
     """
+    stage3_root = Path(stage3_dir).resolve(strict=False)
+
     # Load summary
-    summary = load_stage3_summary(stage3_dir)
+    summary = load_stage3_summary(stage3_root)
 
     # Select candidates
     if top_k is not None:
@@ -113,9 +123,17 @@ def load_candidates_for_simulation(
     # Load geometry for each candidate
     candidates = []
     for prov in provenance_records:
-        # Construct candidate directory path from exports
-        raw_path = Path(prov["exports"]["raw"])
-        candidate_dir = raw_path.parent.parent
+        exports = prov.get("exports")
+        if not isinstance(exports, dict) or not exports.get("raw"):
+            raise ValueError("Stage 3 provenance record missing 'exports.raw' path")
+
+        # Resolve and confine raw export path and derived candidate directory to stage3_dir
+        raw_path = resolve_confined_path(exports["raw"], stage3_root)
+        candidate_dir = resolve_confined_path(raw_path.parent.parent, stage3_root)
+        if candidate_dir == stage3_root:
+            raise ValueError(
+                f"Derived candidate directory '{candidate_dir}' must be strictly inside '{stage3_root}'"
+            )
 
         # Load candidate data
         candidate_data = load_candidate_geometry(candidate_dir)

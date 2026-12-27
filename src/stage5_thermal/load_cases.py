@@ -20,7 +20,10 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from common.path_safety import safe_child_dir
 from stage3_geometry import channels3d, tpms3d
+from stage4_sim import compare as stage4_compare
 from stage4_sim.compare import is_finite_number
+
+W_UNSEEN_CONSISTENCY_TOL_K = 1e-3
 
 
 def _reject_non_finite_json_constant(token: str) -> Any:
@@ -66,15 +69,20 @@ def _validate_conditions_finite(conditions: Any, context: str) -> None:
 
 
 # Locked physical & operating conditions for equal-power shifting-hotspot evaluation
+_PHYSICAL_ENVELOPE = stage4_compare.LOCKED_PHYSICAL_ENVELOPE
 LOCKED_BENCHMARK_CONDITIONS: Dict[str, Any] = {
-    "size_mm": (20.0, 20.0, 4.0),
-    "k_solid_w_m_k": 385.0,  # Copper solid
-    "fluid": "water",
-    "inlet_temperature_c": 25.0,
-    "total_heat_load_w": 100.0,
-    "pumping_power_w": 0.15,
-    "max_pressure_drop_pa": 30000.0,  # 30 kPa ceiling
-    "pumping_power_tolerance": 0.02,  # 2% tolerance on dP * Q
+    "size_mm": _PHYSICAL_ENVELOPE["size_mm"],
+    "k_solid_w_m_k": _PHYSICAL_ENVELOPE["k_solid_w_m_k"],  # Copper solid
+    "fluid": _PHYSICAL_ENVELOPE["fluid"],
+    "inlet_temperature_c": _PHYSICAL_ENVELOPE["inlet_temperature_c"],
+    "total_heat_load_w": _PHYSICAL_ENVELOPE["total_heat_load_w"],
+    "pumping_power_w": _PHYSICAL_ENVELOPE["target_pumping_power_w"],
+    "max_pressure_drop_pa": _PHYSICAL_ENVELOPE[
+        "max_pressure_drop_pa"
+    ],  # 30 kPa ceiling
+    "pumping_power_tolerance": _PHYSICAL_ENVELOPE[
+        "pumping_power_tolerance"
+    ],  # 2% tolerance on dP * Q
 }
 
 # All six locked unseen shifting heat maps from benchmark_shifting_hotspots.json
@@ -96,6 +104,7 @@ def get_unseen_shifting_heat_maps() -> Dict[str, Dict[str, Any]]:
     (100 W) constant while shifting hotspot intensity across downstream-strip,
     edge-dominated, corner-dominated, and dual-diagonal workload regimes.
     """
+    total_heat_load_w = LOCKED_BENCHMARK_CONDITIONS["total_heat_load_w"]
     return {
         "unseen_downstream_strip": {
             "name": "unseen_downstream_strip",
@@ -111,7 +120,7 @@ def get_unseen_shifting_heat_maps() -> Dict[str, Dict[str, Any]]:
                 }
             ],
             "background_fraction": 0.25,
-            "total_heat_load_w": 100.0,
+            "total_heat_load_w": total_heat_load_w,
         },
         "unseen_edge_mid_bot": {
             "name": "unseen_edge_mid_bot",
@@ -127,7 +136,7 @@ def get_unseen_shifting_heat_maps() -> Dict[str, Dict[str, Any]]:
                 }
             ],
             "background_fraction": 0.25,
-            "total_heat_load_w": 100.0,
+            "total_heat_load_w": total_heat_load_w,
         },
         "unseen_edge_mid_top": {
             "name": "unseen_edge_mid_top",
@@ -143,7 +152,7 @@ def get_unseen_shifting_heat_maps() -> Dict[str, Dict[str, Any]]:
                 }
             ],
             "background_fraction": 0.25,
-            "total_heat_load_w": 100.0,
+            "total_heat_load_w": total_heat_load_w,
         },
         "unseen_corner_inlet_bot": {
             "name": "unseen_corner_inlet_bot",
@@ -153,7 +162,7 @@ def get_unseen_shifting_heat_maps() -> Dict[str, Dict[str, Any]]:
                 {"cx_mm": 3.5, "cy_mm": 3.5, "sx_mm": 2.4, "sy_mm": 2.4, "weight": 0.75}
             ],
             "background_fraction": 0.25,
-            "total_heat_load_w": 100.0,
+            "total_heat_load_w": total_heat_load_w,
         },
         "unseen_corner_outlet_top": {
             "name": "unseen_corner_outlet_top",
@@ -169,7 +178,7 @@ def get_unseen_shifting_heat_maps() -> Dict[str, Dict[str, Any]]:
                 }
             ],
             "background_fraction": 0.25,
-            "total_heat_load_w": 100.0,
+            "total_heat_load_w": total_heat_load_w,
         },
         "unseen_dual_diagonal": {
             "name": "unseen_dual_diagonal",
@@ -192,7 +201,7 @@ def get_unseen_shifting_heat_maps() -> Dict[str, Dict[str, Any]]:
                 },
             ],
             "background_fraction": 0.25,
-            "total_heat_load_w": 100.0,
+            "total_heat_load_w": total_heat_load_w,
         },
     }
 
@@ -201,9 +210,9 @@ def generate_unseen_heat_map_flux(
     map_name: str,
     nx: int = 32,
     ny: int = 32,
-    length_x_mm: float = 20.0,
-    length_y_mm: float = 20.0,
-    total_heat_load_w: float = 100.0,
+    length_x_mm: float = LOCKED_BENCHMARK_CONDITIONS["size_mm"][0],
+    length_y_mm: float = LOCKED_BENCHMARK_CONDITIONS["size_mm"][1],
+    total_heat_load_w: float = LOCKED_BENCHMARK_CONDITIONS["total_heat_load_w"],
 ) -> np.ndarray:
     """
     Generate a 2D bottom-surface heat flux map q''(x, y) in W/m^2 for one of
@@ -309,7 +318,7 @@ def _make_benchmark_candidate(
     q_lpm: float,
     wetted_area_cm2: float,
     per_map_temperatures_k: Optional[Dict[str, float]] = None,
-    evidence_tier: str = "EXPLORATORY_DARCY",
+    evidence_tier: str = stage4_compare.EVIDENCE_TIER_DARCY,
 ) -> Dict[str, Any]:
     """
     Build a normalized candidate record for the shifting-hotspot benchmark.
@@ -342,13 +351,19 @@ def _make_benchmark_candidate(
         )
         for m in UNSEEN_SHIFTING_HEAT_MAP_NAMES
     }
+    computed_w = float(max(validated_per_map.values()))
+    if abs(w_unseen_f - computed_w) > W_UNSEEN_CONSISTENCY_TOL_K:
+        raise ValueError(
+            f"{ctx} has W_unseen_k ({w_unseen_f:.4f}) inconsistent with "
+            f"max(per_map_temperatures_k) ({computed_w:.4f})"
+        )
 
     q_m3_s = q_lpm_f / 60000.0
     p_pump_w = _require_finite_float(dp_pa_f * q_m3_s, "pumping_power_w", ctx)
     return {
         "candidate_id": candidate_id,
         "family": family,
-        "W_unseen_k": w_unseen_f,
+        "W_unseen_k": computed_w,
         "pressure_drop_pa": dp_pa_f,
         "flow_rate_lpm": q_lpm_f,
         "flow_rate_m3_s": float(q_m3_s),
@@ -416,7 +431,7 @@ def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
                 or "unknown"
             )
             ctx = f"Candidate '{cid}'"
-            extract_per_map_temperatures(cand)
+            per_map = extract_per_map_temperatures(cand)
             for num_key in (
                 "W_unseen_k",
                 "pressure_drop_pa",
@@ -431,15 +446,28 @@ def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
             ):
                 if num_key in cand and cand[num_key] is not None:
                     _require_finite_float(cand[num_key], num_key, ctx)
+            computed_w = float(max(per_map.values()))
+            if "W_unseen_k" in cand and cand["W_unseen_k"] is not None:
+                supplied_w = _require_finite_float(
+                    cand["W_unseen_k"], "W_unseen_k", ctx
+                )
+                if abs(supplied_w - computed_w) > W_UNSEEN_CONSISTENCY_TOL_K:
+                    raise ValueError(
+                        f"{ctx} has W_unseen_k ({supplied_w:.4f}) inconsistent with "
+                        f"max(per_map_temperatures_k) ({computed_w:.4f})"
+                    )
+            cand["W_unseen_k"] = computed_w
             if "conditions" in cand:
                 _validate_conditions_finite(cand["conditions"], ctx)
         return {
             "benchmark_name": data.get("benchmark_name", path.stem)
             if isinstance(data, dict)
             else path.stem,
-            "evidence_tier": data.get("evidence_tier", "EXPLORATORY_DARCY")
+            "evidence_tier": data.get(
+                "evidence_tier", stage4_compare.EVIDENCE_TIER_DARCY
+            )
             if isinstance(data, dict)
-            else "EXPLORATORY_DARCY",
+            else stage4_compare.EVIDENCE_TIER_DARCY,
             "conditions": data.get("conditions", dict(LOCKED_BENCHMARK_CONDITIONS))
             if isinstance(data, dict)
             else dict(LOCKED_BENCHMARK_CONDITIONS),
@@ -462,7 +490,7 @@ def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
                         per_map[m] = _require_finite_float(
                             row[m], f"per_map_temperatures_k.{m}", ctx
                         )
-                tier = row.get("evidence_tier") or "EXPLORATORY_DARCY"
+                tier = row.get("evidence_tier") or stage4_compare.EVIDENCE_TIER_DARCY
                 tiers.add(tier)
                 w_unseen_raw = row.get("W_unseen_k") or row.get("W_unseen")
                 w_unseen = (
@@ -487,7 +515,9 @@ def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
                     evidence_tier=tier,
                 )
                 candidates.append(cand)
-        resolved_tier = next(iter(tiers)) if len(tiers) == 1 else "EXPLORATORY_DARCY"
+        resolved_tier = (
+            next(iter(tiers)) if len(tiers) == 1 else stage4_compare.EVIDENCE_TIER_DARCY
+        )
         return {
             "benchmark_name": path.stem,
             "evidence_tier": resolved_tier,
@@ -743,7 +773,7 @@ def load_candidates_for_thermal(
         try:
             cand = load_stage4_candidate(stage4_dir, cand_id)
             candidates.append(cand)
-        except (ValueError, RuntimeError, OSError, KeyError, TypeError) as e:
+        except (OSError, ValueError, KeyError, RuntimeError, TypeError) as e:
             print(f"Warning: Failed to load {cand_id}: {e}")
 
     return candidates

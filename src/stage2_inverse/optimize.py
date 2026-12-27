@@ -5,18 +5,11 @@ Chosen for simplicity and effectiveness with structured parameter spaces.
 """
 
 import copy
-import os
-import sys
-from datetime import datetime, timezone
 from typing import Any, Dict, List
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from stage1_2d.evaluate import evaluate_mask
-from stage1_2d.generators import generate_baseline_mask
-from stage1_2d.schemas import BaselineParams
-
+from ._evaluation import evaluate_design, rank_candidates, sample_random_candidate
 from .objectives import ObjectiveFunction
 from .search_space import Stage2SearchSpace
 
@@ -73,13 +66,7 @@ class GeneticOptimizer:
         Returns:
             Individual dict with family and params
         """
-        family = self.rng.choice(self.search_space.allowed_families)
-        family_space = self.search_space.get_family_space(family)
-        params = family_space.sample_random_params(self.rng)
-
-        # Handle discrete boolean
-        if "offset_rows" in params:
-            params["offset_rows"] = bool(int(params["offset_rows"]))
+        family, params = sample_random_candidate(self.search_space, self.rng)
 
         return {
             "family": family,
@@ -104,60 +91,21 @@ class GeneticOptimizer:
         evaluation_num = self.evaluation_count
         self.evaluation_count += 1
 
-        # Create BaselineParams
-        baseline_params = BaselineParams(
-            family=family, grid=self.search_space.grid, seed=sample_seed, params=params
+        result = evaluate_design(
+            family=family,
+            params=params,
+            grid=self.search_space.grid,
+            objective_func=self.objective_func,
+            sample_seed=sample_seed,
+            evaluation_num=evaluation_num,
+            generation=self.generation,
         )
 
-        # Generate and evaluate
-        try:
-            mask, metadata = generate_baseline_mask(
-                family, self.search_space.grid, params, sample_seed
-            )
-            mask_id = f"{family.value}_s{sample_seed}_eval{evaluation_num}_gen{self.generation}"
-            eval_result = evaluate_mask(mask, mask_id, baseline_params)
-            obj_result = self.objective_func.evaluate(eval_result.metrics)
-
-            individual["score"] = obj_result["total_score"]
-            individual["is_valid"] = obj_result["is_valid"]
-            individual["evaluated"] = True
-
-            result = {
-                "family": family.value,
-                "params": params,
-                "seed": sample_seed,
-                "evaluation_num": evaluation_num,
-                "generation": self.generation,
-                "mask_id": mask_id,
-                "total_score": obj_result["total_score"],
-                "total_objective": obj_result["total_objective"],
-                "total_penalty": obj_result["total_penalty"],
-                "is_valid": obj_result["is_valid"],
-                "objective_breakdown": obj_result["objective_breakdown"],
-                "constraint_violations": obj_result["constraint_violations"],
-                "metrics": {k: v.value for k, v in eval_result.metrics.items()},
-                "warnings": eval_result.warnings,
-                "timestamp": eval_result.timestamp,
-            }
-
-        except (ValueError, RuntimeError, OSError, KeyError, TypeError) as e:
-            individual["score"] = float("-inf")
-            individual["is_valid"] = False
-            individual["evaluated"] = True
-
-            result = {
-                "family": family.value,
-                "params": params,
-                "seed": sample_seed,
-                "evaluation_num": evaluation_num,
-                "generation": self.generation,
-                "is_valid": False,
-                "error": str(e),
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            }
+        individual["score"] = result.get("total_score", float("-inf"))
+        individual["is_valid"] = result["is_valid"]
+        individual["evaluated"] = True
 
         self.history.append(result)
-
         return result
 
     def crossover(
@@ -358,15 +306,4 @@ class GeneticOptimizer:
         Returns:
             Top k candidates sorted by score
         """
-        candidates = self.history
-        if valid_only:
-            candidates = [c for c in candidates if c.get("is_valid", False)]
-
-        if not candidates:
-            return []
-
-        sorted_candidates = sorted(
-            candidates, key=lambda x: x.get("total_score", float("-inf")), reverse=True
-        )
-
-        return sorted_candidates[:k]
+        return rank_candidates(self.history, k=k, valid_only=valid_only)

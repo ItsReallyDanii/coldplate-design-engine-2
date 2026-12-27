@@ -8,22 +8,15 @@ Usage:
 
 import argparse
 import sys
-import time
 from pathlib import Path
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from common.path_safety import safe_child_dir
 from stage4_sim import (
     boundary_conditions,
-    compare,
-    io,
     load_geometry,
-    mesh_or_grid,
-    metrics,
-    provenance,
-    solver,
+    runner,
 )
 
 
@@ -57,16 +50,23 @@ def run_smoke_test():
     for candidate in candidates:
         candidate_id = load_geometry.get_candidate_identifier(candidate)
         print(f"--- {candidate_id} ---")
-
-        # Setup grid
-        grid = mesh_or_grid.setup_simulation_grid(candidate["volume"])
-        print(f"Grid: {grid['shape']}, porosity: {grid['porosity']:.3f}")
-
-        # Run simulation
         print("Running flow simulation...")
-        start_time = time.time()
-        sim_result = solver.run_flow_simulation(grid, bc)
-        elapsed = time.time() - start_time
+
+        result = runner.simulate_and_save_candidate(
+            candidate_id=candidate_id,
+            volume=candidate["volume"],
+            candidate_data=candidate,
+            boundary_conditions=bc,
+            output_dir=output_dir,
+            config={"mode": "smoke"},
+            skip_non_converged=False,
+        )
+
+        grid = result["grid"]
+        sim_result = result["simulation_result"]
+        metric_results = result["metrics"]
+        elapsed = result["elapsed_s"]
+        print(f"Grid: {grid['shape']}, porosity: {grid['porosity']:.3f}")
 
         if sim_result["converged"]:
             print(
@@ -75,69 +75,26 @@ def run_smoke_test():
         else:
             print(f"✗ Did not converge ({elapsed:.2f}s)")
 
-        # Compute metrics
-        print("Computing metrics...")
-        metric_results = metrics.compute_all_metrics(sim_result, grid, bc)
-
-        # Display key results
         dp = metric_results["simulated_quantities"]["pressure_drop"]["pressure_drop_pa"]
         Q = metric_results["simulated_quantities"]["flow_rate"]["flow_rate_lpm"]
         print(f"Pressure drop: {dp:.2f} Pa (SIMULATED)")
         print(f"Flow rate: {Q:.4f} L/min (SIMULATED)")
 
-        # Save results
-        result = {
-            "candidate_id": candidate_id,
-            "candidate_data": candidate,
-            "grid": grid,
-            "boundary_conditions": bc,
-            "simulation_result": sim_result,
-            "metrics": metric_results,
-        }
         results.append(result)
-
-        # Save candidate results
-        io.save_candidate_results(result, output_dir, candidate_id)
-
-        # Save provenance
-        prov = provenance.create_provenance_record(
-            candidate_id,
-            candidate,
-            sim_result,
-            metric_results,
-            bc,
-            grid,
-            {"mode": "smoke"},
-        )
-        provenance.save_provenance(
-            prov, safe_child_dir(output_dir, candidate_id) / "provenance.json"
-        )
-
         print()
 
-    # Comparison
+    # Comparison and manifest
     print("=== Comparison ===")
-    matched = compare.verify_matched_conditions(results)
+    finalized = runner.finalize_stage4_run(
+        results,
+        output_dir,
+        {"mode": "smoke", "top_k": 2},
+    )
+    matched = finalized["matched_conditions"]
     if matched["matched"]:
         print("✓ All candidates simulated under matched conditions")
     else:
         print(f"✗ Mismatches: {matched['mismatches']}")
-
-    comp_metrics = compare.compute_comparison_metrics(results)
-    summary_text = compare.generate_comparison_summary(results, comp_metrics, matched)
-
-    # Save comparison
-    io.save_comparison_results(output_dir, comp_metrics, matched, summary_text)
-    io.save_stage4_summary(output_dir, results)
-
-    # Save manifest
-    candidate_ids = [r["candidate_id"] for r in results]
-    io.save_run_manifest(
-        output_dir,
-        {"mode": "smoke", "top_k": 2},
-        candidate_ids,
-        git_sha=provenance.get_git_sha(),
-    )
 
     print("\n=== Smoke Test Complete ===")
     print(f"Results saved to {output_dir}")
@@ -152,6 +109,8 @@ def run_full_simulation(
     top_k: int = None,
     bc_mode: str = "fixed_pressure_drop",
     target_pumping_power_w: float = None,
+    friction_model: str = boundary_conditions.DEFAULT_FRICTION_MODEL,
+    k_minor: float = None,
 ):
     """
     Run full Stage 4 simulation on Stage 3 outputs.
@@ -162,6 +121,8 @@ def run_full_simulation(
         top_k: Number of top candidates to simulate (None = all)
         bc_mode: Boundary condition mode ('fixed_pressure_drop' or 'equal_pumping_power')
         target_pumping_power_w: Target hydraulic pumping power in Watts (for equal_pumping_power mode)
+        friction_model: Friction model ('laminar_darcy', 'turbulent_dw', 'turbulent_dw_minor')
+        k_minor: Optional minor-loss coefficient K_minor
     """
     print("=== Stage 4 Simulation ===\n")
 
@@ -187,6 +148,8 @@ def run_full_simulation(
     bc = boundary_conditions.get_matched_boundary_conditions(
         mode=bc_mode,
         target_pumping_power_w=target_pumping_power_w,
+        friction_model=friction_model,
+        k_minor=k_minor,
     )
     print("Boundary conditions:")
     print(f"  Mode: {bc['bc_mode']}")
@@ -203,19 +166,31 @@ def run_full_simulation(
 
     # Run simulation for each candidate
     results = []
+    candidate_config = {
+        "mode": "full",
+        "top_k": top_k,
+        "bc_mode": bc["bc_mode"],
+        "target_pumping_power_w": bc.get("target_pumping_power_w"),
+    }
     for i, candidate in enumerate(candidates):
         candidate_id = load_geometry.get_candidate_identifier(candidate)
         print(f"[{i + 1}/{len(candidates)}] {candidate_id}")
-
-        # Setup grid
-        grid = mesh_or_grid.setup_simulation_grid(candidate["volume"])
-        print(f"  Grid: {grid['shape']}, porosity: {grid['porosity']:.3f}")
-
-        # Run simulation
         print("  Running flow simulation...")
-        start_time = time.time()
-        sim_result = solver.run_flow_simulation(grid, bc)
-        elapsed = time.time() - start_time
+
+        result = runner.simulate_and_save_candidate(
+            candidate_id=candidate_id,
+            volume=candidate["volume"],
+            candidate_data=candidate,
+            boundary_conditions=bc,
+            output_dir=output_dir,
+            config=candidate_config,
+            skip_non_converged=True,
+        )
+
+        grid = result["grid"]
+        sim_result = result["simulation_result"]
+        elapsed = result["elapsed_s"]
+        print(f"  Grid: {grid['shape']}, porosity: {grid['porosity']:.3f}")
 
         if sim_result["converged"]:
             print(f"  ✓ Converged ({elapsed:.2f}s)")
@@ -223,10 +198,7 @@ def run_full_simulation(
             print(f"  ✗ Did not converge ({elapsed:.2f}s)")
             continue  # Skip if not converged
 
-        # Compute metrics
-        metric_results = metrics.compute_all_metrics(sim_result, grid, bc)
-
-        # Display key results
+        metric_results = result["metrics"]
         dp = metric_results["simulated_quantities"]["pressure_drop"]["pressure_drop_pa"]
         Q = metric_results["simulated_quantities"]["flow_rate"]["flow_rate_lpm"]
         R = metric_results["simulated_quantities"]["hydraulic_resistance"][
@@ -239,68 +211,25 @@ def run_full_simulation(
             f"  ΔP: {dp:.2f} Pa, Q: {Q:.4f} L/min, P_pump: {P_pump:.4f} W, R: {R:.2e} Pa·s/m³"
         )
 
-        # Save results
-        result = {
-            "candidate_id": candidate_id,
-            "candidate_data": candidate,
-            "grid": grid,
-            "boundary_conditions": bc,
-            "simulation_result": sim_result,
-            "metrics": metric_results,
-        }
         results.append(result)
-
-        # Save candidate results
-        io.save_candidate_results(result, output_dir, candidate_id)
-
-        # Save provenance
-        prov = provenance.create_provenance_record(
-            candidate_id,
-            candidate,
-            sim_result,
-            metric_results,
-            bc,
-            grid,
-            {
-                "mode": "full",
-                "top_k": top_k,
-                "bc_mode": bc["bc_mode"],
-                "target_pumping_power_w": bc.get("target_pumping_power_w"),
-            },
-        )
-        provenance.save_provenance(
-            prov, safe_child_dir(output_dir, candidate_id) / "provenance.json"
-        )
-
         print()
 
     if len(results) == 0:
         print("ERROR: No candidates successfully simulated")
         return False
 
-    # Comparison
+    # Comparison and manifest
     print("=== Generating Comparison ===")
-    matched = compare.verify_matched_conditions(results)
+    finalized = runner.finalize_stage4_run(
+        results,
+        output_dir,
+        {"mode": "full", "top_k": top_k, "stage3_dir": str(stage3_dir)},
+    )
+    matched = finalized["matched_conditions"]
     if matched["matched"]:
         print("✓ All candidates simulated under matched conditions")
     else:
         print(f"✗ Mismatches: {matched['mismatches']}")
-
-    comp_metrics = compare.compute_comparison_metrics(results)
-    summary_text = compare.generate_comparison_summary(results, comp_metrics, matched)
-
-    # Save comparison
-    io.save_comparison_results(output_dir, comp_metrics, matched, summary_text)
-    io.save_stage4_summary(output_dir, results)
-
-    # Save manifest
-    candidate_ids = [r["candidate_id"] for r in results]
-    io.save_run_manifest(
-        output_dir,
-        {"mode": "full", "top_k": top_k, "stage3_dir": str(stage3_dir)},
-        candidate_ids,
-        git_sha=provenance.get_git_sha(),
-    )
 
     print("\n=== Stage 4 Simulation Complete ===")
     print(f"Results saved to {output_dir}")
@@ -352,6 +281,18 @@ Examples:
         default=None,
         help="Target hydraulic pumping power in Watts (implies equal_pumping_power mode)",
     )
+    run_parser.add_argument(
+        "--friction-model",
+        choices=list(boundary_conditions.VALID_FRICTION_MODELS),
+        default=boundary_conditions.DEFAULT_FRICTION_MODEL,
+        help=f"Hydraulic friction model (default: {boundary_conditions.DEFAULT_FRICTION_MODEL})",
+    )
+    run_parser.add_argument(
+        "--k-minor",
+        type=float,
+        default=None,
+        help="Optional minor-loss coefficient K_minor (default: 1.5 for turbulent_dw_minor, 0.0 otherwise)",
+    )
 
     args = parser.parse_args()
 
@@ -364,6 +305,8 @@ Examples:
             args.top_k,
             bc_mode=args.bc_mode,
             target_pumping_power_w=args.target_pumping_power,
+            friction_model=args.friction_model,
+            k_minor=args.k_minor,
         )
     else:
         parser.print_help()

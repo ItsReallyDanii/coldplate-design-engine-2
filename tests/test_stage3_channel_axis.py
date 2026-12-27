@@ -167,6 +167,121 @@ class TestStraightChannelAxis:
             "No fluid at outlet face per mesh_or_grid convention"
         )
 
+    @pytest.mark.parametrize("resolution", [12, 20, 24])
+    def test_default_vertical_fins_contact_x_min_and_x_max(self, resolution):
+        """Default straight channels form vertical solid fins contacting x_min (axis 0 = 0) and x_max (axis 0 = -1)."""
+        vol, meta = generate_straight_channel_3d(
+            params={"num_channels": 3, "channel_width_fraction": 0.4},
+            grid_config={},
+            resolution=resolution,
+        )
+        assert meta["orientation"] == "vertical"
+        assert meta["baseplate_voxels"] == 0
+        assert meta["heated_face_normal_axis"] == 0
+
+        # Volume must be uniform along axis 0 (each solid fin and fluid channel spans 0..resolution-1)
+        for idx0 in range(resolution):
+            assert np.array_equal(vol[idx0, :, :], vol[0, :, :]), (
+                f"Vertical straight-channel slice at axis-0 index {idx0} differs from index 0"
+            )
+
+        # Solid fins must exist and contact both x_min (axis 0 index 0) and x_max (axis 0 index -1)
+        solid_at_x_min = vol[0, :, :] == 0
+        solid_at_x_max = vol[-1, :, :] == 0
+        assert np.any(solid_at_x_min), "No solid fins contacting x_min (axis 0 index 0)"
+        assert np.any(solid_at_x_max), (
+            "No solid fins contacting x_max (axis 0 index -1)"
+        )
+        assert np.array_equal(solid_at_x_min, solid_at_x_max)
+
+        # Every solid column at x_min must span continuously from axis 0 index 0 to resolution - 1
+        assert np.all(vol[:, solid_at_x_min] == 0), (
+            "Solid fin column does not span continuously through axis 0"
+        )
+
+    def test_horizontal_orientation_ablation_layout(self):
+        """Explicit orientation='horizontal' reproduces the legacy axis-0 slab layout."""
+        params_v = {
+            "num_channels": 3,
+            "channel_width_fraction": 0.4,
+            "orientation": "vertical",
+        }
+        params_h = {
+            "num_channels": 3,
+            "channel_width_fraction": 0.4,
+            "orientation": "horizontal",
+        }
+
+        vol_v, meta_v = generate_straight_channel_3d(params_v, {}, resolution=24)
+        vol_h, meta_h = generate_straight_channel_3d(params_h, {}, resolution=24)
+
+        assert meta_v["orientation"] == "vertical"
+        assert meta_h["orientation"] == "horizontal"
+        assert np.array_equal(vol_h, np.swapaxes(vol_v, 0, 1))
+        # Horizontal slabs are uniform across axis 1
+        for y in range(24):
+            assert np.array_equal(vol_h[:, y, :], vol_h[:, 0, :])
+        _check_flow_connectivity(vol_h, "straight_channel horizontal")
+
+    def test_baseplate_voxels_adds_solid_layer_at_x_min(self):
+        """baseplate_voxels > 0 adds a solid conduction baseplate at axis 0 indices 0..baseplate_voxels-1."""
+        vol_no_bp, _ = generate_straight_channel_3d(
+            params={"num_channels": 3, "channel_width_fraction": 0.4},
+            grid_config={},
+            resolution=24,
+        )
+        vol_bp, meta_bp = generate_straight_channel_3d(
+            params={
+                "num_channels": 3,
+                "channel_width_fraction": 0.4,
+                "baseplate_voxels": 2,
+            },
+            grid_config={},
+            resolution=24,
+        )
+        assert meta_bp["baseplate_voxels"] == 2
+        assert meta_bp["orientation"] == "vertical"
+        assert meta_bp["heated_face_normal_axis"] == 0
+        # First 2 slices along axis 0 are completely solid
+        assert np.all(vol_bp[:2, :, :] == 0)
+        # Remaining slices match the no-baseplate vertical fin geometry
+        assert np.array_equal(vol_bp[2:, :, :], vol_no_bp[2:, :, :])
+        _check_inlet_outlet(vol_bp, "straight_channel baseplate=2")
+        _check_flow_connectivity(vol_bp, "straight_channel baseplate=2")
+
+    def test_invalid_orientation_and_baseplate_raise(self):
+        """Invalid orientation or out-of-range baseplate_voxels raises ValueError."""
+        with pytest.raises(ValueError, match="Unsupported orientation"):
+            generate_straight_channel_3d(
+                params={
+                    "num_channels": 3,
+                    "channel_width_fraction": 0.4,
+                    "orientation": "diagonal",
+                },
+                grid_config={},
+                resolution=16,
+            )
+        with pytest.raises(ValueError, match="Invalid baseplate_voxels"):
+            generate_straight_channel_3d(
+                params={
+                    "num_channels": 3,
+                    "channel_width_fraction": 0.4,
+                    "baseplate_voxels": -1,
+                },
+                grid_config={},
+                resolution=16,
+            )
+        with pytest.raises(ValueError, match="Invalid baseplate_voxels"):
+            generate_straight_channel_3d(
+                params={
+                    "num_channels": 3,
+                    "channel_width_fraction": 0.4,
+                    "baseplate_voxels": 16,
+                },
+                grid_config={},
+                resolution=16,
+            )
+
 
 # ---------------------------------------------------------------------------
 # Serpentine channel tests (axis alignment -- no bug, but verify)
@@ -277,6 +392,48 @@ if __name__ == "__main__":
             ),
         ),
         (
+            "straight_vertical_fins_12",
+            lambda: (
+                TestStraightChannelAxis().test_default_vertical_fins_contact_x_min_and_x_max(
+                    12
+                )
+            ),
+        ),
+        (
+            "straight_vertical_fins_20",
+            lambda: (
+                TestStraightChannelAxis().test_default_vertical_fins_contact_x_min_and_x_max(
+                    20
+                )
+            ),
+        ),
+        (
+            "straight_vertical_fins_24",
+            lambda: (
+                TestStraightChannelAxis().test_default_vertical_fins_contact_x_min_and_x_max(
+                    24
+                )
+            ),
+        ),
+        (
+            "straight_horizontal_ablation",
+            lambda: (
+                TestStraightChannelAxis().test_horizontal_orientation_ablation_layout()
+            ),
+        ),
+        (
+            "straight_baseplate_voxels",
+            lambda: (
+                TestStraightChannelAxis().test_baseplate_voxels_adds_solid_layer_at_x_min()
+            ),
+        ),
+        (
+            "straight_invalid_params",
+            lambda: (
+                TestStraightChannelAxis().test_invalid_orientation_and_baseplate_raise()
+            ),
+        ),
+        (
             "serpentine_inlet_outlet",
             lambda: TestSerpentineChannelAxis().test_inlet_outlet_have_fluid(),
         ),
@@ -300,12 +457,12 @@ if __name__ == "__main__":
             print(f"  FAIL  {name}: {e}")
             failed += 1
         except (
-            RuntimeError,
-            ValueError,
-            TypeError,
-            KeyError,
-            IndexError,
             OSError,
+            ValueError,
+            KeyError,
+            RuntimeError,
+            TypeError,
+            ArithmeticError,
         ) as e:
             print(f"  ERROR {name}: {type(e).__name__}: {e}")
             failed += 1

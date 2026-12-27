@@ -41,6 +41,11 @@ def save_candidate_results(
         "iterations": result["simulation_result"]["iterations"],
         "solve_time_s": result["simulation_result"]["solve_time_s"],
         "tolerance": result["simulation_result"]["tolerance"],
+        "friction_model": result["simulation_result"].get("friction_model"),
+        "k_minor": result["simulation_result"].get("k_minor"),
+        "outer_iterations": result["simulation_result"].get("outer_iterations"),
+        "outer_residual": result["simulation_result"].get("outer_residual"),
+        "convergence_status": result["simulation_result"].get("convergence_status"),
         "pumping_power_scaling": result["simulation_result"].get(
             "pumping_power_scaling"
         ),
@@ -88,7 +93,7 @@ def save_run_manifest(
         Path to manifest file
     """
     manifest = {
-        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
         "stage": "stage4_sim",
         "git_sha": git_sha,
         "config": config,

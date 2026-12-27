@@ -2,9 +2,148 @@
 Grid setup for Stage 4 voxel-based flow simulation.
 """
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, Union
 
 import numpy as np
+
+RE_LAMINAR_MAX = 2300.0
+RE_TURBULENT_MIN = 4000.0
+
+
+def compute_darcy_friction_factor(
+    reynolds: Union[float, np.ndarray],
+) -> Union[float, np.ndarray]:
+    """
+    Compute Darcy friction factor f(Re) across laminar, transitional, and turbulent regimes.
+
+    Matches the regime thresholds and Petukhov friction law used by Stage 5
+    Gnielinski convection (``stage5_thermal.boundary_conditions``):
+    - Laminar (``Re <= 2300``): ``f_lam = 64 / Re``
+    - Turbulent (``Re >= 4000``): Petukhov ``f_turb = (0.79 * ln(Re) - 1.64)^(-2)``
+    - Transitional (``2300 < Re < 4000``): smooth linear blend between
+      ``f_lam(2300)`` and ``f_turb(4000)``
+
+    Args:
+        reynolds: Scalar or numpy array of Reynolds numbers (non-negative)
+
+    Returns:
+        Scalar float or numpy float64 array of Darcy friction factors
+    """
+    is_scalar = np.ndim(reynolds) == 0
+    re_arr = np.asarray(reynolds, dtype=np.float64)
+    re_pos = np.maximum(re_arr, 1e-12)
+
+    f_lam = 64.0 / re_pos
+    re_turb_safe = np.maximum(re_pos, 3000.0)
+    f_turb = np.power(0.79 * np.log(re_turb_safe) - 1.64, -2.0)
+
+    f_2300 = 64.0 / RE_LAMINAR_MAX
+    f_4000 = float((0.79 * np.log(RE_TURBULENT_MIN) - 1.64) ** (-2.0))
+    gamma = np.clip(
+        (re_pos - RE_LAMINAR_MAX) / (RE_TURBULENT_MIN - RE_LAMINAR_MAX),
+        0.0,
+        1.0,
+    )
+    f_trans = (1.0 - gamma) * f_2300 + gamma * f_4000
+
+    f_eff = np.where(
+        re_arr <= RE_LAMINAR_MAX,
+        f_lam,
+        np.where(re_arr >= RE_TURBULENT_MIN, f_turb, f_trans),
+    )
+
+    if is_scalar:
+        return float(f_eff)
+    return f_eff
+
+
+def compute_friction_factor_ratio(
+    reynolds: Union[float, np.ndarray],
+) -> Union[float, np.ndarray]:
+    """
+    Compute effective-to-laminar Darcy friction factor ratio ``f_eff / f_lam``.
+
+    Returns exactly ``1.0`` for ``Re <= 2300`` (including ``Re == 0``) to
+    preserve exact laminar Poiseuille behavior, and ``f_eff(Re) * Re / 64``
+    for ``Re > 2300``.
+
+    Args:
+        reynolds: Scalar or numpy array of Reynolds numbers
+
+    Returns:
+        Scalar float or numpy float64 array of ``f_eff / f_lam`` (>= 1.0)
+    """
+    is_scalar = np.ndim(reynolds) == 0
+    re_arr = np.asarray(reynolds, dtype=np.float64)
+    f_eff = compute_darcy_friction_factor(re_arr)
+    ratio = np.where(
+        re_arr <= RE_LAMINAR_MAX,
+        1.0,
+        f_eff * np.maximum(re_arr, 0.0) / 64.0,
+    )
+    if is_scalar:
+        return float(ratio)
+    return ratio
+
+
+def classify_flow_regime(reynolds: float) -> str:
+    """Classify flow regime from Reynolds number matching Stage 4/5 thresholds."""
+    re_val = float(reynolds)
+    if re_val <= RE_LAMINAR_MAX:
+        return "laminar"
+    if re_val < RE_TURBULENT_MIN:
+        return "transitional"
+    return "turbulent"
+
+
+def compute_effective_turbulent_permeability(
+    k_lam: Union[float, np.ndarray],
+    reynolds: Union[float, np.ndarray],
+    d_h: float,
+    channel_length_m: float,
+    k_minor: float = 0.0,
+) -> Union[float, np.ndarray]:
+    """
+    Compute effective turbulent Darcy permeability with optional minor losses:
+
+        k_eff = k_lam / ((f_eff / f_lam) * (1 + K_minor * D_h / (f_eff * L)))
+
+    Algebraically equivalent (and division-by-zero safe at Re = 0) to:
+
+        k_eff = k_lam / ((f_eff / f_lam) + K_minor * D_h * Re / (64 * L))
+
+    When ``Re <= 2300`` and ``k_minor == 0.0``, returns ``k_lam`` identically.
+
+    Args:
+        k_lam: Laminar Poiseuille permeability D_h^2 / 32 (m^2)
+        reynolds: Local or bulk Reynolds number(s)
+        d_h: Hydraulic diameter D_h (m)
+        channel_length_m: Flow passage length L (m)
+        k_minor: Sum of entrance/exit/bend minor loss coefficients K_minor (>= 0)
+
+    Returns:
+        Effective permeability k_eff (m^2)
+    """
+    if k_minor < 0.0:
+        raise ValueError(f"k_minor must be non-negative, got {k_minor}")
+    is_scalar = np.ndim(reynolds) == 0 and np.ndim(k_lam) == 0
+    re_arr = np.maximum(np.asarray(reynolds, dtype=np.float64), 0.0)
+    k_lam_arr = np.asarray(k_lam, dtype=np.float64)
+
+    ratio = compute_friction_factor_ratio(re_arr)
+    if k_minor > 0.0 and channel_length_m > 0.0 and d_h > 0.0:
+        # (f_eff / f_lam) * (1 + K_minor * D_h / (f_eff * L))
+        # = (f_eff / f_lam) + K_minor * D_h * Re / (64 * L)
+        total_ratio = ratio + (float(k_minor) * float(d_h) * re_arr) / (
+            64.0 * float(channel_length_m)
+        )
+    else:
+        total_ratio = ratio
+
+    k_eff = k_lam_arr / np.maximum(total_ratio, 1.0)
+    if is_scalar:
+        return float(k_eff)
+    return k_eff
 
 
 def compute_hydraulic_diameter(

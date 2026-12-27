@@ -260,6 +260,20 @@ class TestStage4FullArtifacts:
             f"Unphysical supersonic velocity artifact persisted: {v_obs} m/s"
         )
 
+        # Under turbulent Darcy-Weisbach friction at 1000 Pa, both open-duct controls
+        # must achieve 0.0% Stage 5 convection clamping and record friction diagnostics.
+        for label, cand in (("uniform", uniform), ("obstruction", obstruction)):
+            unclamped_frac = _compute_unclamped_fluid_fraction(cand)
+            assert unclamped_frac == 1.0, (
+                f"{label} control has {(1.0 - unclamped_frac) * 100:.2f}% Stage 5 convection clamping "
+                "(expected 0.0%)"
+            )
+            fd = cand["metrics"]["simulated_quantities"].get("friction_diagnostics", {})
+            assert fd.get("friction_model") in ("turbulent_dw", "turbulent_dw_minor")
+            assert fd.get("flow_regime") == "turbulent"
+            assert fd.get("f_eff_over_f_lam", 0.0) > 1.0
+            assert fd.get("outer_iterations", 0) >= 2
+
 
 class TestStage4SmokeAndManifests:
     """Integrity checks for Stage 4 smoke artifacts and run manifests."""

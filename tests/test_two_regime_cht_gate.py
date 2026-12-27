@@ -279,6 +279,8 @@ def make_valid_openfoam_cht_payload() -> list:
                 "energy_balance_error_pct": 0.42,
                 "pumping_power_error_pct": 0.04,
                 "grid_independence_error_pct": 1.45,
+                "E_Nu": 1.0,
+                "E_f": 1.0,
             },
         },
         {
@@ -306,6 +308,8 @@ def make_valid_openfoam_cht_payload() -> list:
                 "energy_balance_error_pct": 0.65,
                 "pumping_power_error_pct": 0.06,
                 "grid_independence_error_pct": 1.85,
+                "E_Nu": 3.5,
+                "E_f": 1.0,
             },
         },
     ]
@@ -588,15 +592,16 @@ class TestStage5TwoRegimeSelectionAndTierIsolation:
             if c["candidate_id"] in ("straight_ch_12_d50", "diamond_p3_t00")
         ]
         for c in subset:
-            if c["candidate_id"] == "diamond_p3_t00":
-                c["W_unseen_k"] = 84.0
-                c["per_map_temperatures_k"]["unseen_downstream_strip"] = 88.50
+            if c["candidate_id"] == "straight_ch_12_d50":
+                c["per_map_temperatures_k"]["unseen_edge_mid_bot"] = 96.50
+                c["W_unseen_k"] = 96.50
         decision = stage5_compare.evaluate_two_regime_selection(subset)
         diamond = next(
             f
             for f in decision["surviving_finalists"]
             if f["candidate_id"] == "diamond_p3_t00"
         )
+        assert diamond["W_reference_minus_candidate_k"] >= 5.0
         assert diamond["requires_cht_gate"] is True
         assert diamond["manufacturing_approved"] is False
 
@@ -701,6 +706,60 @@ class TestExploratoryHeuristicIsolationAndTemperatureRise:
                 cht_decision=decision,
             )
 
+    def test_reused_lu_operator_matches_single_case_solver_across_all_maps(self):
+        grid = (12, 24, 4)
+        for cid in ("straight_ch_12_d50", "diamond_p3_t00"):
+            geom = cht_gate.build_matched_power_geometry(cid, *grid)
+            flow = cht_gate._solve_matched_power_flow(geom)
+            operator = cht_gate._build_cht_linear_operator(geom, flow)
+
+            for map_name in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES:
+                q = load_cases.generate_unseen_heat_map_flux(
+                    map_name, nx=grid[0], ny=grid[1], total_heat_load_w=100.0
+                )
+                reused = cht_gate._solve_cht_with_operator(operator, q)
+                direct = cht_gate.solve_matched_power_cht_case(geom, flow, q)
+
+                assert abs(reused["T_peak_c"] - direct["T_peak_c"]) < 1e-10
+                assert abs(reused["T_mean_base_c"] - direct["T_mean_base_c"]) < 1e-10
+                assert abs(reused["delta_T_max_k"] - direct["delta_T_max_k"]) < 1e-10
+                assert reused["converged"] is True
+                assert direct["converged"] is True
+
+            # Verify custom inlet temperature and zero-flux edge case
+            custom_inlet = 35.0
+            q_zero = np.zeros((grid[0], grid[1]), dtype=np.float64)
+            op_custom = cht_gate._build_cht_linear_operator(
+                geom, flow, inlet_temp_c=custom_inlet
+            )
+            reused_zero = cht_gate._solve_cht_with_operator(op_custom, q_zero)
+            direct_zero = cht_gate.solve_matched_power_cht_case(
+                geom, flow, q_zero, inlet_temp_c=custom_inlet
+            )
+            assert abs(reused_zero["T_peak_c"] - custom_inlet) < 1e-6
+            assert abs(reused_zero["T_peak_c"] - direct_zero["T_peak_c"]) < 1e-10
+            assert reused_zero["converged"] is True
+
+    def test_benchmark_factors_operator_once_per_candidate_and_grid(self, monkeypatch):
+        splu_calls = []
+        orig_splu = cht_gate.splinalg.splu
+
+        def counting_splu(*args, **kwargs):
+            splu_calls.append((args, kwargs))
+            return orig_splu(*args, **kwargs)
+
+        monkeypatch.setattr(cht_gate.splinalg, "splu", counting_splu)
+
+        candidates = ("straight_ch_12_d50", "diamond_p3_t00")
+        cht_gate.run_matched_power_cht_gate_benchmark(
+            candidates=candidates,
+            coarse_grid=(12, 24, 4),
+            fine_grid=(16, 24, 8),
+        )
+
+        # 2 candidates x 2 grids (fine + coarse) = 4 factorizations (not 24)
+        assert len(splu_calls) == len(candidates) * 2
+
 
 class TestStrictExternalCHTAdapter:
     """Verify strict external CHT provenance schema and Section B rendering."""
@@ -789,6 +848,10 @@ class TestStrictExternalCHTAdapter:
                 lambda c: c["per_map_temperatures_k"].pop("unseen_downstream_strip"),
                 "unseen_downstream_strip",
             ),
+            (lambda c: c["provenance"].pop("E_Nu"), "E_Nu"),
+            (lambda c: c["provenance"].__setitem__("E_Nu", 0.0), "E_Nu"),
+            (lambda c: c["provenance"].pop("E_f"), "E_f"),
+            (lambda c: c["provenance"].__setitem__("E_f", -1.2), "E_f"),
         ],
     )
     def test_incomplete_or_invalid_external_cht_payload_rejected_loudly(
@@ -858,6 +921,348 @@ class TestStage5TwoRegimeCLI:
             "Section B: Calibrated Navier-Stokes CHT CFD Verification (CALIBRATED_NAVIER_STOKES_CHT)"
             in report_text
         )
+
+
+def _make_regime_external_payload(
+    target_pumping_power_w: float,
+    ref_id: str,
+    ref_w_k: float,
+    tpms_id: str,
+    tpms_family: str,
+    tpms_w_k: float,
+    tpms_e_nu: float,
+    tpms_e_f: float,
+    tpms_downstream_offset_k: float = 0.0,
+) -> list:
+    """Build a valid external OpenFOAM CHT payload matched to target_pumping_power_w."""
+    cond = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
+    cond["pumping_power_w"] = target_pumping_power_w
+
+    # Choose realistic Q (LPM) and dP (Pa) satisfying dP * Q_m3_s == target_pumping_power_w
+    ref_q_lpm = 1.60 if target_pumping_power_w <= 0.05 else 4.50
+    ref_dp_pa = target_pumping_power_w / (ref_q_lpm / 60000.0)
+
+    tpms_q_lpm = 1.25 if target_pumping_power_w <= 0.05 else 3.40
+    tpms_dp_pa = target_pumping_power_w / (tpms_q_lpm / 60000.0)
+
+    ref_maps = _build_explicit_per_map(ref_w_k)
+    tpms_maps = _build_explicit_per_map(tpms_w_k)
+    if tpms_downstream_offset_k != 0.0:
+        tpms_maps["unseen_downstream_strip"] = round(
+            ref_maps["unseen_downstream_strip"] + tpms_downstream_offset_k, 2
+        )
+
+    return [
+        {
+            "candidate_id": ref_id,
+            "family": "straight_channel",
+            "pressure_drop_pa": round(ref_dp_pa, 4),
+            "flow_rate_lpm": ref_q_lpm,
+            "wetted_area_cm2": 14.20,
+            "per_map_temperatures_k": ref_maps,
+            "conditions": dict(cond),
+            "provenance": {
+                "solver_name": "chtMultiRegionFoam",
+                "solver_version": "OpenFOAM-v2312",
+                "coarse_cell_count": 1400000,
+                "fine_cell_count": 4200000,
+                "continuity_residual": 1.5e-5,
+                "energy_residual": 3.2e-7,
+                "energy_balance_error_pct": 0.45,
+                "pumping_power_error_pct": 0.02,
+                "grid_independence_error_pct": 1.25,
+                "E_Nu": 1.0,
+                "E_f": 1.0,
+            },
+        },
+        {
+            "candidate_id": tpms_id,
+            "family": tpms_family,
+            "pressure_drop_pa": round(tpms_dp_pa, 4),
+            "flow_rate_lpm": tpms_q_lpm,
+            "wetted_area_cm2": 15.10,
+            "per_map_temperatures_k": tpms_maps,
+            "conditions": dict(cond),
+            "provenance": {
+                "solver_name": "chtMultiRegionFoam",
+                "solver_version": "OpenFOAM-v2312",
+                "coarse_cell_count": 1800000,
+                "fine_cell_count": 5400000,
+                "continuity_residual": 2.1e-5,
+                "energy_residual": 4.0e-7,
+                "energy_balance_error_pct": 0.58,
+                "pumping_power_error_pct": 0.03,
+                "grid_independence_error_pct": 1.65,
+                "E_Nu": tpms_e_nu,
+                "E_f": tpms_e_f,
+            },
+        },
+    ]
+
+
+class TestCrossoverRegimeCHTGate:
+    """Verify 0.03 W, 0.15 W, and >= 0.50 W regime scoping, baselines, geometries, and crossover checks."""
+
+    def test_regime_config_table_maps_power_regimes_to_baselines_and_policies(self):
+        r003 = cht_gate.get_cht_regime_config(0.03)
+        assert r003["regime_id"] == "low_power_003w"
+        assert r003["default_reference_candidate"] == "straight_ch_20_d50"
+        assert r003["tpms_escalation_allowed"] is True
+        assert r003["crossover_policy"] == "ALLOW_WITH_CROSSOVER_CHECK"
+
+        r015 = cht_gate.get_cht_regime_config(0.15)
+        assert r015["regime_id"] == "mid_power_015w"
+        assert r015["default_reference_candidate"] == "straight_ch_10_d50"
+        assert r015["tpms_escalation_allowed"] is True
+        assert r015["crossover_policy"] == "ALLOW_WITH_CROSSOVER_CHECK"
+
+        r050 = cht_gate.get_cht_regime_config(0.50)
+        assert r050["regime_id"] == "high_power_050w_plus"
+        assert r050["default_reference_candidate"] == "straight_ch_10_d50"
+        assert r050["tpms_escalation_allowed"] is False
+        assert r050["crossover_policy"] == "BLOCK_TPMS_BASEPLATE_CONDUCTION_DOMINATED"
+
+        with pytest.raises(ValueError, match="target_pumping_power_w"):
+            cht_gate.get_cht_regime_config(0.0)
+        with pytest.raises(ValueError, match="target_pumping_power_w"):
+            cht_gate.get_cht_regime_config(-0.1)
+
+    @pytest.mark.parametrize("power_w", [0.50, 0.75, 1.0])
+    def test_pre_cht_regime_screen_blocks_tpms_at_or_above_050w(self, power_w):
+        screen = cht_gate.screen_cht_regime(
+            target_pumping_power_w=power_w,
+            candidates=("straight_ch_10_d50", "diamond_p3_t00", "primitive_p4_t00"),
+        )
+        assert screen["status"] == "BLOCKED"
+        assert screen["allowed"] is False
+        assert screen["override_applied"] is False
+        assert screen["evidence_tier"] is None
+        assert screen["reason_code"] == "BASEPLATE_CONDUCTION_DOMINATED_HIGH_POWER"
+        assert "baseplate conduction" in screen["reason"].lower()
+        assert set(screen["blocked_candidates"]) == {
+            "diamond_p3_t00",
+            "primitive_p4_t00",
+        }
+
+        # Heuristic benchmark must return BLOCKED without executing solver
+        blocked_heur = cht_gate.run_matched_power_cht_gate_benchmark(
+            candidates=("straight_ch_10_d50", "diamond_p3_t00"),
+            target_pumping_power_w=power_w,
+        )
+        assert blocked_heur["status"] == "BLOCKED"
+        assert blocked_heur["evidence_tier"] is None
+        assert blocked_heur["decision"] is None
+        assert blocked_heur["candidates"] == []
+
+        # External CHT evaluation must return BLOCKED without promoting to CALIBRATED_NAVIER_STOKES_CHT
+        payload = _make_regime_external_payload(
+            target_pumping_power_w=power_w,
+            ref_id="straight_ch_10_d50",
+            ref_w_k=17.46,
+            tpms_id="diamond_p3_t00",
+            tpms_family="tpms_diamond",
+            tpms_w_k=19.77,
+            tpms_e_nu=5.0,
+            tpms_e_f=1.5,
+        )
+        blocked_ext = cht_gate.evaluate_external_cht_results(
+            payload,
+            target_pumping_power_w=power_w,
+        )
+        assert blocked_ext["status"] == "BLOCKED"
+        assert blocked_ext["two_regime_verdict"] == "BLOCKED"
+        assert blocked_ext["evidence_tier"] is None
+        assert blocked_ext["surviving_finalists"] == []
+
+    def test_high_power_override_allows_explicit_execution(self):
+        screen = cht_gate.screen_cht_regime(
+            target_pumping_power_w=0.50,
+            candidates=("straight_ch_10_d50", "diamond_p3_t00"),
+            allow_high_power_override=True,
+        )
+        assert screen["status"] == "ALLOWED_WITH_OVERRIDE"
+        assert screen["allowed"] is True
+        assert screen["override_applied"] is True
+
+        payload = _make_regime_external_payload(
+            target_pumping_power_w=0.50,
+            ref_id="straight_ch_10_d50",
+            ref_w_k=17.46,
+            tpms_id="diamond_p3_t00",
+            tpms_family="tpms_diamond",
+            tpms_w_k=19.77,
+            tpms_e_nu=5.0,
+            tpms_e_f=1.5,
+        )
+        res = cht_gate.evaluate_external_cht_results(
+            payload,
+            target_pumping_power_w=0.50,
+            allow_high_power_override=True,
+        )
+        assert res["status"] == "COMPLETED"
+        assert res["evidence_tier"] == stage5_compare.EVIDENCE_TIER_CHT
+        assert res["crossover_summary"]["crossover_verdict"] == "FAIL"
+
+    def test_pre_cht_regime_screen_allows_003w_and_015w_with_baselines_and_thresholds(
+        self,
+    ):
+        s003 = cht_gate.screen_cht_regime(
+            target_pumping_power_w=0.03,
+            candidates=("straight_ch_20_d50", "primitive_p4_t00"),
+        )
+        assert s003["status"] == "ALLOWED"
+        assert s003["allowed"] is True
+        assert s003["reference_candidate_id"] == "straight_ch_20_d50"
+        assert any(
+            t["min_E_Nu"] == 2.0 and t["max_E_f"] == 1.5
+            for t in s003["crossover_thresholds"]
+        )
+
+        s015 = cht_gate.screen_cht_regime(
+            target_pumping_power_w=0.15,
+            candidates=("straight_ch_10_d50", "gyroid_p3_t00"),
+        )
+        assert s015["status"] == "ALLOWED"
+        assert s015["allowed"] is True
+        assert s015["reference_candidate_id"] == "straight_ch_10_d50"
+        assert any(
+            t["min_E_Nu"] == 3.0 and t["max_E_f"] == 1.0
+            for t in s015["crossover_thresholds"]
+        )
+        assert any(
+            t["min_E_Nu"] == 5.0 and t["max_E_f"] == 2.5
+            for t in s015["crossover_thresholds"]
+        )
+
+    @pytest.mark.parametrize(
+        "candidate_id,expected_family",
+        [
+            ("straight_ch_10_d50", "straight_channel"),
+            ("straight_ch_12_d50", "straight_channel"),
+            ("straight_ch_20_d50", "straight_channel"),
+            ("primitive_p4_t00", "tpms_primitive"),
+            ("gyroid_p3_t00", "tpms_gyroid"),
+            ("diamond_p3_t00", "tpms_diamond"),
+        ],
+    )
+    def test_all_six_geometries_build_and_solve_matched_power(
+        self, candidate_id, expected_family
+    ):
+        geom = cht_gate.build_matched_power_geometry(candidate_id, nx=12, ny=40, nz=4)
+        assert geom["family"] == expected_family
+        assert 0.1 < geom["porosity"] < 0.9
+        assert geom["wetted_area_cm2"] > 0.0
+
+        flow = cht_gate._solve_matched_power_flow(geom, target_pumping_power_w=0.03)
+        assert flow["pumping_power_w"] == pytest.approx(0.03, rel=1e-4)
+        assert flow["pressure_drop_pa"] <= 30000.0
+
+    def test_external_cht_validation_at_003w_against_straight_ch_20_d50(self):
+        payload = _make_regime_external_payload(
+            target_pumping_power_w=0.03,
+            ref_id="straight_ch_20_d50",
+            ref_w_k=30.77,
+            tpms_id="primitive_p4_t00",
+            tpms_family="tpms_primitive",
+            tpms_w_k=30.48,
+            tpms_e_nu=2.1,
+            tpms_e_f=1.4,
+        )
+        decision = cht_gate.evaluate_external_cht_results(
+            payload,
+            target_pumping_power_w=0.03,
+            command="pytest tests/test_two_regime_cht_gate.py -k 003w",
+        )
+        assert decision["status"] == "COMPLETED"
+        assert decision["evidence_tier"] == stage5_compare.EVIDENCE_TIER_CHT
+        assert decision["regime_id"] == "low_power_003w"
+        assert decision["reference_candidate_id"] == "straight_ch_20_d50"
+        assert decision["two_regime_verdict"] == "PASS"
+        assert len(decision["unseen_heat_maps"]) == 6
+
+        finalists = {f["candidate_id"]: f for f in decision["surviving_finalists"]}
+        prim = finalists["primitive_p4_t00"]
+        assert prim["W_reference_minus_candidate_k"] == pytest.approx(0.29, abs=1e-2)
+        assert set(prim["per_map_deltas_k"].keys()) == set(
+            load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES
+        )
+        assert prim["E_Nu"] == pytest.approx(2.1)
+        assert prim["E_f"] == pytest.approx(1.4)
+        assert prim["crossover_evaluation"]["meets_crossover_threshold"] is True
+        assert decision["crossover_summary"]["crossover_verdict"] == "PASS"
+
+    def test_external_cht_validation_at_015w_against_straight_ch_10_d50(self):
+        payload = _make_regime_external_payload(
+            target_pumping_power_w=0.15,
+            ref_id="straight_ch_10_d50",
+            ref_w_k=22.12,
+            tpms_id="gyroid_p3_t00",
+            tpms_family="tpms_gyroid",
+            tpms_w_k=21.48,
+            tpms_e_nu=3.2,
+            tpms_e_f=1.0,
+        )
+        decision = cht_gate.evaluate_external_cht_results(
+            payload,
+            target_pumping_power_w=0.15,
+            command="pytest tests/test_two_regime_cht_gate.py -k 015w",
+        )
+        assert decision["status"] == "COMPLETED"
+        assert decision["evidence_tier"] == stage5_compare.EVIDENCE_TIER_CHT
+        assert decision["regime_id"] == "mid_power_015w"
+        assert decision["reference_candidate_id"] == "straight_ch_10_d50"
+        assert decision["two_regime_verdict"] == "PASS"
+
+        finalists = {f["candidate_id"]: f for f in decision["surviving_finalists"]}
+        gyr = finalists["gyroid_p3_t00"]
+        assert gyr["W_reference_minus_candidate_k"] == pytest.approx(0.64, abs=1e-2)
+        assert set(gyr["per_map_deltas_k"].keys()) == set(
+            load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES
+        )
+        assert gyr["E_Nu"] == pytest.approx(3.2)
+        assert gyr["E_f"] == pytest.approx(1.0)
+        assert gyr["crossover_evaluation"]["meets_crossover_threshold"] is True
+        assert decision["crossover_summary"]["crossover_verdict"] == "PASS"
+
+    def test_external_cht_reports_crossover_fail_when_below_threshold(self):
+        payload = _make_regime_external_payload(
+            target_pumping_power_w=0.15,
+            ref_id="straight_ch_10_d50",
+            ref_w_k=22.12,
+            tpms_id="diamond_p3_t00",
+            tpms_family="tpms_diamond",
+            tpms_w_k=22.50,
+            tpms_e_nu=2.2,
+            tpms_e_f=1.8,
+        )
+        decision = cht_gate.evaluate_external_cht_results(
+            payload,
+            target_pumping_power_w=0.15,
+        )
+        assert decision["evidence_tier"] == stage5_compare.EVIDENCE_TIER_CHT
+        assert decision["crossover_summary"]["crossover_verdict"] == "FAIL"
+        cand_summary = decision["crossover_summary"]["candidates"][0]
+        assert cand_summary["E_Nu"] == pytest.approx(2.2)
+        assert cand_summary["E_f"] == pytest.approx(1.8)
+        assert cand_summary["meets_crossover_threshold"] is False
+        assert cand_summary["worst_map_regression_k"] < 0.0
+
+    def test_heuristic_benchmark_at_003w_uses_straight_ch_20_d50_and_stays_exploratory(
+        self,
+    ):
+        res = cht_gate.run_matched_power_cht_gate_benchmark(
+            target_pumping_power_w=0.03,
+            coarse_grid=(12, 24, 4),
+            fine_grid=(16, 40, 8),
+        )
+        assert res["status"] == "COMPLETED"
+        assert res["evidence_tier"] == stage5_compare.EVIDENCE_TIER_HEURISTIC
+        assert res["regime_id"] == "low_power_003w"
+        assert res["decision"]["reference_candidate_id"] == "straight_ch_20_d50"
+        assert res["pumping_power_check"]["matched"] is True
+        for f in res["decision"]["surviving_finalists"]:
+            assert f["manufacturing_approved"] is False
+            assert f["gate_status"] == "EXPLORATORY_HEURISTIC_ONLY"
 
 
 class TestFiniteNumericValidationTwoRegimeGates:
@@ -1214,4 +1619,241 @@ class TestFiniteNumericValidationTwoRegimeGates:
             stage5_cli.run_two_regime_cli(
                 benchmark_path=str(nan_path),
                 output_dir=str(out_dir),
+            )
+
+
+class TestWUnseenConsistencyValidation:
+    """Verify W_unseen_k is finite and consistent with max(per_map_temperatures_k) across all gates."""
+
+    @staticmethod
+    def _make_worse_candidate_with_fabricated_w(
+        evidence_tier: str, include_provenance: bool = False
+    ):
+        cand = {
+            "candidate_id": "cand_worse",
+            "family": "tpms_diamond",
+            "W_unseen_k": 40.0,
+            "pressure_drop_pa": 2814.12,
+            "flow_rate_lpm": 3.20,
+            "wetted_area_cm2": 13.94,
+            "per_map_temperatures_k": {
+                "unseen_downstream_strip": 52.10,
+                "unseen_edge_mid_bot": 75.00,
+                "unseen_edge_mid_top": 75.00,
+                "unseen_corner_inlet_bot": 75.00,
+                "unseen_corner_outlet_top": 75.00,
+                "unseen_dual_diagonal": 75.00,
+            },
+            "evidence_tier": evidence_tier,
+            "conditions": dict(load_cases.LOCKED_BENCHMARK_CONDITIONS),
+        }
+        if include_provenance:
+            cand["grid_independence_error_pct"] = 1.5
+            cand["provenance"] = {
+                "solver_name": "chtMultiRegionFoam",
+                "solver_version": "OpenFOAM-v2312",
+                "coarse_cell_count": 1800000,
+                "fine_cell_count": 5200000,
+                "continuity_residual": 2.4e-5,
+                "energy_residual": 3.1e-7,
+                "energy_balance_error_pct": 0.65,
+                "pumping_power_error_pct": 0.06,
+                "grid_independence_error_pct": 1.5,
+            }
+        return cand
+
+    def test_validate_external_cht_candidate_rejects_fabricated_w_unseen(self):
+        payload = make_valid_openfoam_cht_payload()
+        worse = self._make_worse_candidate_with_fabricated_w(
+            stage5_compare.EVIDENCE_TIER_CHT, include_provenance=True
+        )
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            cht_gate.validate_external_cht_candidate(worse)
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            cht_gate.evaluate_external_cht_results([payload[0], worse])
+
+    @pytest.mark.parametrize(
+        "bad_w",
+        [
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "not-a-number",
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            True,
+            False,
+        ],
+    )
+    def test_validate_external_cht_candidate_rejects_non_finite_w_unseen(self, bad_w):
+        payload = make_valid_openfoam_cht_payload()
+        cand = dict(payload[1], W_unseen_k=bad_w)
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            cht_gate.validate_external_cht_candidate(cand)
+
+    def test_validate_external_cht_candidate_allows_omitted_or_rounded_w_unseen(self):
+        payload = make_valid_openfoam_cht_payload()
+        cand_none = dict(payload[1], W_unseen_k=None)
+        rec_none = cht_gate.validate_external_cht_candidate(cand_none)
+        assert rec_none["W_unseen_k"] == pytest.approx(50.80, abs=1e-9)
+
+        cand_rounded = dict(payload[1], W_unseen_k=50.8004)
+        rec_rounded = cht_gate.validate_external_cht_candidate(cand_rounded)
+        assert rec_rounded["W_unseen_k"] == pytest.approx(50.80, abs=1e-9)
+
+    @pytest.mark.parametrize(
+        "tier",
+        [
+            stage5_compare.EVIDENCE_TIER_DARCY,
+            stage5_compare.EVIDENCE_TIER_CHT,
+        ],
+    )
+    def test_evaluate_two_regime_selection_rejects_fabricated_w_unseen(self, tier):
+        ref = dict(make_valid_openfoam_cht_payload()[0])
+        ref["evidence_tier"] = tier
+        ref["grid_independence_error_pct"] = 1.45
+        worse = self._make_worse_candidate_with_fabricated_w(
+            tier, include_provenance=(tier == stage5_compare.EVIDENCE_TIER_CHT)
+        )
+        with pytest.raises(
+            ValueError, match="inconsistent with max\\(per_map_temperatures_k\\)"
+        ):
+            stage5_compare.evaluate_two_regime_selection([ref, worse])
+
+        # Omitting W_unseen_k computes authoritative 75.0 K and denies approval
+        worse_honest = dict(worse)
+        worse_honest.pop("W_unseen_k")
+        decision = stage5_compare.evaluate_two_regime_selection([ref, worse_honest])
+        cand_out = next(
+            f
+            for f in decision["surviving_finalists"]
+            if f["candidate_id"] == "cand_worse"
+        )
+        assert cand_out["W_unseen_k"] == pytest.approx(75.0, abs=1e-9)
+        assert cand_out["manufacturing_approved"] is False
+        if tier == stage5_compare.EVIDENCE_TIER_DARCY:
+            assert cand_out["requires_cht_gate"] is True
+        else:
+            assert cand_out["gate_status"] == "CHT_NO_IMPROVEMENT"
+
+    def test_evaluate_two_regime_selection_rejects_mismatched_w_on_reference_and_rejected(
+        self,
+    ):
+        bench = make_synthetic_18_candidate_fixture(
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY
+        )
+        # Reference mismatch
+        cands_ref_bad = [dict(c) for c in bench["candidates"][:2]]
+        for c in cands_ref_bad:
+            if c["candidate_id"] == "straight_ch_12_d50":
+                c["W_unseen_k"] = 50.0
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            stage5_compare.evaluate_two_regime_selection(cands_ref_bad)
+
+        # Hydraulically rejected candidate mismatch
+        cands_rej_bad = [dict(c) for c in bench["candidates"][:3]]
+        cands_rej_bad[2]["W_unseen_k"] = 50.0
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            stage5_compare.evaluate_two_regime_selection(cands_rej_bad)
+
+    def test_load_cases_rejects_mismatched_w_unseen_in_json_csv_and_builder(
+        self, tmp_path
+    ):
+        # Builder check
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            load_cases._make_benchmark_candidate(
+                candidate_id="cand_worse",
+                family="tpms_diamond",
+                w_unseen_k=40.0,
+                dp_pa=2814.12,
+                q_lpm=3.20,
+                wetted_area_cm2=13.94,
+                per_map_temperatures_k={
+                    m: 75.0 for m in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES
+                },
+            )
+
+        # JSON benchmark check
+        ref = dict(
+            make_valid_openfoam_cht_payload()[0],
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY,
+        )
+        worse = self._make_worse_candidate_with_fabricated_w(
+            stage5_compare.EVIDENCE_TIER_DARCY
+        )
+        json_path = tmp_path / "mismatched_benchmark.json"
+        json_path.write_text(json.dumps({"candidates": [ref, worse]}, indent=2))
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            load_cases.load_shifting_hotspot_benchmark(str(json_path))
+
+        # CSV benchmark check
+        csv_path = tmp_path / "mismatched_benchmark.csv"
+        fieldnames = [
+            "candidate_id",
+            "family",
+            "W_unseen_k",
+            "pressure_drop_pa",
+            "flow_rate_lpm",
+            "wetted_area_cm2",
+            "evidence_tier",
+            *load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES,
+        ]
+        with open(csv_path, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            row = {
+                "candidate_id": "cand_worse",
+                "family": "tpms_diamond",
+                "W_unseen_k": 40.0,
+                "pressure_drop_pa": 2814.12,
+                "flow_rate_lpm": 3.20,
+                "wetted_area_cm2": 13.94,
+                "evidence_tier": stage5_compare.EVIDENCE_TIER_DARCY,
+                **worse["per_map_temperatures_k"],
+            }
+            writer.writerow(row)
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            load_cases.load_shifting_hotspot_benchmark(str(csv_path))
+
+    def test_cli_two_regime_fails_closed_on_mismatched_w_unseen(self, tmp_path):
+        ref_darcy = dict(
+            make_valid_openfoam_cht_payload()[0],
+            evidence_tier=stage5_compare.EVIDENCE_TIER_DARCY,
+        )
+        worse_darcy = self._make_worse_candidate_with_fabricated_w(
+            stage5_compare.EVIDENCE_TIER_DARCY
+        )
+        bench_bad = tmp_path / "bad_darcy.json"
+        bench_bad.write_text(
+            json.dumps({"candidates": [ref_darcy, worse_darcy]}, indent=2)
+        )
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            stage5_cli.run_two_regime_cli(
+                benchmark_path=str(bench_bad),
+                output_dir=str(tmp_path / "out_bad_darcy"),
+            )
+
+        # Valid Darcy benchmark + mismatched external CHT JSON
+        bench_ok = tmp_path / "ok_darcy.json"
+        worse_darcy_ok = dict(worse_darcy)
+        worse_darcy_ok.pop("W_unseen_k")
+        bench_ok.write_text(
+            json.dumps({"candidates": [ref_darcy, worse_darcy_ok]}, indent=2)
+        )
+        ext_bad = tmp_path / "bad_cht.json"
+        worse_cht = self._make_worse_candidate_with_fabricated_w(
+            stage5_compare.EVIDENCE_TIER_CHT, include_provenance=True
+        )
+        ext_bad.write_text(
+            json.dumps(
+                {"candidates": [make_valid_openfoam_cht_payload()[0], worse_cht]},
+                indent=2,
+            )
+        )
+        with pytest.raises(ValueError, match="W_unseen_k"):
+            stage5_cli.run_two_regime_cli(
+                benchmark_path=str(bench_ok),
+                external_cht_json=str(ext_bad),
+                output_dir=str(tmp_path / "out_bad_cht"),
             )

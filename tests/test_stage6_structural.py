@@ -1,5 +1,6 @@
 """Tests for Stage 6 structural screening."""
 
+import json
 import os
 import sys
 
@@ -373,7 +374,8 @@ class TestSchemaStability:
 
     def test_manufacturability_schema(self):
         """Test manufacturability output schema."""
-        volume = np.random.random((20, 20, 20)) < 0.5
+        rng = np.random.default_rng(42)
+        volume = rng.random((20, 20, 20)) < 0.5
         requirements = {
             "min_wall_thickness_mm": 0.5,
             "min_feature_size_mm": 0.5,
@@ -417,3 +419,150 @@ class TestSmokeRun:
         candidate = candidates[0]
         assert "candidate_id" in candidate
         assert "metrics" in candidate
+
+
+class TestStage6PathConfinement:
+    """Regression tests for Stage 6 exports.raw path confinement."""
+
+    def test_reconstruct_loads_legitimate_in_root_volume(self, tmp_path):
+        """Legitimate exports.raw inside allowed_geometry_root is loaded."""
+        from stage6_structural import cli as stage6_cli
+
+        stage3_root = tmp_path / "stage3"
+        vol_path = stage3_root / "candidate_01" / "geometry" / "volume.npy"
+        vol_path.parent.mkdir(parents=True)
+        expected = np.zeros((4, 5, 6), dtype=np.uint8)
+        expected[1:3, 1:4, 2:5] = 1
+        np.save(vol_path, expected)
+
+        stage3_metadata = {
+            "provenance": {"exports": {"raw": str(vol_path)}},
+            "validation": {
+                "bounding_box": {"dimensions_voxels": {"nx": 10, "ny": 10, "nz": 10}}
+            },
+        }
+
+        volume = stage6_cli.reconstruct_volume_from_stage3(
+            stage3_metadata,
+            allowed_geometry_root=stage3_root,
+        )
+        assert volume.shape == (4, 5, 6)
+        assert np.array_equal(volume, expected.astype(bool))
+
+    def test_reconstruct_refuses_without_allowed_root(self, tmp_path, capsys):
+        """Without allowed_geometry_root, external raw path is neither loaded nor echoed."""
+        from stage6_structural import cli as stage6_cli
+
+        outside_npy = tmp_path / "outside_canary.npy"
+        np.save(outside_npy, np.ones((4, 5, 6), dtype=np.uint8))
+
+        stage3_metadata = {
+            "provenance": {"exports": {"raw": str(outside_npy)}},
+            "validation": {
+                "bounding_box": {"dimensions_voxels": {"nx": 8, "ny": 8, "nz": 8}},
+                "porosity": 0.5,
+            },
+        }
+
+        volume = stage6_cli.reconstruct_volume_from_stage3(stage3_metadata)
+        captured = capsys.readouterr()
+        assert volume.shape == (8, 8, 8)
+        assert str(outside_npy) not in captured.out
+
+        with pytest.raises(ValueError):
+            stage6_cli.reconstruct_volume_from_stage3(stage3_metadata, strict=True)
+
+    def test_reconstruct_rejects_outside_absolute_traversal_and_symlink(
+        self, tmp_path, capsys
+    ):
+        """Outside absolute paths, ../ traversals, and escaping symlinks are rejected."""
+        from stage6_structural import cli as stage6_cli
+
+        stage3_root = tmp_path / "stage3"
+        stage3_root.mkdir()
+        outside_npy = tmp_path / "outside_secret.npy"
+        np.save(outside_npy, np.ones((4, 5, 6), dtype=np.uint8))
+
+        escape_link = stage3_root / "escape.npy"
+        escape_link.symlink_to(outside_npy)
+
+        attack_paths = [
+            str(outside_npy),
+            str(stage3_root / ".." / "outside_secret.npy"),
+            "../outside_secret.npy",
+            str(escape_link),
+        ]
+
+        for raw_path in attack_paths:
+            stage3_metadata = {
+                "provenance": {"exports": {"raw": raw_path}},
+                "validation": {
+                    "bounding_box": {"dimensions_voxels": {"nx": 7, "ny": 7, "nz": 7}},
+                    "porosity": 0.5,
+                },
+            }
+
+            volume = stage6_cli.reconstruct_volume_from_stage3(
+                stage3_metadata,
+                allowed_geometry_root=stage3_root,
+                strict=False,
+            )
+            captured = capsys.readouterr()
+            assert volume.shape == (7, 7, 7)
+            assert str(outside_npy) not in captured.out
+            assert "outside_secret.npy" not in captured.out
+
+            with pytest.raises(ValueError):
+                stage6_cli.reconstruct_volume_from_stage3(
+                    stage3_metadata,
+                    allowed_geometry_root=stage3_root,
+                    strict=True,
+                )
+
+    def test_cli_does_not_load_or_print_outside_canary_npy(self, tmp_path):
+        """CLI run with poisoned exports.raw must not load or print the outside canary .npy."""
+        import shutil
+        import subprocess
+
+        stage5_smoke = os.path.join(
+            os.path.dirname(__file__), "..", "results", "stage5_thermal_smoke"
+        )
+        stage5_copy = tmp_path / "stage5_poisoned"
+        shutil.copytree(stage5_smoke, stage5_copy)
+
+        outside_canary = tmp_path / "OUTSIDE_STAGE6_CANARY_9821.npy"
+        np.save(outside_canary, np.ones((4, 5, 6), dtype=np.uint8))
+
+        summary = load_cases.load_stage5_summary(str(stage5_copy))
+        cand_id = summary["candidates"][0]["candidate_id"]
+        prov_file = stage5_copy / cand_id / "provenance.json"
+        with open(prov_file) as f:
+            stage5_prov = json.load(f)
+        stage5_prov["stage4_source"]["provenance"]["stage3_source"]["provenance"][
+            "exports"
+        ]["raw"] = str(outside_canary)
+        with open(prov_file, "w") as f:
+            json.dump(stage5_prov, f)
+
+        stage6_out = tmp_path / "stage6_out"
+        cli_path = os.path.join(
+            os.path.dirname(__file__), "..", "src", "stage6_structural", "cli.py"
+        )
+        proc = subprocess.run(
+            [
+                sys.executable,
+                cli_path,
+                "run",
+                str(stage5_copy),
+                "--output",
+                str(stage6_out),
+                "--top-k",
+                "1",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert str(outside_canary) not in proc.stdout
+        assert "OUTSIDE_STAGE6_CANARY_9821" not in proc.stdout
+        assert "shape=(4, 5, 6)" not in proc.stdout

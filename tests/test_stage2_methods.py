@@ -3,9 +3,12 @@
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from stage1_2d.schemas import GridConfig
+from stage2_inverse import _evaluation
 from stage2_inverse.objectives import create_default_objective
 from stage2_inverse.optimize import GeneticOptimizer
 from stage2_inverse.sampler import RandomSearchSampler
@@ -263,3 +266,164 @@ class TestComparisonFairness:
 
         assert len(random_results) > 0
         assert len(genetic_results) > 0
+
+
+class TestEvaluationErrorHandlingAndRanking:
+    """Test shared evaluation exception handling, error-record ranking, and schema parity."""
+
+    EXPECTED_ERROR_KEYS = {
+        "family",
+        "params",
+        "seed",
+        "evaluation_num",
+        "is_valid",
+        "error",
+        "timestamp",
+    }
+
+    EXPECTED_SUCCESS_KEYS = {
+        "family",
+        "params",
+        "seed",
+        "evaluation_num",
+        "mask_id",
+        "total_score",
+        "total_objective",
+        "total_penalty",
+        "is_valid",
+        "objective_breakdown",
+        "constraint_violations",
+        "metrics",
+        "warnings",
+        "timestamp",
+    }
+
+    @pytest.mark.parametrize("failing_stage", ["generate", "evaluate", "objective"])
+    def test_sampler_evaluate_candidate_catches_all_stage_exceptions(
+        self, monkeypatch, failing_stage
+    ):
+        """RandomSearchSampler.evaluate_candidate catches errors from generation, evaluation, and scoring."""
+        grid = GridConfig(50, 50, 0.0001, 0.0001)
+        search_space = create_default_search_space(grid)
+        objective = create_default_objective()
+        sampler = RandomSearchSampler(search_space, objective, seed=42)
+        family, params, sample_seed = sampler.sample_candidate()
+
+        def boom(*args, **kwargs):
+            raise RuntimeError(f"boom in {failing_stage}")
+
+        if failing_stage == "generate":
+            monkeypatch.setattr(_evaluation, "generate_baseline_mask", boom)
+        elif failing_stage == "evaluate":
+            monkeypatch.setattr(_evaluation, "evaluate_mask", boom)
+        else:
+            monkeypatch.setattr(objective, "evaluate", boom)
+
+        result = sampler.evaluate_candidate(family, params, sample_seed)
+
+        assert set(result.keys()) == self.EXPECTED_ERROR_KEYS
+        assert result["is_valid"] is False
+        assert f"boom in {failing_stage}" in result["error"]
+        assert result["evaluation_num"] == 0
+        assert sampler.evaluation_count == 1
+        assert sampler.history[-1] is result
+
+    @pytest.mark.parametrize("failing_stage", ["generate", "evaluate", "objective"])
+    def test_optimizer_evaluate_individual_catches_all_stage_exceptions(
+        self, monkeypatch, failing_stage
+    ):
+        """GeneticOptimizer.evaluate_individual catches errors and updates individual in-place."""
+        grid = GridConfig(50, 50, 0.0001, 0.0001)
+        search_space = create_default_search_space(grid)
+        objective = create_default_objective()
+        optimizer = GeneticOptimizer(
+            search_space, objective, seed=42, population_size=3
+        )
+        optimizer.generation = 2
+        individual = optimizer.create_individual()
+
+        def boom(*args, **kwargs):
+            raise RuntimeError(f"boom in {failing_stage}")
+
+        if failing_stage == "generate":
+            monkeypatch.setattr(_evaluation, "generate_baseline_mask", boom)
+        elif failing_stage == "evaluate":
+            monkeypatch.setattr(_evaluation, "evaluate_mask", boom)
+        else:
+            monkeypatch.setattr(objective, "evaluate", boom)
+
+        result = optimizer.evaluate_individual(individual)
+
+        assert set(result.keys()) == self.EXPECTED_ERROR_KEYS | {"generation"}
+        assert result["generation"] == 2
+        assert result["is_valid"] is False
+        assert f"boom in {failing_stage}" in result["error"]
+        assert individual["score"] == float("-inf")
+        assert individual["is_valid"] is False
+        assert individual["evaluated"] is True
+        assert optimizer.evaluation_count == 1
+        assert optimizer.history[-1] is result
+
+    def test_get_best_valid_only_false_handles_error_records_without_keyerror(self):
+        """Both sampler and optimizer rank error records safely when valid_only=False."""
+        grid = GridConfig(50, 50, 0.0001, 0.0001)
+        search_space = create_default_search_space(grid)
+        objective = create_default_objective()
+
+        mixed_history = [
+            {"family": "straight_channel", "is_valid": False, "error": "gen failed"},
+            {"family": "straight_channel", "is_valid": True, "total_score": 12.5},
+            {"family": "serpentine", "is_valid": False, "total_score": 3.0},
+            {"family": "pin_fin", "is_valid": True, "total_score": 25.0},
+        ]
+
+        sampler = RandomSearchSampler(search_space, objective, seed=42)
+        sampler.history = list(mixed_history)
+        optimizer = GeneticOptimizer(
+            search_space, objective, seed=42, population_size=3
+        )
+        optimizer.history = list(mixed_history)
+
+        for method in (sampler, optimizer):
+            all_ranked = method.get_best(k=10, valid_only=False)
+            assert len(all_ranked) == 4
+            assert all_ranked[0]["total_score"] == 25.0
+            assert all_ranked[1]["total_score"] == 12.5
+            assert all_ranked[2]["total_score"] == 3.0
+            assert "error" in all_ranked[3]
+
+            valid_ranked = method.get_best(k=10, valid_only=True)
+            assert [c["total_score"] for c in valid_ranked] == [25.0, 12.5]
+
+    def test_sampler_and_optimizer_success_schema_parity(self):
+        """Both methods emit identical 14-key success schemas (plus generation for GA)."""
+        grid = GridConfig(50, 50, 0.0001, 0.0001)
+        search_space = create_default_search_space(grid)
+        objective = create_default_objective()
+
+        sampler = RandomSearchSampler(search_space, objective, seed=42)
+        family, params, sample_seed = sampler.sample_candidate()
+        sampler_result = sampler.evaluate_candidate(family, params, sample_seed)
+
+        optimizer = GeneticOptimizer(
+            search_space, objective, seed=42, population_size=3
+        )
+        individual = {
+            "family": family,
+            "params": params,
+            "score": None,
+            "is_valid": None,
+            "evaluated": False,
+        }
+        optimizer_result = optimizer.evaluate_individual(individual)
+
+        assert set(sampler_result.keys()) == self.EXPECTED_SUCCESS_KEYS
+        assert set(optimizer_result.keys()) == self.EXPECTED_SUCCESS_KEYS | {
+            "generation"
+        }
+        assert optimizer_result["generation"] == 0
+        assert optimizer_result["mask_id"] == f"{sampler_result['mask_id']}_gen0"
+        assert optimizer_result["total_score"] == sampler_result["total_score"]
+        assert individual["score"] == optimizer_result["total_score"]
+        assert individual["is_valid"] == optimizer_result["is_valid"]
+        assert individual["evaluated"] is True

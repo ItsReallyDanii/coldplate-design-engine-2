@@ -54,7 +54,7 @@ def create_provenance_record(
         Provenance record dictionary
     """
     return {
-        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
         "stage": "stage4_sim",
         "schema_version": "1.0",
         "candidate_id": candidate_id,
@@ -93,6 +93,11 @@ def create_provenance_record(
                 "iterations": simulation_result["iterations"],
                 "solve_time_s": simulation_result["solve_time_s"],
                 "tolerance": simulation_result["tolerance"],
+                "friction_model": simulation_result.get("friction_model"),
+                "k_minor": simulation_result.get("k_minor"),
+                "outer_iterations": simulation_result.get("outer_iterations"),
+                "outer_residual": simulation_result.get("outer_residual"),
+                "convergence_status": simulation_result.get("convergence_status"),
             },
             "config": config,
         },
