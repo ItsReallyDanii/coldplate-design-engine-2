@@ -16,7 +16,7 @@ Install runtime and test dependencies:
 pip install -r requirements-dev.txt
 ```
 
-Install the package in editable mode without re-resolving dependencies (verifies `setup.py` metadata):
+Install the package in editable mode without re-resolving dependencies (required before running stage CLIs, emitter scripts, or tests because `src/` and `scripts/` rely on standard package imports rather than `sys.path` shims; alternatively set `PYTHONPATH=src`):
 
 ```bash
 pip install -e . --no-deps

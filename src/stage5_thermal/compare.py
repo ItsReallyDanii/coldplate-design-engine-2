@@ -4,11 +4,10 @@ Comparison framework for Stage 5 thermal validation.
 Compares candidates under matched thermal boundary conditions.
 """
 
-import math
-import subprocess
 import numpy as np
 from typing import Dict, List, Any, Optional, Tuple
 
+from common.provenance import get_git_sha
 from stage4_sim import compare as stage4_compare
 from stage4_sim.compare import is_finite_number, _coerce_float
 from . import load_cases
@@ -201,23 +200,6 @@ def verify_comparison_preconditions(
         'passed': len(errors) == 0,
         'errors': errors,
     }
-
-
-def _get_git_commit() -> str:
-    """Return current git HEAD SHA or 'unknown' if unavailable."""
-    try:
-        proc = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return proc.stdout.strip()
-    except Exception:
-        pass
-    return "unknown"
 
 
 def verify_constant_benchmark_envelope(
@@ -643,7 +625,7 @@ def evaluate_two_regime_selection(
         two_regime_verdict = "PASS"
 
     return {
-        "commit": commit or _get_git_commit(),
+        "commit": commit or get_git_sha(),
         "command": command or "stage5_thermal.compare.evaluate_two_regime_selection",
         "evidence_tier": evidence_tier,
         "reference_candidate_id": reference_candidate_id,
@@ -784,7 +766,7 @@ def generate_two_regime_decision_report(
         )
 
     primary = cht_decision or darcy_decision
-    resolved_commit = commit or primary.get("commit") or _get_git_commit()
+    resolved_commit = commit or primary.get("commit") or get_git_sha()
     resolved_command = command or primary.get("command") or "stage5_thermal.compare.generate_two_regime_decision_report"
 
     tiers_present = []

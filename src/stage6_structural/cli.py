@@ -9,9 +9,6 @@ import numpy as np
 from pathlib import Path
 from typing import Optional, Dict, Any, Union
 
-# Add src to path for imports
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-
 from common.path_safety import resolve_confined_path
 from stage6_structural import (
     load_cases,

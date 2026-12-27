@@ -5,9 +5,6 @@ Provides random search baseline for fair comparison.
 
 import numpy as np
 from typing import List, Dict, Any, Tuple
-import sys
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from stage1_2d.schemas import BaselineFamily
 from ._evaluation import evaluate_design, rank_candidates, sample_random_candidate
 from .search_space import Stage2SearchSpace

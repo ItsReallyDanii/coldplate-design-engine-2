@@ -3,10 +3,6 @@
 
 import argparse
 import sys
-from pathlib import Path
-
-# Add src to path
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from stage1_2d.config import load_config
 from stage1_2d.sweep import run_sweep, run_smoke_test

@@ -6,21 +6,10 @@ Handles loading Stage 2 candidates and saving Stage 3 outputs.
 import csv
 import json
 import os
-import numpy as np
 from typing import List, Dict, Any, Optional
 from pathlib import Path
 
-
-class NumpyEncoder(json.JSONEncoder):
-    """JSON encoder that handles numpy types."""
-    def default(self, obj):
-        if isinstance(obj, np.integer):
-            return int(obj)
-        elif isinstance(obj, np.floating):
-            return float(obj)
-        elif isinstance(obj, np.ndarray):
-            return obj.tolist()
-        return super().default(obj)
+from common.serialization import NumpyEncoder
 
 
 def load_stage2_candidates(filepath: str) -> List[Dict[str, Any]]:

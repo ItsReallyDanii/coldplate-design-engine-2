@@ -11,7 +11,8 @@ Constraints enforced here:
   - No changes to existing Stage 4 solver modules
   - Artifact written to results/stage4_sim_full/candidate_gyroid_3d_s0000/
 
-Run from coldplate-design-engine root:
+Prerequisites (run from coldplate-design-engine root):
+    pip install -e . --no-deps  # or set PYTHONPATH=src
     python scripts/emit_stage4_gyroid.py
 """
 
@@ -21,9 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-# Add src to import path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-
+from common.provenance import get_git_sha
 from stage3_geometry import tpms3d
 from stage4_sim import (
     boundary_conditions,
@@ -51,10 +50,6 @@ GYROID_PARAMS = {
 # Diamond z=25 solid_fraction: cand01=0.4376, cand02=0.4296 → mean≈0.4336
 # Gate: [mean - 0.015, mean + 0.015] = [0.414, 0.453]
 SOLID_FRAC_GATE = (0.414, 0.453)
-
-
-def get_git_sha():
-    return prov_mod.get_git_sha()
 
 
 def compute_solid_fraction_z25(vx: np.ndarray, vy: np.ndarray) -> float:
@@ -159,7 +154,7 @@ def main():
     print(f"Gyroid params: {GYROID_PARAMS}")
     print(f"Timestamp    : {TIMESTAMP}")
 
-    git_sha = get_git_sha()
+    git_sha = get_git_sha(cwd=Path(__file__).parent.parent)
     print(f"Git SHA      : {git_sha[:12]}...")
 
     # ------------------------------------------------------------------

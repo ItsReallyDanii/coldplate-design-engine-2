@@ -2,31 +2,10 @@
 Provenance tracking for Stage 5 thermal validation.
 """
 
-import subprocess
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 
-
-def get_git_sha() -> str:
-    """
-    Get current git SHA.
-    
-    Returns:
-        Git SHA string or 'unknown'
-    """
-    try:
-        result = subprocess.run(
-            ['git', 'rev-parse', 'HEAD'],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
-        if result.returncode == 0:
-            return result.stdout.strip()
-    except Exception:
-        pass
-    
-    return 'unknown'
+from common.provenance import get_git_sha
 
 
 def create_stage5_provenance(

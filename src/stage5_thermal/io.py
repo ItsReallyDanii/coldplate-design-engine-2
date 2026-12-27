@@ -8,23 +8,7 @@ import numpy as np
 from typing import Dict, Any, List, Optional
 
 from common.path_safety import safe_child_dir
-
-
-def _to_json_safe(obj: Any) -> Any:
-    """Recursively convert numpy arrays/scalars to JSON-serializable Python types."""
-    if isinstance(obj, np.ndarray):
-        return obj.tolist()
-    if isinstance(obj, (np.floating,)):
-        return float(obj)
-    if isinstance(obj, (np.integer,)):
-        return int(obj)
-    if isinstance(obj, (np.bool_,)):
-        return bool(obj)
-    if isinstance(obj, dict):
-        return {str(k): _to_json_safe(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_to_json_safe(v) for v in obj]
-    return obj
+from common.serialization import to_json_safe
 
 
 def create_output_directory(base_dir: str, candidate_id: str) -> str:
@@ -73,23 +57,23 @@ def save_candidate_results(
     # Save metrics
     metrics_path = os.path.join(cand_dir, 'thermal_metrics.json')
     with open(metrics_path, 'w') as f:
-        json.dump(_to_json_safe(metrics), f, indent=2)
+        json.dump(to_json_safe(metrics), f, indent=2)
     
     # Save provenance
     prov_path = os.path.join(cand_dir, 'provenance.json')
     with open(prov_path, 'w') as f:
-        json.dump(_to_json_safe(provenance), f, indent=2)
+        json.dump(to_json_safe(provenance), f, indent=2)
     
     # Save boundary conditions
     bc_path = os.path.join(cand_dir, 'boundary_conditions.json')
     with open(bc_path, 'w') as f:
-        json.dump(_to_json_safe(boundary_conditions), f, indent=2)
+        json.dump(to_json_safe(boundary_conditions), f, indent=2)
 
     # Save hotspot suite evaluation if present
     if hotspot_evaluation is not None:
         hs_path = os.path.join(cand_dir, 'hotspot_evaluation.json')
         with open(hs_path, 'w') as f:
-            json.dump(_to_json_safe(hotspot_evaluation), f, indent=2)
+            json.dump(to_json_safe(hotspot_evaluation), f, indent=2)
     
     # Save solver info
     solver_info = {

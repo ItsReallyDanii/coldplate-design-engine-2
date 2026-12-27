@@ -12,12 +12,10 @@ import csv
 import json
 import math
 import numpy as np
-import sys
 from pathlib import Path
 from typing import Dict, List, Any, Tuple, Optional
 
 # Import Stage 3 geometry generation for reconstruction
-sys.path.insert(0, str(Path(__file__).parent.parent))
 from common.path_safety import safe_child_dir
 from stage3_geometry import tpms3d, channels3d
 from stage4_sim import compare as stage4_compare
