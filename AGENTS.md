@@ -61,6 +61,8 @@ Verify local Azure deploy workflow gating and print required `production` enviro
 ./scripts/sync_main_ruleset.sh --check --allow-unverified-auto-merge
 ```
 
+- `Ruleset Drift Audit` (`.github/workflows/ruleset-drift-audit.yml`) runs automatically on `pull_request` targeting `main` (running `--check-local`) and on `push` to `main` (running `--check --allow-unverified-auto-merge`) when `.github/rulesets/main.json`, `.github/workflows/ci.yml`, `.github/workflows/ruleset-drift-audit.yml`, or `scripts/sync_main_ruleset.sh` changes, in addition to its daily `schedule` and manual `workflow_dispatch` triggers.
+
 ## Azure Deployment and Production Environment
 
 - In `.github/workflows/main_coldplate-design-engine.yml`, the read-only `test` job runs `python -m pytest tests/ -v --tb=short` on every push to `main` and on `workflow_dispatch`. The `build` job (`needs: test`) runs only after `pytest` passes to verify core package imports, generate `SHA256SUMS.txt`, attest build provenance, and upload the commit- and run-scoped `python-app-${{ github.sha }}-${{ github.run_id }}` artifact. All jobs (`test`, `build`, `deploy`) enforce explicit `timeout-minutes` limits.
