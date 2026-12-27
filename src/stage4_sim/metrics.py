@@ -267,20 +267,17 @@ def compute_reynolds_and_friction_diagnostics(
         re_mean_val = float(existing["re_mean"])
         re_p95_val = float(existing.get("re_p95", re_mean_val))
         re_max_val = float(existing["re_max"])
+        regime_defaults = mesh_or_grid.summarize_flow_regime(
+            re_mean_val, re_p95_val, re_max_val
+        )
         bulk_regime = str(existing.get("bulk_flow_regime", existing["flow_regime"]))
         peak_regime = str(
-            existing.get(
-                "peak_flow_regime", mesh_or_grid.classify_flow_regime(re_max_val)
-            )
+            existing.get("peak_flow_regime", regime_defaults["peak_flow_regime"])
         )
         localized_trans = bool(
             existing.get(
                 "localized_transition",
-                re_mean_val <= mesh_or_grid.RE_LAMINAR_MAX
-                and (
-                    re_p95_val > mesh_or_grid.RE_LAMINAR_MAX
-                    or re_max_val > mesh_or_grid.RE_LAMINAR_MAX
-                ),
+                regime_defaults["localized_transition"],
             )
         )
         return {
@@ -331,58 +328,40 @@ def compute_reynolds_and_friction_diagnostics(
         simulation_result.get("k_minor", boundary_conditions.get("k_minor", 0.0))
     )
 
-    if np.any(fluid_mask):
-        vel = simulation_result["velocity"]
-        vx = vel["vx"][fluid_mask]
-        vy = vel["vy"][fluid_mask]
-        vz = vel["vz"][fluid_mask]
-        v_mag = np.sqrt(vx * vx + vy * vy + vz * vz)
-        re_fluid = (rho * v_mag * d_h) / mu
-        re_mean = float(np.mean(re_fluid))
-        re_p95 = float(np.percentile(re_fluid, 95))
-        re_max = float(np.max(re_fluid))
-        if friction_model == "laminar_darcy":
-            f_eff_over_f_lam = 1.0
-        else:
-            channel_length_m = float(max(fluid_mask.shape[2] - 1, 1)) * (
-                voxel_size_mm / 1000.0
-            )
-            k_lam = float(
-                grid.get("k_fluid_m2") or (2.0 * (d_h**2) / poiseuille_number)
-            )
-            k_eff = mesh_or_grid.compute_effective_turbulent_permeability(
-                k_lam=k_lam,
-                reynolds=re_fluid,
-                d_h=d_h,
-                channel_length_m=channel_length_m,
-                k_minor=k_minor,
-                poiseuille_number=poiseuille_number,
-            )
-            f_eff_over_f_lam = float(np.mean(k_lam / np.maximum(k_eff, 1e-30)))
+    re_diag = mesh_or_grid.compute_reynolds_diagnostics(
+        velocity=simulation_result.get("velocity", {}),
+        fluid_mask=fluid_mask,
+        d_h=d_h,
+        rho=rho,
+        mu=mu,
+    )
+    re_fluid = re_diag["re_fluid"]
+    if re_fluid.size > 0 and friction_model != "laminar_darcy":
+        channel_length_m = float(max(fluid_mask.shape[2] - 1, 1)) * (
+            voxel_size_mm / 1000.0
+        )
+        k_lam = float(grid.get("k_fluid_m2") or (2.0 * (d_h**2) / poiseuille_number))
+        k_eff = mesh_or_grid.compute_effective_turbulent_permeability(
+            k_lam=k_lam,
+            reynolds=re_fluid,
+            d_h=d_h,
+            channel_length_m=channel_length_m,
+            k_minor=k_minor,
+            poiseuille_number=poiseuille_number,
+        )
+        f_eff_over_f_lam = float(np.mean(k_lam / np.maximum(k_eff, 1e-30)))
     else:
-        re_mean = 0.0
-        re_p95 = 0.0
-        re_max = 0.0
         f_eff_over_f_lam = 1.0
 
-    bulk_flow_regime = mesh_or_grid.classify_flow_regime(re_mean)
-    peak_flow_regime = mesh_or_grid.classify_flow_regime(re_max)
-    localized_transition = bool(
-        re_mean <= mesh_or_grid.RE_LAMINAR_MAX
-        and (
-            re_p95 > mesh_or_grid.RE_LAMINAR_MAX or re_max > mesh_or_grid.RE_LAMINAR_MAX
-        )
-    )
-    flow_regime = bulk_flow_regime
     return {
-        "re_mean": re_mean,
-        "re_p95": re_p95,
-        "re_max": re_max,
+        "re_mean": re_diag["re_mean"],
+        "re_p95": re_diag["re_p95"],
+        "re_max": re_diag["re_max"],
         "f_eff_over_f_lam": f_eff_over_f_lam,
-        "flow_regime": flow_regime,
-        "bulk_flow_regime": bulk_flow_regime,
-        "peak_flow_regime": peak_flow_regime,
-        "localized_transition": localized_transition,
+        "flow_regime": re_diag["flow_regime"],
+        "bulk_flow_regime": re_diag["bulk_flow_regime"],
+        "peak_flow_regime": re_diag["peak_flow_regime"],
+        "localized_transition": re_diag["localized_transition"],
         "poiseuille_number": poiseuille_number,
         "friction_model": friction_model,
         "k_minor": k_minor,

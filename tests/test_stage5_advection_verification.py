@@ -435,8 +435,8 @@ class TestIterativeSolverAndCalibratedIntegration:
             "grid_info": cand_orig["grid_info"],
         }
 
-        # Run Stage 5 coupled advection-conduction
-        bc5 = s5_bc.get_matched_thermal_boundary_conditions()
+        # Run Stage 5 coupled advection-conduction with solid baseplate prepended
+        bc5 = s5_bc.get_matched_thermal_boundary_conditions(baseplate_voxels=2)
         res5 = s5_coupling.run_coupled_thermal_simulation(cand, bc5, {"tol": 1e-6})
 
         assert res5["converged"] is True

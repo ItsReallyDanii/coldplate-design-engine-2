@@ -337,7 +337,8 @@ def compute_all_thermal_metrics(
         Comprehensive metrics dictionary with honest labeling
     """
     temperature = thermal_result["temperature"]
-    volume = candidate["geometry"]
+    volume = thermal_result.get("volume", candidate["geometry"])
+    velocity = thermal_result.get("velocity", candidate.get("velocity"))
     voxel_size_mm = candidate["grid_info"]["voxel_size_mm"]
 
     # Thermal quantities (SIMULATED)
@@ -349,7 +350,7 @@ def compute_all_thermal_metrics(
     coupling_diag = compute_coupling_diagnostics(
         temperature=temperature,
         volume=volume,
-        velocity=candidate.get("velocity"),
+        velocity=velocity,
         h_field=thermal_result.get("h_field"),
         voxel_size_mm=voxel_size_mm,
         boundary_conditions=boundary_conditions,
@@ -385,5 +386,14 @@ def compute_all_thermal_metrics(
             "thermal_residual": thermal_result.get("residual", float("inf")),
             "thermal_solver": thermal_result.get("solver", "unknown"),
             "flow_converged": candidate.get("solver_info", {}).get("converged", False),
+            "heated_face_fluid_frac": thermal_result.get("heated_face_fluid_frac"),
+            "baseplate_voxels_prepended": thermal_result.get(
+                "baseplate_voxels_prepended", 0
+            ),
+            "baseplate_thickness_mm": thermal_result.get("baseplate_thickness_mm", 0.0),
+            "allow_fluid_on_heated_face": thermal_result.get(
+                "allow_fluid_on_heated_face", False
+            ),
+            "boundary_warning": thermal_result.get("boundary_warning"),
         },
     }

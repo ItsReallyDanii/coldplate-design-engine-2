@@ -25,6 +25,9 @@ def run_thermal_validation(
     mode: str = "full",
     heat_flux_mode: str = "uniform",
     heat_flux_w_m2: float = 1e6,
+    baseplate_voxels: Optional[int] = None,
+    baseplate_thickness_mm: Optional[float] = None,
+    allow_fluid_on_heated_face: bool = False,
 ) -> Dict[str, Any]:
     """
     Run thermal validation on Stage 4 candidates.
@@ -73,6 +76,9 @@ def run_thermal_validation(
         heat_flux_w_m2=heat_flux_w_m2,
         heatmap_suite_id=suite_meta["suite_id"] if suite_meta else None,
         heatmap_suite_hash=suite_meta["suite_hash"] if suite_meta else None,
+        baseplate_voxels=baseplate_voxels,
+        baseplate_thickness_mm=baseplate_thickness_mm,
+        allow_fluid_on_heated_face=allow_fluid_on_heated_face,
     )
 
     # Solver parameters
@@ -225,7 +231,9 @@ def smoke_test():
         print("  python src/stage4_sim/cli.py smoke")
         sys.exit(1)
 
-    result = run_thermal_validation(stage4_dir, output_dir, top_k=2, mode="smoke")
+    result = run_thermal_validation(
+        stage4_dir, output_dir, top_k=2, mode="smoke", baseplate_voxels=2
+    )
 
     if result["status"] == "success":
         print("Smoke test PASSED!")
@@ -402,6 +410,23 @@ def main():
         default=1e6,
         help="Base bottom heat flux in W/m^2 (default: 1e6)",
     )
+    run_parser.add_argument(
+        "--baseplate-voxels",
+        type=int,
+        default=None,
+        help="Number of uniform solid baseplate voxel layers to prepend on heated_face",
+    )
+    run_parser.add_argument(
+        "--baseplate-thickness-mm",
+        type=float,
+        default=None,
+        help="Target uniform solid baseplate thickness in mm to prepend on heated_face",
+    )
+    run_parser.add_argument(
+        "--allow-fluid-on-heated-face",
+        action="store_true",
+        help="Explicitly opt in to legacy non-physical zero-baseplate runs with fluid on heated_face",
+    )
 
     # Two-regime shifting-hotspot comparison + optional heuristic check / external CHT ingestion
     tr_parser = subparsers.add_parser(
@@ -456,6 +481,9 @@ def main():
             "full",
             heat_flux_mode=args.heat_flux_mode,
             heat_flux_w_m2=args.heat_flux,
+            baseplate_voxels=args.baseplate_voxels,
+            baseplate_thickness_mm=args.baseplate_thickness_mm,
+            allow_fluid_on_heated_face=args.allow_fluid_on_heated_face,
         )
         sys.exit(0 if result["status"] == "success" else 1)
     elif args.command == "two-regime":

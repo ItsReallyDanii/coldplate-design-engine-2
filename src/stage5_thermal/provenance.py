@@ -45,6 +45,15 @@ def create_stage5_provenance(
             "solve_time_s": thermal_result.get("solve_time_s", 0.0),
             "residual": float(thermal_result.get("residual", float("inf"))),
             "solver": thermal_result.get("solver", "unknown"),
+            "heated_face_fluid_frac": thermal_result.get("heated_face_fluid_frac"),
+            "baseplate_voxels_prepended": thermal_result.get(
+                "baseplate_voxels_prepended", 0
+            ),
+            "baseplate_thickness_mm": thermal_result.get("baseplate_thickness_mm", 0.0),
+            "allow_fluid_on_heated_face": thermal_result.get(
+                "allow_fluid_on_heated_face", False
+            ),
+            "boundary_warning": thermal_result.get("boundary_warning"),
         },
         "boundary_conditions": boundary_conditions,
         "solver_params": solver_params,
@@ -55,6 +64,17 @@ def create_stage5_provenance(
             "suite_id": hotspot_evaluation.get("suite_id"),
             "suite_hash": hotspot_evaluation.get("suite_hash"),
             "locked": hotspot_evaluation.get("locked", True),
+            "heated_face_fluid_frac": hotspot_evaluation.get("heated_face_fluid_frac"),
+            "baseplate_voxels_prepended": hotspot_evaluation.get(
+                "baseplate_voxels_prepended", 0
+            ),
+            "baseplate_thickness_mm": hotspot_evaluation.get(
+                "baseplate_thickness_mm", 0.0
+            ),
+            "allow_fluid_on_heated_face": hotspot_evaluation.get(
+                "allow_fluid_on_heated_face", False
+            ),
+            "boundary_warning": hotspot_evaluation.get("boundary_warning"),
             "splits": {
                 split_name: {
                     "W_c": split_data.get("W_c"),
