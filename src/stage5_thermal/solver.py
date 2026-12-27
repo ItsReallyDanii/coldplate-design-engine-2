@@ -29,6 +29,8 @@ import time
 logger = logging.getLogger(__name__)
 
 STAGGERED_FACE_VELOCITY_KEYS = ('vx_f', 'vy_f', 'vz_f', 'vz_in', 'vz_out')
+DEFAULT_PROJECTION_TOL = 1e-10
+DEFAULT_STAGGERED_REL_TOL = 1e-4
 
 
 @contextlib.contextmanager
@@ -138,6 +140,22 @@ def _compute_face_divergence(
     div[:, :, 0] -= vz_in
     div[:, :, -1] += vz_out
     return div
+
+
+def _compute_face_velocity_scale(
+    vx_f: np.ndarray,
+    vy_f: np.ndarray,
+    vz_f: np.ndarray,
+    vz_in: np.ndarray,
+    vz_out: np.ndarray,
+) -> float:
+    """Compute characteristic velocity scale across active staggered face arrays."""
+    max_vals = [
+        float(np.max(np.abs(arr)))
+        for arr in (vx_f, vy_f, vz_f, vz_in, vz_out)
+        if arr.size > 0
+    ]
+    return max(max_vals) if max_vals else 0.0
 
 
 def _build_interior_graph_laplacian_triplets(
@@ -314,6 +332,8 @@ def compute_conservative_face_velocities(
 
     div_after = _compute_face_divergence(vx_f, vy_f, vz_f, vz_in, vz_out, (nx, ny, nz))
     max_div = float(np.max(np.abs(div_after[active]))) if n_active > 0 else 0.0
+    v_scale = _compute_face_velocity_scale(vx_f, vy_f, vz_f, vz_in, vz_out)
+    rel_div = max_div / v_scale if v_scale > 0.0 else 0.0
 
     return {
         'vx_f': vx_f,
@@ -322,7 +342,8 @@ def compute_conservative_face_velocities(
         'vz_in': vz_in,
         'vz_out': vz_out,
         'active_fluid': active,
-        'max_divergence': max_div
+        'max_divergence': max_div,
+        'relative_divergence': rel_div,
     }
 
 
@@ -334,14 +355,20 @@ def _solve_neumann_interior_cleanup(
     fx_mask: np.ndarray,
     fy_mask: np.ndarray,
     fz_mask: np.ndarray,
-    tol: float = 1e-10,
+    tol: float = DEFAULT_PROJECTION_TOL,
     direct_threshold: int = 2000,
+    cg_rtol: Optional[float] = None,
 ) -> np.ndarray:
-    """Solve a pure-Neumann fluid-only Poisson system to clean tiny interior divergence residuals.
+    """Solve a pure-Neumann fluid-only Poisson system to clean interior divergence residuals.
 
     Preserves inlet (vz_in) and outlet (vz_out) boundary fluxes identically by
     updating only interior fluid-fluid faces. One node per through-flow component
     is symmetrically pinned to zero so the graph Laplacian is strictly SPD.
+
+    When ``cg_rtol`` is not explicitly provided, adapts the CG relative residual
+    tolerance to the required reduction ratio ``tol / (sqrt(n_active) * ||rhs||_2)``
+    (clamped to ``[1e-12, 1e-2]``) so both non-pinned cells and the pinned
+    reference cell satisfy ``max_div <= tol`` without over-solving to ``1e-12``.
     """
     n_active = int(np.sum(active))
     active_id, row_parts, col_parts, val_parts, diag = _build_interior_graph_laplacian_triplets(
@@ -372,16 +399,26 @@ def _solve_neumann_interior_cleanup(
     rhs_phi = -div0[active]
     rhs_phi[pin_ids] = 0.0
 
+    if cg_rtol is None:
+        rhs_norm = float(np.linalg.norm(rhs_phi))
+        if rhs_norm > 0.0 and tol > 0.0:
+            # By Cauchy-Schwarz, |div_pin| = |sum r_i| <= sqrt(n_active) * ||r||_2
+            # <= sqrt(n_active) * cg_rtol * rhs_norm <= tol.
+            cg_rtol = float(np.clip(tol / (math.sqrt(n_active) * rhs_norm), 1e-12, 1e-2))
+        else:
+            cg_rtol = 1e-12
+
     return _solve_projection_poisson(
-        L, rhs_phi, active, direct_threshold=direct_threshold, cg_rtol=min(tol * 1e-2, 1e-12)
+        L, rhs_phi, active, direct_threshold=direct_threshold, cg_rtol=cg_rtol
     )
 
 
 def resolve_face_velocities(
     volume: np.ndarray,
     velocity: Dict[str, np.ndarray],
-    tol: float = 1e-10,
+    tol: Optional[float] = None,
     direct_threshold: int = 2000,
+    rel_tol: Optional[float] = DEFAULT_STAGGERED_REL_TOL,
 ) -> Dict[str, Any]:
     """
     Resolve discretely mass-conserving face velocities for Stage 5 advection.
@@ -389,15 +426,22 @@ def resolve_face_velocities(
     When exact Stage 4 staggered Darcy face arrays (``vx_f``, ``vy_f``,
     ``vz_f``, ``vz_in``, ``vz_out``) are supplied in ``velocity``, consumes
     them directly: masks solid-fluid faces and disconnected fluid pockets,
-    validates discrete divergence, and applies a flux-preserving pure-Neumann
-    interior residual cleanup only if the Stage 4 CG tolerance or solid-wall
-    masking leaves divergence above ``tol`` (never altering inlet/outlet flux
+    balances per-component inlet/outlet fluxes, validates scale-normalized
+    discrete divergence, and applies a flux-preserving pure-Neumann interior
+    residual cleanup only when ``max_divergence`` exceeds ``rel_tol * v_scale``
+    or an explicit strict absolute ``tol`` (never altering inlet/outlet flux
     signs or total flow rate).
 
     When staggered face arrays are absent (legacy cell-centered
     ``{'vx', 'vy', 'vz'}`` dictionaries), logs a warning and falls back
     cleanly to ``compute_conservative_face_velocities``.
     """
+    if tol is not None and (not math.isfinite(tol) or tol < 0.0):
+        raise ValueError(f"tol must be finite and non-negative, got {tol!r}.")
+    if rel_tol is not None and (not math.isfinite(rel_tol) or rel_tol < 0.0):
+        raise ValueError(f"rel_tol must be finite and non-negative, got {rel_tol!r}.")
+
+    fallback_tol = float(tol) if tol is not None else DEFAULT_PROJECTION_TOL
     fluid = np.asarray(volume, dtype=bool)
     nx, ny, nz = fluid.shape
 
@@ -421,7 +465,7 @@ def resolve_face_velocities(
                 ", ".join(STAGGERED_FACE_VELOCITY_KEYS),
             )
         return compute_conservative_face_velocities(
-            fluid, velocity, tol=tol, direct_threshold=direct_threshold
+            fluid, velocity, tol=fallback_tol, direct_threshold=direct_threshold
         )
 
     expected_shapes = {
@@ -456,12 +500,26 @@ def resolve_face_velocities(
     vz_out = np.where(out_mask, copied['vz_out'], 0.0)
 
     n_active = int(np.sum(active))
-    div0 = _compute_face_divergence(vx_f, vy_f, vz_f, vz_in, vz_out, (nx, ny, nz))
-    max_div = float(np.max(np.abs(div0[active]))) if n_active > 0 else 0.0
+    div_pre = _compute_face_divergence(vx_f, vy_f, vz_f, vz_in, vz_out, (nx, ny, nz))
+    pre_max_div = float(np.max(np.abs(div_pre[active]))) if n_active > 0 else 0.0
+    v_scale = _compute_face_velocity_scale(vx_f, vy_f, vz_f, vz_in, vz_out)
 
-    if n_active > 0 and max_div > tol:
-        # Balance tiny Stage 4 solid-wall leakage per through-flow component so
-        # sum(div0) == 0 exactly before solving the pure-Neumann interior cleanup.
+    # Determine effective divergence trigger threshold:
+    # trigger cleanup if max_div exceeds rel_tol * v_scale OR explicit strict tol.
+    if tol is not None and rel_tol is not None:
+        target_div = min(float(tol), float(rel_tol) * v_scale) if v_scale > 0.0 else float(tol)
+    elif tol is not None:
+        target_div = float(tol)
+    elif rel_tol is not None:
+        target_div = float(rel_tol) * v_scale if v_scale > 0.0 else 0.0
+    else:
+        target_div = DEFAULT_PROJECTION_TOL
+
+    # Keep per-component inlet/outlet flux balancing active whenever component fluxes
+    # differ, preserving Q5 / Q4 == 1.0 and non-negative inlet velocities even when
+    # Neumann interior cleanup is bypassed.
+    balanced = False
+    if n_active > 0:
         compatible = True
         for lbl in through_labels:
             c_in = labeled[:, :, 0] == lbl
@@ -472,6 +530,7 @@ def resolve_face_velocities(
                 continue
             if (q_in_c > 0.0 and q_out_c > 0.0) or (q_in_c < 0.0 and q_out_c < 0.0):
                 vz_in[c_in] *= (q_out_c / q_in_c)
+                balanced = True
             else:
                 compatible = False
                 break
@@ -481,13 +540,35 @@ def resolve_face_velocities(
                 "Supplied staggered face velocities have incompatible inlet/outlet "
                 "component fluxes (max_div=%.3e); falling back to "
                 "compute_conservative_face_velocities.",
-                max_div,
+                pre_max_div,
             )
             return compute_conservative_face_velocities(
-                fluid, velocity, tol=tol, direct_threshold=direct_threshold
+                fluid, velocity, tol=fallback_tol, direct_threshold=direct_threshold
             )
 
+    if balanced:
         div0 = _compute_face_divergence(vx_f, vy_f, vz_f, vz_in, vz_out, (nx, ny, nz))
+        max_div = float(np.max(np.abs(div0[active])))
+        v_scale = _compute_face_velocity_scale(vx_f, vy_f, vz_f, vz_in, vz_out)
+    else:
+        div0 = div_pre
+        max_div = pre_max_div
+
+    rel_div = max_div / v_scale if v_scale > 0.0 else 0.0
+
+    # In default relative-threshold mode (tol is None), trigger cleanup from the
+    # pre-balance Stage 4 staggered divergence so tiny global inlet-plane rescaling
+    # (~1e-4) does not spuriously trigger a full 3D Neumann CG solve.
+    # When an explicit strict absolute tol is supplied, also enforce post-balance max_div <= target_div.
+    needs_cleanup = (
+        n_active > 0
+        and (
+            pre_max_div > target_div
+            or (tol is not None and max_div > target_div)
+        )
+    )
+
+    if needs_cleanup:
         phi = _solve_neumann_interior_cleanup(
             div0=div0,
             active=active,
@@ -496,7 +577,7 @@ def resolve_face_velocities(
             fx_mask=fx_mask,
             fy_mask=fy_mask,
             fz_mask=fz_mask,
-            tol=tol,
+            tol=target_div,
             direct_threshold=direct_threshold,
         )
         vx_f, vy_f, vz_f = _subtract_interior_face_gradient(
@@ -505,6 +586,8 @@ def resolve_face_velocities(
 
         div_after = _compute_face_divergence(vx_f, vy_f, vz_f, vz_in, vz_out, (nx, ny, nz))
         max_div = float(np.max(np.abs(div_after[active])))
+        v_scale = _compute_face_velocity_scale(vx_f, vy_f, vz_f, vz_in, vz_out)
+        rel_div = max_div / v_scale if v_scale > 0.0 else 0.0
 
     return {
         'vx_f': vx_f,
@@ -514,6 +597,7 @@ def resolve_face_velocities(
         'vz_out': vz_out,
         'active_fluid': active,
         'max_divergence': max_div,
+        'relative_divergence': rel_div,
     }
 
 
