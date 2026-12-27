@@ -31,11 +31,25 @@ def prepare_thermal_conductivity_field(
     return k
 
 
+def _is_valid_positive_finite(value: Any) -> bool:
+    """Return True if value is a finite real number strictly greater than zero (excluding bool)."""
+    if isinstance(value, (bool, np.bool_)) or value is None:
+        return False
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return False
+    return bool(np.isfinite(numeric) and numeric > 0.0)
+
+
 def compute_convective_field(
     velocity: Dict[str, np.ndarray],
     volume: np.ndarray,
     voxel_size_mm: float,
-    boundary_conditions: Dict[str, Any]
+    boundary_conditions: Dict[str, Any],
+    hydraulic_diameter_m: Optional[float] = None,
+    area_method: Optional[str] = None,
+    geometry_metadata: Optional[Dict[str, Any]] = None,
 ) -> np.ndarray:
     """
     Compute convective heat transfer coefficient field from velocity.
@@ -49,6 +63,10 @@ def compute_convective_field(
         volume: Boolean array (True=fluid, False=solid)
         voxel_size_mm: Physical voxel size in mm
         boundary_conditions: BC dictionary with fluid properties
+        hydraulic_diameter_m: Optional precomputed Stage 4 hydraulic diameter D_h (m)
+        area_method: Optional wetted-area method ('voxel', 'cauchy_crofton', 'marching_cubes')
+        geometry_metadata: Optional Stage 3 geometry metadata used to infer area_method
+            when hydraulic_diameter_m and area_method are omitted
         
     Returns:
         Convective coefficient field (W/m²·K)
@@ -65,12 +83,25 @@ def compute_convective_field(
     
     v_mag = np.sqrt(vx**2 + vy**2 + vz**2)
     
-    # Hydraulic diameter and flow length in meters
+    # Hydraulic diameter and flow length in meters (aligned with Stage 4)
     dx = voxel_size_mm / 1000.0
-    length_scale_m = mesh_or_grid.compute_hydraulic_diameter(
-        volume, voxel_size_mm=voxel_size_mm
-    )
-    channel_length_m = volume.shape[2] * dx
+    if hydraulic_diameter_m is not None:
+        if not _is_valid_positive_finite(hydraulic_diameter_m):
+            raise ValueError(
+                f"hydraulic_diameter_m must be positive and finite, got {hydraulic_diameter_m!r}"
+            )
+        length_scale_m = float(hydraulic_diameter_m)
+    else:
+        if area_method is not None and str(area_method).strip():
+            resolved_area_method = str(area_method).strip().lower()
+        else:
+            resolved_area_method, _ = mesh_or_grid.infer_geometry_calibration(
+                volume, geometry_metadata
+            )
+        length_scale_m = mesh_or_grid.compute_hydraulic_diameter(
+            volume, voxel_size_mm=voxel_size_mm, area_method=resolved_area_method
+        )
+    channel_length_m = float(max(volume.shape[2] - 1, 1)) * dx
     
     # Get fluid properties
     fluid_props = {
@@ -116,7 +147,34 @@ def _prepare_coupled_thermal_fields(
 
     volume = candidate['geometry']
     velocity = candidate['velocity']
-    voxel_size_mm = candidate['grid_info']['voxel_size_mm']
+    grid_info = candidate.get('grid_info') or {}
+    voxel_size_mm = grid_info['voxel_size_mm']
+
+    provenance = candidate.get('provenance') or {}
+    sim_grid = (
+        (provenance.get('simulation') or {}).get('grid') or {}
+        if isinstance(provenance, dict)
+        else {}
+    )
+    stage3_metadata = (
+        (provenance.get('stage3_source') or {}).get('metadata')
+        if isinstance(provenance, dict)
+        else None
+    )
+
+    raw_dh = grid_info.get('hydraulic_diameter_m')
+    if not _is_valid_positive_finite(raw_dh):
+        raw_dh = sim_grid.get('hydraulic_diameter_m')
+    hydraulic_diameter_m = float(raw_dh) if _is_valid_positive_finite(raw_dh) else None
+
+    raw_area_method = grid_info.get('area_method')
+    if not (isinstance(raw_area_method, str) and raw_area_method.strip()):
+        raw_area_method = sim_grid.get('area_method')
+    area_method = (
+        raw_area_method.strip().lower()
+        if isinstance(raw_area_method, str) and raw_area_method.strip()
+        else None
+    )
 
     k_solid = boundary_conditions.get('k_solid_w_m_k', 200.0)
     k_fluid = boundary_conditions.get('k_fluid_w_m_k', 0.6)
@@ -127,7 +185,13 @@ def _prepare_coupled_thermal_fields(
     h_field = None
     if boundary_conditions.get('use_flow_informed_h', True):
         h_field = compute_convective_field(
-            velocity, volume, voxel_size_mm, boundary_conditions
+            velocity,
+            volume,
+            voxel_size_mm,
+            boundary_conditions,
+            hydraulic_diameter_m=hydraulic_diameter_m,
+            area_method=area_method,
+            geometry_metadata=stage3_metadata,
         )
 
     volume, k_field, h_field, velocity, _, _ = thermal_solver.prepend_solid_baseplate(
