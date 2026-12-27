@@ -197,6 +197,10 @@ def make_valid_openfoam_cht_payload() -> list:
                 "turbulence_model": "kOmegaSST",
                 "reynolds_number": 3800.0,
                 "max_wall_y_plus": 0.72,
+                "paired_closure_results": {
+                    "laminar": {"W_unseen_k": 55.40},
+                    "kOmegaSST": {"W_unseen_k": 55.40, "max_wall_y_plus": 0.72},
+                },
             },
         },
         {
@@ -1015,6 +1019,12 @@ class TestTwoRegimeExternalCHTFalsification:
             }
             if turb_spec["turbulence_model"] == "kOmegaSST":
                 prov["max_wall_y_plus"] = 0.75
+            if turb_spec["paired_closures_required"]:
+                w_val = max(per_map.values())
+                prov["paired_closure_results"] = {
+                    "laminar": {"W_unseen_k": w_val},
+                    "kOmegaSST": {"W_unseen_k": w_val, "max_wall_y_plus": 0.75},
+                }
             records.append({
                 "candidate_id": cid,
                 "family": fam,
@@ -1111,23 +1121,23 @@ class TestTwoRegimeExternalCHTFalsification:
 
         mesh = proto["mesh_independence"]
         assert mesh["coarse_grid"] == [160, 160, 32]
-        assert mesh["fine_grid"] == [240, 240, 48]
+        assert mesh["fine_grid"] == [320, 320, 64]
         assert mesh["coarse_voxel_mm"] == pytest.approx(0.125)
-        assert mesh["fine_voxel_mm"] == pytest.approx(20.0 / 240.0)
+        assert mesh["fine_voxel_mm"] == pytest.approx(20.0 / 320.0)
         assert mesh["coarse_cell_spacing_mm"] == {
             "x": pytest.approx(0.125),
             "y": pytest.approx(0.125),
             "z": pytest.approx(0.125),
         }
         assert mesh["fine_cell_spacing_mm"] == {
-            "x": pytest.approx(20.0 / 240.0),
-            "y": pytest.approx(20.0 / 240.0),
-            "z": pytest.approx(4.0 / 48.0),
+            "x": pytest.approx(20.0 / 320.0),
+            "y": pytest.approx(20.0 / 320.0),
+            "z": pytest.approx(4.0 / 64.0),
         }
         assert mesh["refinement_ratio"] == {
-            "x": pytest.approx(1.5),
-            "y": pytest.approx(1.5),
-            "z": pytest.approx(1.5),
+            "x": pytest.approx(2.0),
+            "y": pytest.approx(2.0),
+            "z": pytest.approx(2.0),
         }
         assert mesh["min_cells_per_feature"] == 4
         assert mesh["min_refinement_ratio"] == pytest.approx(1.5)
@@ -1138,28 +1148,28 @@ class TestTwoRegimeExternalCHTFalsification:
         assert sc20_coarse["cells_per_fluid_channel"] == pytest.approx(4.0)
         assert sc20_coarse["cells_per_solid_fin"] == pytest.approx(4.0)
         assert sc20_coarse["integer_channel_aligned"] is True
-        assert sc20_fine["cells_per_fluid_channel"] == pytest.approx(6.0)
-        assert sc20_fine["cells_per_solid_fin"] == pytest.approx(6.0)
+        assert sc20_fine["cells_per_fluid_channel"] == pytest.approx(8.0)
+        assert sc20_fine["cells_per_solid_fin"] == pytest.approx(8.0)
         assert sc20_fine["integer_channel_aligned"] is True
 
-        assert case_spec["grid_cells"] == [240, 240, 48]
-        assert case_spec["voxel_mm"] == pytest.approx(20.0 / 240.0)
+        assert case_spec["grid_cells"] == [320, 320, 64]
+        assert case_spec["voxel_mm"] == pytest.approx(20.0 / 320.0)
         assert case_spec["cell_spacing_mm"] == {
-            "x": pytest.approx(20.0 / 240.0),
-            "y": pytest.approx(20.0 / 240.0),
-            "z": pytest.approx(4.0 / 48.0),
+            "x": pytest.approx(20.0 / 320.0),
+            "y": pytest.approx(20.0 / 320.0),
+            "z": pytest.approx(4.0 / 64.0),
         }
         assert case_spec["feature_resolution"]["min_cells_per_feature"] >= 4.0
 
         assert loaded["mesh_independence"]["coarse_grid"] == [160, 160, 32]
-        assert loaded["mesh_independence"]["fine_grid"] == [240, 240, 48]
+        assert loaded["mesh_independence"]["fine_grid"] == [320, 320, 64]
 
     def test_openfoam_default_grids_discretize_straight_ch_20_without_aliasing(self):
         from stage4_cfd import openfoam_protocol
 
         for grid, expected_cells in (
             (openfoam_protocol.DEFAULT_COARSE_CELLS, 4),
-            (openfoam_protocol.DEFAULT_FINE_CELLS, 6),
+            (openfoam_protocol.DEFAULT_FINE_CELLS, 8),
         ):
             geom = cht_gate.build_matched_power_geometry("straight_ch_20_d50", *grid)
             row = geom["volume"][0, :, grid[2] // 2]
@@ -1239,12 +1249,12 @@ class TestTwoRegimeExternalCHTFalsification:
         with pytest.raises(ValueError, match=r"refinement ratio on axis 'y'"):
             openfoam_protocol.build_openfoam_cht_protocol(
                 coarse_grid=(160, 160, 32),
-                fine_grid=(240, 200, 48),
+                fine_grid=(320, 160, 64),
             )
         with pytest.raises(ValueError, match=r"refinement ratio on axis 'z'"):
             openfoam_protocol.build_openfoam_cht_protocol(
                 coarse_grid=(160, 160, 32),
-                fine_grid=(240, 240, 40),
+                fine_grid=(320, 320, 40),
             )
 
         # generate_openfoam_case_spec applies the same validation guard
@@ -1317,6 +1327,19 @@ def _make_regime_external_payload(
                 "turbulence_model": "laminar" if target_pumping_power_w <= 0.05 else "kOmegaSST",
                 "reynolds_number": 1116.0 if target_pumping_power_w <= 0.05 else 2197.0,
                 "max_wall_y_plus": None if target_pumping_power_w <= 0.05 else 0.78,
+                **(
+                    {}
+                    if target_pumping_power_w <= 0.05
+                    else {
+                        "paired_closure_results": {
+                            "laminar": {"W_unseen_k": max(ref_maps.values())},
+                            "kOmegaSST": {
+                                "W_unseen_k": max(ref_maps.values()),
+                                "max_wall_y_plus": 0.78,
+                            },
+                        }
+                    }
+                ),
             },
         },
         {
@@ -2551,6 +2574,7 @@ class TestReynoldsRegimeTurbulenceSelectorAndGate:
         cand_trans["provenance"]["reynolds_number"] = 2197.0
         cand_trans["provenance"]["turbulence_model"] = "laminar"
         cand_trans["provenance"].pop("max_wall_y_plus", None)
+        cand_trans["provenance"].pop("paired_closure_results", None)
 
         # Rejected without transitional_sensitivity_delta
         with pytest.raises(ValueError, match="transitional_sensitivity_delta"):
@@ -2653,4 +2677,297 @@ class TestReynoldsRegimeTurbulenceSelectorAndGate:
         docstring = cht_gate._resolve_reference_candidate_id.__doc__ or ""
         assert "straight_ch_20_d50" in docstring
         assert "straight_ch_10_d50" not in docstring
+
+
+class TestWallInflationAndTransitionalBracketing:
+    """Verify y+ <= 1.0 wall-inflation sizing, _STRAIGHT_CHANNEL_SPECS coverage, and transitional overlap bracketing."""
+
+    def test_wall_inflation_calculator_straight_ch_16_d50_at_015w(self):
+        from stage4_cfd import openfoam_protocol
+
+        sizing = openfoam_protocol.compute_candidate_wall_inflation(
+            "straight_ch_16_d50",
+            reynolds_number=2400.0,
+        )
+        assert sizing["candidate_id"] == "straight_ch_16_d50"
+        assert sizing["channel_half_width_mm"] == pytest.approx(0.3125, abs=1e-6)
+        assert sizing["first_cell_height_um"] <= 1.5
+        assert sizing["first_cell_height_um"] > 0.0
+        assert sizing["expansion_ratio"] <= 1.2
+        assert sizing["expansion_ratio"] >= 1.0
+        assert sizing["predicted_max_wall_y_plus"] <= 1.0
+        assert sizing["wall_normal_cells_per_half_channel"] >= 2
+        assert sizing["wall_normal_cells_total"] == 2 * sizing["wall_normal_cells_per_half_channel"]
+
+        # Verify geometric progression sum matches channel_half_width_m accurately
+        y1 = sizing["first_cell_height_m"]
+        r = sizing["expansion_ratio"]
+        n = sizing["wall_normal_cells_per_half_channel"]
+        half_w = sizing["channel_half_width_mm"] * 1e-3
+        geom_span = y1 * (r ** n - 1.0) / (r - 1.0) if r > 1.0 else n * y1
+        assert geom_span == pytest.approx(half_w, rel=1e-4)
+
+        # Rejects wall-function fallback (y+ > 1.0) and excessive expansion ratio (> 1.2)
+        with pytest.raises(ValueError, match="target_max_wall_y_plus"):
+            openfoam_protocol.compute_candidate_wall_inflation(
+                "straight_ch_16_d50",
+                reynolds_number=2400.0,
+                target_max_wall_y_plus=5.0,
+            )
+        with pytest.raises(ValueError, match="max_expansion_ratio"):
+            openfoam_protocol.compute_candidate_wall_inflation(
+                "straight_ch_16_d50",
+                reynolds_number=2400.0,
+                max_expansion_ratio=1.5,
+            )
+        with pytest.raises(ValueError, match="reynolds_number"):
+            openfoam_protocol.compute_candidate_wall_inflation(
+                "straight_ch_16_d50",
+                reynolds_number=float("nan"),
+            )
+
+    def test_all_primary_and_straight_candidates_registered_with_paired_transitional_specs(self):
+        from stage4_cfd import openfoam_protocol
+
+        # Every candidate in CHT_PRIMARY_CANDIDATES must be registered in _STRAIGHT_CHANNEL_SPECS
+        for cid in cht_gate.CHT_PRIMARY_CANDIDATES:
+            assert cid in openfoam_protocol._STRAIGHT_CHANNEL_SPECS
+
+        proto = openfoam_protocol.build_openfoam_cht_protocol(include_high_power_0p50w=True)
+        nom_specs = proto["regimes"]["nominal_0p15w"]["candidate_turbulence_specs"]
+
+        # straight_ch_16_d50 is transitional at 0.15 W -> paired laminar + kOmegaSST + wall inflation
+        sc16 = nom_specs["straight_ch_16_d50"]
+        assert sc16["flow_regime"] == "transitional"
+        assert sc16["paired_closures_required"] is True
+        assert sc16["required_turbulence_models"] == ["laminar", "kOmegaSST"]
+        assert sc16["wall_inflation"] is not None
+        assert sc16["wall_inflation"]["first_cell_height_um"] <= 1.5
+        assert sc16["wall_inflation"]["expansion_ratio"] <= 1.2
+        assert sc16["wall_inflation"]["predicted_max_wall_y_plus"] <= 1.0
+        assert len(sc16["paired_closure_runs"]) == 2
+        assert {r["turbulence_model"] for r in sc16["paired_closure_runs"]} == {"laminar", "kOmegaSST"}
+
+        # Case spec for straight_ch_16_d50 includes wall inflation and paired closure specs
+        case_16 = openfoam_protocol.generate_openfoam_case_spec(
+            "straight_ch_16_d50",
+            0.15,
+            "unseen_downstream_strip",
+            grid_level="fine",
+            estimated_reynolds_number=2400.0,
+        )
+        assert case_16["flow_regime"] == "transitional"
+        assert case_16["paired_closures_required"] is True
+        assert case_16["wall_inflation"]["first_cell_height_um"] <= 1.5
+        assert case_16["wall_inflation"]["expansion_ratio"] <= 1.2
+        assert len(case_16["paired_closure_specs"]) == 2
+        sst_pair = next(p for p in case_16["paired_closure_specs"] if p["turbulence_model"] == "kOmegaSST")
+        lam_pair = next(p for p in case_16["paired_closure_specs"] if p["turbulence_model"] == "laminar")
+        assert sst_pair["max_wall_y_plus_target"] == pytest.approx(1.0)
+        assert sst_pair["wall_inflation"]["first_cell_height_um"] <= 1.5
+        assert lam_pair["max_wall_y_plus_target"] is None
+        assert lam_pair["wall_inflation"] is None
+
+        # Non-transitional laminar (Re < 2100) and turbulent (Re >= 4000) do not emit paired runs
+        case_lam = openfoam_protocol.generate_openfoam_case_spec(
+            "straight_ch_20_d50", 0.03, "unseen_downstream_strip", grid_level="fine"
+        )
+        assert case_lam["flow_regime"] == "laminar"
+        assert case_lam["paired_closures_required"] is False
+        assert case_lam["wall_inflation"] is None
+        assert case_lam["paired_closure_specs"] == []
+
+        case_turb = openfoam_protocol.generate_openfoam_case_spec(
+            "straight_ch_10_d50", 0.15, "unseen_downstream_strip", grid_level="fine"
+        )
+        assert case_turb["flow_regime"] == "turbulent"
+        assert case_turb["paired_closures_required"] is False
+        assert case_turb["wall_inflation"] is not None
+        assert case_turb["wall_inflation"]["expansion_ratio"] <= 1.2
+        assert case_turb["paired_closure_specs"] == []
+
+    @staticmethod
+    def _make_run2_straight_channel_payload(
+        sc16_laminar_w: float = 30.1273,
+        sc16_sst_w: float = 26.4480,
+        sc16_sst_y_plus: float = 0.82,
+        sc20_w: float = 27.5222,
+        include_fresh: bool = False,
+        sc16_primary_model: str = "kOmegaSST",
+    ) -> list:
+        """Build paired straight_ch_20_d50 (laminar baseline) vs straight_ch_16_d50 (transitional) payload."""
+        cond = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
+        cond["pumping_power_w"] = 0.15
+
+        def _per_map_4dp(w_k: float) -> dict:
+            offsets = (0.0, 1.4, 1.2, 2.1, 0.8, 1.7)
+            return {
+                m: round(w_k - off, 4)
+                for m, off in zip(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES, offsets)
+            }
+
+        sc20_maps = _per_map_4dp(sc20_w)
+        sc16_primary_w = sc16_sst_w if sc16_primary_model == "kOmegaSST" else sc16_laminar_w
+        sc16_maps = _per_map_4dp(sc16_primary_w)
+
+        sc20 = {
+            "candidate_id": "straight_ch_20_d50",
+            "family": "straight_channel",
+            "pressure_drop_pa": 1341.64,
+            "flow_rate_lpm": 6.7082,
+            "wetted_area_cm2": 20.80,
+            "per_map_temperatures_k": sc20_maps,
+            "conditions": dict(cond),
+            "provenance": {
+                "solver_name": "chtMultiRegionSimpleFoam",
+                "solver_version": "OpenFOAM-v1912",
+                "coarse_cell_count": 1600000,
+                "fine_cell_count": 4800000,
+                "continuity_residual": 1.2e-5,
+                "energy_residual": 3.1e-7,
+                "energy_balance_error_pct": 0.45,
+                "pumping_power_error_pct": 0.05,
+                "grid_independence_error_pct": 1.10,
+                "E_Nu": 1.0,
+                "E_f": 1.0,
+                "turbulence_model": "laminar",
+                "reynolds_number": 1819.2,
+            },
+        }
+        sc16_prov = {
+            "solver_name": "chtMultiRegionSimpleFoam",
+            "solver_version": "OpenFOAM-v1912",
+            "coarse_cell_count": 1600000,
+            "fine_cell_count": 4800000,
+            "continuity_residual": 1.4e-5,
+            "energy_residual": 2.9e-7,
+            "energy_balance_error_pct": 0.50,
+            "pumping_power_error_pct": 0.04,
+            "grid_independence_error_pct": 1.25,
+            "E_Nu": 1.0,
+            "E_f": 1.0,
+            "turbulence_model": sc16_primary_model,
+            "reynolds_number": 2365.3 if sc16_primary_model == "kOmegaSST" else 2447.1,
+            "paired_closure_results": {
+                "laminar": {"W_unseen_k": sc16_laminar_w, "reynolds_number": 2447.1},
+                "kOmegaSST": {
+                    "W_unseen_k": sc16_sst_w,
+                    "max_wall_y_plus": sc16_sst_y_plus,
+                    "reynolds_number": 2365.3,
+                },
+            },
+        }
+        if sc16_primary_model == "kOmegaSST":
+            sc16_prov["max_wall_y_plus"] = sc16_sst_y_plus
+
+        sc16 = {
+            "candidate_id": "straight_ch_16_d50",
+            "family": "straight_channel",
+            "pressure_drop_pa": 1125.00,
+            "flow_rate_lpm": 8.0000,
+            "wetted_area_cm2": 17.60,
+            "per_map_temperatures_k": sc16_maps,
+            "conditions": dict(cond),
+            "provenance": sc16_prov,
+        }
+        if include_fresh:
+            sc20["fresh_map_temperatures_k"] = {
+                "fresh_outlet_edge_bot": 33.90,
+                "fresh_center_sharp": 31.20,
+            }
+            sc16_primary_fresh = 31.80 if sc16_primary_model == "kOmegaSST" else 35.60
+            sc16["fresh_map_temperatures_k"] = {
+                "fresh_outlet_edge_bot": sc16_primary_fresh,
+                "fresh_center_sharp": sc16_primary_fresh - 2.0,
+            }
+            sc16_prov["paired_closure_results"]["laminar"]["W_fresh_k"] = 35.60
+            sc16_prov["paired_closure_results"]["kOmegaSST"]["W_fresh_k"] = 31.80
+        return [sc20, sc16]
+
+    def test_validate_external_cht_candidate_enforces_paired_closures_yplus_and_records_intervals(self):
+        payload = self._make_run2_straight_channel_payload(include_fresh=True)
+        sc16_valid = cht_gate.validate_external_cht_candidate(payload[1])
+        bracket = sc16_valid["provenance"]["transitional_uncertainty_bracket"]
+        assert bracket["laminar_W_unseen_k"] == pytest.approx(30.1273, abs=1e-4)
+        assert bracket["kOmegaSST_W_unseen_k"] == pytest.approx(26.4480, abs=1e-4)
+        assert bracket["W_unseen_interval_k"] == [pytest.approx(26.4480, abs=1e-4), pytest.approx(30.1273, abs=1e-4)]
+        assert bracket["W_fresh_interval_k"] == [pytest.approx(31.80, abs=1e-4), pytest.approx(35.60, abs=1e-4)]
+        assert bracket["kOmegaSST_max_wall_y_plus"] == pytest.approx(0.82)
+
+        # Rejects transitional kOmegaSST exceeding y+ = 1.0 (e.g. Run 2 grade=6.0 at y+ = 8.1225)
+        bad_y = self._make_run2_straight_channel_payload(sc16_sst_y_plus=8.1225)[1]
+        with pytest.raises(ValueError, match="max_wall_y_plus"):
+            cht_gate.validate_external_cht_candidate(bad_y)
+
+        # Rejects transitional kOmegaSST omitting paired closure metrics
+        no_pair = self._make_run2_straight_channel_payload()[1]
+        no_pair["provenance"].pop("paired_closure_results")
+        with pytest.raises(ValueError, match="paired_closure_results"):
+            cht_gate.validate_external_cht_candidate(no_pair)
+
+        # Rejects transitional laminar omitting paired closure metrics
+        no_pair_lam = self._make_run2_straight_channel_payload(sc16_primary_model="laminar")[1]
+        no_pair_lam["provenance"].pop("paired_closure_results")
+        with pytest.raises(ValueError, match="paired_closure_results"):
+            cht_gate.validate_external_cht_candidate(no_pair_lam)
+
+    def test_evaluate_external_cht_results_blocks_overlapping_transitional_bracket(self):
+        # Run 2 scenario: straight_ch_16_d50 [26.4480, 30.1273] straddles straight_ch_20_d50 (27.5222 K)
+        payload = self._make_run2_straight_channel_payload(
+            sc16_laminar_w=30.1273,
+            sc16_sst_w=26.4480,
+            sc16_sst_y_plus=0.82,
+            sc20_w=27.5222,
+            include_fresh=True,
+        )
+        decision = cht_gate.evaluate_external_cht_results(payload, target_pumping_power_w=0.15)
+        assert decision["status"] == cht_gate.TRANSITIONAL_OVERLAP_STATUS
+        assert decision["cht_falsification_verdict"] == cht_gate.TRANSITIONAL_OVERLAP_STATUS
+        assert decision["selected_candidate_id"] == "straight_ch_20_d50"
+
+        finalists = {f["candidate_id"]: f for f in decision["surviving_finalists"]}
+        sc16 = finalists["straight_ch_16_d50"]
+        assert sc16["manufacturing_approved"] is False
+        assert sc16["gate_status"] == cht_gate.TRANSITIONAL_OVERLAP_STATUS
+
+        summary = decision["transitional_uncertainty_summary"]
+        assert summary["status"] == cht_gate.TRANSITIONAL_OVERLAP_STATUS
+        assert summary["overlapping_candidates"] == ["straight_ch_16_d50"]
+        assert summary["reference_W_unseen_k"] == pytest.approx(27.5222, abs=1e-4)
+        assert "26.4480" in summary["diagnostic_summary"]
+        assert "30.1273" in summary["diagnostic_summary"]
+        assert "27.5222" in summary["diagnostic_summary"]
+
+    def test_evaluate_external_cht_results_permits_non_overlapping_transitional_win_and_clean_loss(self):
+        # Entire bracket [24.20, 26.80] strictly beats baseline 27.5222 K -> promotion permitted
+        win_payload = self._make_run2_straight_channel_payload(
+            sc16_laminar_w=26.80,
+            sc16_sst_w=24.20,
+            sc16_sst_y_plus=0.75,
+            sc20_w=27.5222,
+        )
+        win_decision = cht_gate.evaluate_external_cht_results(win_payload, target_pumping_power_w=0.15)
+        assert win_decision["status"] == "COMPLETED"
+        assert win_decision["selected_candidate_id"] == "straight_ch_16_d50"
+        assert win_decision["cht_falsification_verdict"] == "OVERTURN_DARCY_RANKING"
+        win_finalists = {f["candidate_id"]: f for f in win_decision["surviving_finalists"]}
+        assert win_finalists["straight_ch_16_d50"]["manufacturing_approved"] is True
+        assert win_finalists["straight_ch_16_d50"]["gate_status"] == "CHT_GATE_PASSED"
+        assert win_decision["transitional_uncertainty_summary"]["status"] == "DECISIVE"
+        assert win_decision["transitional_uncertainty_summary"]["overlapping_candidates"] == []
+
+        # Entire bracket [28.10, 30.50] strictly worse than baseline 27.5222 K -> clean baseline retention
+        loss_payload = self._make_run2_straight_channel_payload(
+            sc16_laminar_w=30.50,
+            sc16_sst_w=28.10,
+            sc16_sst_y_plus=0.75,
+            sc20_w=27.5222,
+        )
+        loss_decision = cht_gate.evaluate_external_cht_results(loss_payload, target_pumping_power_w=0.15)
+        assert loss_decision["status"] == "COMPLETED"
+        assert loss_decision["selected_candidate_id"] == "straight_ch_20_d50"
+        assert loss_decision["cht_falsification_verdict"] == "KEEP_STRAIGHT_CHANNEL"
+        assert loss_decision["transitional_uncertainty_summary"]["status"] == "DECISIVE"
+        assert loss_decision["transitional_uncertainty_summary"]["overlapping_candidates"] == []
+
 

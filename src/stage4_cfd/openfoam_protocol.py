@@ -22,16 +22,40 @@ from stage5_thermal import compare as stage5_compare, load_cases
 
 OPENFOAM_SOLVER = "chtMultiRegionFoam"
 DEFAULT_COARSE_CELLS: Tuple[int, int, int] = (160, 160, 32)
-DEFAULT_FINE_CELLS: Tuple[int, int, int] = (240, 240, 48)
+DEFAULT_FINE_CELLS: Tuple[int, int, int] = (320, 320, 64)
 DEFAULT_COARSE_GRID_MM: float = float(cht_gate.DOMAIN_SIZE_MM[0]) / DEFAULT_COARSE_CELLS[0]
 DEFAULT_FINE_GRID_MM: float = float(cht_gate.DOMAIN_SIZE_MM[0]) / DEFAULT_FINE_CELLS[0]
 MIN_CELLS_PER_FEATURE: int = 4
 MIN_REFINEMENT_RATIO: float = 1.5
+MAX_WALL_INFLATION_EXPANSION_RATIO: float = 1.2
+WALL_INFLATION_ENTRANCE_PEAK_FACTOR: float = 4.0
 
 _STRAIGHT_CHANNEL_SPECS: Dict[str, Dict[str, Any]] = {
-    "straight_ch_10_d50": {"n_channels": 10, "duty_cycle": 0.5},
-    "straight_ch_12_d50": {"n_channels": 12, "duty_cycle": 0.5},
-    "straight_ch_20_d50": {"n_channels": 20, "duty_cycle": 0.5},
+    "straight_ch_10_d50": {"n_channels": 10, "duty_cycle": 0.5, "family": "straight_channel", "manifold_zones": 1},
+    "straight_ch_12_d50": {"n_channels": 12, "duty_cycle": 0.5, "family": "straight_channel", "manifold_zones": 1},
+    "straight_ch_16_d50": {"n_channels": 16, "duty_cycle": 0.5, "family": "straight_channel", "manifold_zones": 1},
+    "straight_ch_20_d50": {"n_channels": 20, "duty_cycle": 0.5, "family": "straight_channel", "manifold_zones": 1},
+    "straight_ch_24_d50": {"n_channels": 24, "duty_cycle": 0.5, "family": "straight_channel", "manifold_zones": 1},
+    "straight_ch_28_d50": {"n_channels": 28, "duty_cycle": 0.5, "family": "straight_channel", "manifold_zones": 1},
+    "straight_ch_32_d50": {"n_channels": 32, "duty_cycle": 0.5, "family": "straight_channel", "manifold_zones": 1},
+    "manifold_straight_ch_16_d50": {
+        "n_channels": 16,
+        "duty_cycle": 0.5,
+        "family": "manifold_straight_channel",
+        "manifold_zones": 2,
+    },
+    "manifold_straight_ch_20_d50": {
+        "n_channels": 20,
+        "duty_cycle": 0.5,
+        "family": "manifold_straight_channel",
+        "manifold_zones": 2,
+    },
+    "manifold_straight_ch_24_d50": {
+        "n_channels": 24,
+        "duty_cycle": 0.5,
+        "family": "manifold_straight_channel",
+        "manifold_zones": 2,
+    },
 }
 
 _TPMS_PERIOD_SPECS: Dict[str, Dict[str, Any]] = {
@@ -154,7 +178,7 @@ def _inspect_candidate_resolution(
             "z": float(min(cells_per_baseplate_z, cells_per_fluid_z)),
         }
         return {
-            "family": "straight_channel",
+            "family": str(spec.get("family", "straight_channel")),
             "min_fluid_channel_mm": float(min(fluid_channel_y_mm, fluid_core_z_mm)),
             "min_solid_fin_mm": float(min(solid_fin_y_mm, baseplate_mm)),
             "cells_per_fluid_channel": float(cells_per_channel_y),
@@ -366,11 +390,197 @@ def estimate_candidate_reynolds_number(
     return round(float(re_ref * scale), 2)
 
 
+def _default_aligned_grid_for_candidate(
+    candidate_id: str,
+    grid_level: str,
+    min_cells_per_feature: int = MIN_CELLS_PER_FEATURE,
+) -> Tuple[int, int, int]:
+    """Resolve a candidate-aligned default grid when the caller omits explicit grid_cells."""
+    base_nx, base_ny, base_nz = DEFAULT_FINE_CELLS if grid_level == "fine" else DEFAULT_COARSE_CELLS
+    if candidate_id not in _STRAIGHT_CHANNEL_SPECS:
+        return (base_nx, base_ny, base_nz)
+    spec = _STRAIGHT_CHANNEL_SPECS[candidate_id]
+    n_channels = int(spec["n_channels"])
+    duty_cycle = float(spec["duty_cycle"])
+    half_periods = int(round(n_channels / duty_cycle))
+    min_ny = max(base_ny, min_cells_per_feature * half_periods)
+    aligned_ny = ((min_ny + half_periods - 1) // half_periods) * half_periods
+    return (base_nx, aligned_ny, base_nz)
+
+
+def compute_wall_inflation_sizing(
+    hydraulic_diameter_m: float,
+    reynolds_number: float,
+    channel_half_width_m: float,
+    *,
+    rho_kg_m3: float = cht_gate.WATER_RHO_KG_M3,
+    mu_pa_s: float = cht_gate.WATER_MU_PA_S,
+    target_max_wall_y_plus: float = MAX_WALL_Y_PLUS_TURBULENT,
+    max_expansion_ratio: float = MAX_WALL_INFLATION_EXPANSION_RATIO,
+    entrance_peak_factor: float = WALL_INFLATION_ENTRANCE_PEAK_FACTOR,
+) -> Dict[str, Any]:
+    """
+    Deterministically compute near-wall boundary-layer inflation parameters for
+    wall-resolved ``kOmegaSST`` (``max_wall_y_plus <= 1.0``) with geometric
+    wall-normal expansion ratio ``r <= 1.2``.
+
+    Uses Blasius internal-duct skin friction ``C_f = 0.0791 * Re^(-0.25)`` with
+    an entrance/corner wall-shear peaking factor so the maximum wall ``y+``
+    remains strictly ``<= target_max_wall_y_plus`` across developing regions.
+    """
+    for name, val in (
+        ("hydraulic_diameter_m", hydraulic_diameter_m),
+        ("reynolds_number", reynolds_number),
+        ("channel_half_width_m", channel_half_width_m),
+        ("rho_kg_m3", rho_kg_m3),
+        ("mu_pa_s", mu_pa_s),
+        ("entrance_peak_factor", entrance_peak_factor),
+    ):
+        if not stage4_compare.is_finite_number(val) or float(val) <= 0.0:
+            raise ValueError(f"{name} must be a finite positive number, got {val!r}")
+
+    if (
+        not stage4_compare.is_finite_number(target_max_wall_y_plus)
+        or float(target_max_wall_y_plus) <= 0.0
+        or float(target_max_wall_y_plus) > float(MAX_WALL_Y_PLUS_TURBULENT)
+    ):
+        raise ValueError(
+            f"target_max_wall_y_plus must be in (0, {MAX_WALL_Y_PLUS_TURBULENT:.1f}], "
+            f"got {target_max_wall_y_plus!r}"
+        )
+
+    if (
+        not stage4_compare.is_finite_number(max_expansion_ratio)
+        or float(max_expansion_ratio) <= 1.0
+        or float(max_expansion_ratio) > float(MAX_WALL_INFLATION_EXPANSION_RATIO)
+    ):
+        raise ValueError(
+            f"max_expansion_ratio must be in (1.0, {MAX_WALL_INFLATION_EXPANSION_RATIO:.2f}], "
+            f"got {max_expansion_ratio!r}"
+        )
+
+    dh_m = float(hydraulic_diameter_m)
+    re_val = float(reynolds_number)
+    half_w_m = float(channel_half_width_m)
+    rho = float(rho_kg_m3)
+    mu = float(mu_pa_s)
+    y_plus_limit = float(target_max_wall_y_plus)
+    r_max = float(max_expansion_ratio)
+    peak_factor = float(entrance_peak_factor)
+
+    nu = mu / rho
+    u_bulk = re_val * nu / dh_m
+    cf_blasius = 0.0791 * (re_val ** -0.25)
+    u_tau_fd = u_bulk * math.sqrt(cf_blasius / 2.0)
+    u_tau_peak = peak_factor * u_tau_fd
+
+    # Conservative full-cell height y1 = y+_target * nu / u_tau_peak so cell-center
+    # y_c = y1 / 2 achieves predicted max_wall_y_plus <= 0.5 * y+_target <= 1.0 even
+    # under peak entrance wall shear.
+    y1_m = y_plus_limit * nu / u_tau_peak
+    if y1_m >= half_w_m:
+        y1_m = half_w_m
+        n_half = 1
+        expansion_ratio = 1.0
+        total_grading_ratio = 1.0
+    else:
+        ratio_span = half_w_m / y1_m
+        # Solve smallest integer n_half >= 2 with (r_max^n_half - 1) / (r_max - 1) >= half_w_m / y1_m
+        n_half = max(2, int(math.ceil(math.log(1.0 + ratio_span * (r_max - 1.0)) / math.log(r_max))))
+        if n_half * y1_m >= half_w_m:
+            expansion_ratio = 1.0
+        else:
+            lo, hi = 1.0 + 1e-12, r_max
+            for _ in range(80):
+                mid = 0.5 * (lo + hi)
+                geom_sum = (mid ** n_half - 1.0) / (mid - 1.0)
+                if geom_sum < ratio_span:
+                    lo = mid
+                else:
+                    hi = mid
+            expansion_ratio = min(hi, r_max)
+        total_grading_ratio = expansion_ratio ** (n_half - 1)
+
+    predicted_max_wall_y_plus = (0.5 * y1_m) * u_tau_peak / nu
+    predicted_fd_wall_y_plus = (0.5 * y1_m) * u_tau_fd / nu
+
+    return {
+        "hydraulic_diameter_mm": round(dh_m * 1e3, 6),
+        "channel_half_width_mm": round(half_w_m * 1e3, 6),
+        "reynolds_number": round(re_val, 2),
+        "u_bulk_m_s": round(u_bulk, 6),
+        "u_tau_fd_m_s": round(u_tau_fd, 6),
+        "u_tau_peak_m_s": round(u_tau_peak, 6),
+        "first_cell_height_m": y1_m,
+        "first_cell_height_um": round(y1_m * 1e6, 4),
+        "wall_normal_cells_per_half_channel": int(n_half),
+        "wall_normal_cells_total": int(2 * n_half),
+        "expansion_ratio": round(float(expansion_ratio), 6),
+        "max_expansion_ratio_limit": float(r_max),
+        "total_grading_ratio": round(float(total_grading_ratio), 4),
+        "target_max_wall_y_plus": float(y_plus_limit),
+        "predicted_max_wall_y_plus": round(float(predicted_max_wall_y_plus), 4),
+        "predicted_fully_developed_y_plus": round(float(predicted_fd_wall_y_plus), 4),
+    }
+
+
+def compute_candidate_wall_inflation(
+    candidate_id: str,
+    reynolds_number: float,
+    *,
+    domain_size_mm: Sequence[float] = cht_gate.DOMAIN_SIZE_MM,
+    target_max_wall_y_plus: float = MAX_WALL_Y_PLUS_TURBULENT,
+    max_expansion_ratio: float = MAX_WALL_INFLATION_EXPANSION_RATIO,
+) -> Dict[str, Any]:
+    """
+    Compute deterministic near-wall inflation-layer sizing for a supported CHT
+    candidate on the locked physical domain (20 mm x 20 mm x 4 mm, copper/water).
+    """
+    if candidate_id not in cht_gate.SUPPORTED_CHT_GEOMETRIES:
+        raise ValueError(
+            f"Unsupported CHT protocol candidate '{candidate_id}'. "
+            f"Expected one of {cht_gate.SUPPORTED_CHT_GEOMETRIES}."
+        )
+    lx_mm, ly_mm, lz_mm = (float(domain_size_mm[0]), float(domain_size_mm[1]), float(domain_size_mm[2]))
+    fluid_core_z_mm = lz_mm / 2.0
+
+    if candidate_id in _STRAIGHT_CHANNEL_SPECS:
+        spec = _STRAIGHT_CHANNEL_SPECS[candidate_id]
+        n_channels = int(spec["n_channels"])
+        duty_cycle = float(spec["duty_cycle"])
+        channel_width_mm = (ly_mm / n_channels) * duty_cycle
+        dh_mm = 2.0 * channel_width_mm * fluid_core_z_mm / (channel_width_mm + fluid_core_z_mm)
+        half_width_mm = min(channel_width_mm, fluid_core_z_mm) / 2.0
+    elif candidate_id in _TPMS_PERIOD_SPECS:
+        spec = _TPMS_PERIOD_SPECS[candidate_id]
+        periods_xy = int(spec["periods_xy"])
+        periods_z = int(spec["periods_z"])
+        half_period_mm = min(
+            lx_mm / (2.0 * periods_xy),
+            ly_mm / (2.0 * periods_xy),
+            fluid_core_z_mm / (2.0 * periods_z),
+        )
+        dh_mm = half_period_mm
+        half_width_mm = half_period_mm / 2.0
+    else:
+        raise ValueError(f"No geometry specification registered for candidate '{candidate_id}'.")
+
+    sizing = compute_wall_inflation_sizing(
+        hydraulic_diameter_m=dh_mm * 1e-3,
+        reynolds_number=reynolds_number,
+        channel_half_width_m=half_width_mm * 1e-3,
+        target_max_wall_y_plus=target_max_wall_y_plus,
+        max_expansion_ratio=max_expansion_ratio,
+    )
+    sizing["candidate_id"] = candidate_id
+    return sizing
+
+
 def select_turbulence_model(reynolds_number: float) -> Dict[str, Any]:
     """
     Deterministic Reynolds-regime turbulence model selector for OpenFOAM CHT:
     - ``Re < 2100`` -> ``laminar``, ``transitional_sensitivity_required = False``, ``max_wall_y_plus_target = None``
-    - ``2100 <= Re < 4000`` -> ``kOmegaSST``, ``transitional_sensitivity_required = True``, ``max_wall_y_plus_target = 1.0``
+    - ``2100 <= Re < 4000`` -> paired ``laminar`` + ``kOmegaSST`` (primary ``kOmegaSST``), ``transitional_sensitivity_required = True``, ``max_wall_y_plus_target = 1.0``
     - ``Re >= 4000`` -> ``kOmegaSST``, ``transitional_sensitivity_required = False``, ``max_wall_y_plus_target = 1.0``
     """
     if not stage4_compare.is_finite_number(reynolds_number) or float(reynolds_number) < 0.0:
@@ -386,6 +596,9 @@ def select_turbulence_model(reynolds_number: float) -> Dict[str, Any]:
             "turbulence_model": TURBULENCE_MODEL_LAMINAR,
             "max_wall_y_plus_target": None,
             "transitional_sensitivity_required": False,
+            "paired_closures_required": False,
+            "required_turbulence_models": [TURBULENCE_MODEL_LAMINAR],
+            "wall_inflation_required": False,
         }
     if re_val < RE_TURBULENT_MIN:
         return {
@@ -394,6 +607,9 @@ def select_turbulence_model(reynolds_number: float) -> Dict[str, Any]:
             "turbulence_model": TURBULENCE_MODEL_KOMEGA_SST,
             "max_wall_y_plus_target": float(MAX_WALL_Y_PLUS_TURBULENT),
             "transitional_sensitivity_required": True,
+            "paired_closures_required": True,
+            "required_turbulence_models": [TURBULENCE_MODEL_LAMINAR, TURBULENCE_MODEL_KOMEGA_SST],
+            "wall_inflation_required": True,
         }
     return {
         "estimated_reynolds_number": re_val,
@@ -401,6 +617,9 @@ def select_turbulence_model(reynolds_number: float) -> Dict[str, Any]:
         "turbulence_model": TURBULENCE_MODEL_KOMEGA_SST,
         "max_wall_y_plus_target": float(MAX_WALL_Y_PLUS_TURBULENT),
         "transitional_sensitivity_required": False,
+        "paired_closures_required": False,
+        "required_turbulence_models": [TURBULENCE_MODEL_KOMEGA_SST],
+        "wall_inflation_required": True,
     }
 
 
@@ -436,10 +655,34 @@ def build_openfoam_cht_protocol(
     for key in regime_keys:
         cfg = stage5_compare.POWER_REGIME_DEFAULTS[key]
         target_p_w = float(cfg["target_pumping_power_w"])
-        candidate_turbulence_specs = {
-            cid: select_turbulence_model(estimate_candidate_reynolds_number(cid, target_p_w))
-            for cid in candidates
-        }
+        candidate_turbulence_specs: Dict[str, Dict[str, Any]] = {}
+        for cid in candidates:
+            re_est = estimate_candidate_reynolds_number(cid, target_p_w)
+            spec_entry = select_turbulence_model(re_est)
+            wall_inflation = (
+                compute_candidate_wall_inflation(cid, re_est)
+                if spec_entry["wall_inflation_required"]
+                else None
+            )
+            spec_entry["wall_inflation"] = wall_inflation
+            if spec_entry["paired_closures_required"]:
+                spec_entry["paired_closure_runs"] = [
+                    {
+                        "turbulence_model": TURBULENCE_MODEL_LAMINAR,
+                        "role": "transitional_laminar_bound",
+                        "max_wall_y_plus_target": None,
+                        "wall_inflation": None,
+                    },
+                    {
+                        "turbulence_model": TURBULENCE_MODEL_KOMEGA_SST,
+                        "role": "transitional_turbulent_bound",
+                        "max_wall_y_plus_target": float(MAX_WALL_Y_PLUS_TURBULENT),
+                        "wall_inflation": wall_inflation,
+                    },
+                ]
+            else:
+                spec_entry["paired_closure_runs"] = []
+            candidate_turbulence_specs[cid] = spec_entry
         regimes[key] = {
             "regime_id": key,
             "target_pumping_power_w": target_p_w,
@@ -493,7 +736,12 @@ def build_openfoam_cht_protocol(
                     "transitional_model": TURBULENCE_MODEL_KOMEGA_SST,
                     "turbulent_model": TURBULENCE_MODEL_KOMEGA_SST,
                     "transitional_sensitivity_required": True,
+                    "paired_closures_for_transitional": [
+                        TURBULENCE_MODEL_LAMINAR,
+                        TURBULENCE_MODEL_KOMEGA_SST,
+                    ],
                     "max_wall_y_plus_turbulent": float(MAX_WALL_Y_PLUS_TURBULENT),
+                    "max_wall_inflation_expansion_ratio": float(MAX_WALL_INFLATION_EXPANSION_RATIO),
                 },
                 "inlet_bc": {"U": "flowRateInletVelocity_or_fixedPressure", "T": "fixedValue 298.15 K"},
                 "outlet_bc": {"p_rgh": "fixedValue 0 Pa", "U": "zeroGradient", "T": "zeroGradient"},
@@ -526,6 +774,11 @@ def build_openfoam_cht_protocol(
             "min_refinement_ratio": MIN_REFINEMENT_RATIO,
             "min_cells_per_feature": MIN_CELLS_PER_FEATURE,
             "integer_channel_alignment_required": True,
+            "wall_inflation_policy": {
+                "max_wall_y_plus": float(MAX_WALL_Y_PLUS_TURBULENT),
+                "max_expansion_ratio": float(MAX_WALL_INFLATION_EXPANSION_RATIO),
+                "wall_function_fallback_allowed": False,
+            },
             "candidate_resolution": {
                 "coarse": grid_validation["coarse"]["candidates"],
                 "fine": grid_validation["fine"]["candidates"],
@@ -574,7 +827,7 @@ def generate_openfoam_case_spec(
     selected_grid = (
         grid_cells
         if grid_cells is not None
-        else (DEFAULT_FINE_CELLS if grid_level == "fine" else DEFAULT_COARSE_CELLS)
+        else _default_aligned_grid_for_candidate(candidate_id, grid_level)
     )
     grid_info = validate_grid_for_candidates(
         selected_grid,
@@ -587,9 +840,35 @@ def generate_openfoam_case_spec(
         else estimate_candidate_reynolds_number(candidate_id, float(target_pumping_power_w))
     )
     turb_spec = select_turbulence_model(re_est)
+    wall_inflation = (
+        compute_candidate_wall_inflation(candidate_id, re_est)
+        if turb_spec["wall_inflation_required"]
+        else None
+    )
+    base_case_id = f"{candidate_id}_{regime_id}_{heat_map_name}_{grid_level}"
+    paired_closure_specs = (
+        [
+            {
+                "case_id": f"{base_case_id}_{TURBULENCE_MODEL_LAMINAR}",
+                "turbulence_model": TURBULENCE_MODEL_LAMINAR,
+                "role": "transitional_laminar_bound",
+                "max_wall_y_plus_target": None,
+                "wall_inflation": None,
+            },
+            {
+                "case_id": f"{base_case_id}_{TURBULENCE_MODEL_KOMEGA_SST}",
+                "turbulence_model": TURBULENCE_MODEL_KOMEGA_SST,
+                "role": "transitional_turbulent_bound",
+                "max_wall_y_plus_target": float(MAX_WALL_Y_PLUS_TURBULENT),
+                "wall_inflation": wall_inflation,
+            },
+        ]
+        if turb_spec["paired_closures_required"]
+        else []
+    )
 
     return {
-        "case_id": f"{candidate_id}_{regime_id}_{heat_map_name}_{grid_level}",
+        "case_id": base_case_id,
         "solver": OPENFOAM_SOLVER,
         "candidate_id": candidate_id,
         "regime_id": regime_id,
@@ -608,6 +887,10 @@ def generate_openfoam_case_spec(
         "turbulence_model": turb_spec["turbulence_model"],
         "max_wall_y_plus_target": turb_spec["max_wall_y_plus_target"],
         "transitional_sensitivity_required": turb_spec["transitional_sensitivity_required"],
+        "paired_closures_required": turb_spec["paired_closures_required"],
+        "required_turbulence_models": list(turb_spec["required_turbulence_models"]),
+        "wall_inflation": wall_inflation,
+        "paired_closure_specs": paired_closure_specs,
         "conditions": {
             **dict(load_cases.LOCKED_BENCHMARK_CONDITIONS),
             "pumping_power_w": float(target_pumping_power_w),

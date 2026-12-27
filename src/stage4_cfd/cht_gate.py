@@ -228,6 +228,7 @@ EXTERNAL_CHT_MAX_WALL_Y_PLUS = 1.0
 EXTERNAL_CHT_VALID_TURBULENCE_MODELS: Tuple[str, ...] = ("laminar", "kOmegaSST")
 EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_W_K = 2.0
 EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_DP_PCT = 5.0
+TRANSITIONAL_OVERLAP_STATUS = "INCONCLUSIVE_TRANSITIONAL_OVERLAP"
 _DISALLOWED_EXTERNAL_SOLVER_TOKENS = (
     "heuristic",
     "plug_flow",
@@ -1427,66 +1428,6 @@ def validate_external_cht_candidate(
         else:
             y_plus_val = float(y_plus_raw)
 
-    trans_delta_raw = _get_prov("transitional_sensitivity_delta")
-    normalized_trans_delta: Optional[Dict[str, Any]] = None
-    if turb_model == "laminar" and re_val is not None:
-        if re_val >= EXTERNAL_CHT_RE_TURBULENT_MIN:
-            errors.append(
-                f"turbulence_model='laminar' is rejected for turbulent flow "
-                f"(reynolds_number={re_val:.1f} >= {EXTERNAL_CHT_RE_TURBULENT_MIN:.0f}); "
-                f"use 'kOmegaSST' with max_wall_y_plus <= {float(max_wall_y_plus):.1f}"
-            )
-        elif re_val >= EXTERNAL_CHT_RE_TRANSITIONAL_MIN:
-            if not isinstance(trans_delta_raw, dict):
-                errors.append(
-                    f"turbulence_model='laminar' in transitional regime "
-                    f"({EXTERNAL_CHT_RE_TRANSITIONAL_MIN:.0f} <= reynolds_number={re_val:.1f} < "
-                    f"{EXTERNAL_CHT_RE_TURBULENT_MIN:.0f}) requires a valid 'transitional_sensitivity_delta' "
-                    f"audit comparing against 'kOmegaSST'"
-                )
-            else:
-                comp_model = trans_delta_raw.get("comparison_turbulence_model")
-                delta_w = trans_delta_raw.get("delta_W_unseen_k")
-                delta_dp = trans_delta_raw.get("delta_dp_pct")
-                comp_y_plus = trans_delta_raw.get("max_wall_y_plus")
-                delta_errors: List[str] = []
-                if not isinstance(comp_model, str) or comp_model.strip() != "kOmegaSST":
-                    delta_errors.append("comparison_turbulence_model must be 'kOmegaSST'")
-                if not stage4_compare.is_finite_number(delta_w):
-                    delta_errors.append("missing or non-finite 'delta_W_unseen_k'")
-                elif abs(float(delta_w)) > EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_W_K:
-                    delta_errors.append(
-                        f"|delta_W_unseen_k| ({abs(float(delta_w)):.3f} K) exceeds limit "
-                        f"({EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_W_K:.2f} K)"
-                    )
-                if not stage4_compare.is_finite_number(delta_dp):
-                    delta_errors.append("missing or non-finite 'delta_dp_pct'")
-                elif abs(float(delta_dp)) > EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_DP_PCT:
-                    delta_errors.append(
-                        f"|delta_dp_pct| ({abs(float(delta_dp)):.2f}%) exceeds limit "
-                        f"({EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_DP_PCT:.2f}%)"
-                    )
-                if comp_y_plus is not None:
-                    if not stage4_compare.is_finite_number(comp_y_plus) or float(comp_y_plus) < 0.0:
-                        delta_errors.append("invalid 'max_wall_y_plus' in transitional_sensitivity_delta")
-                    elif float(comp_y_plus) > float(max_wall_y_plus):
-                        delta_errors.append(
-                            f"transitional_sensitivity_delta max_wall_y_plus ({float(comp_y_plus):.3f}) "
-                            f"exceeds limit ({float(max_wall_y_plus):.2f})"
-                        )
-                if delta_errors:
-                    errors.append(
-                        "invalid 'transitional_sensitivity_delta': " + ", ".join(delta_errors)
-                    )
-                else:
-                    normalized_trans_delta = {
-                        "comparison_turbulence_model": "kOmegaSST",
-                        "delta_W_unseen_k": float(delta_w),
-                        "delta_dp_pct": float(delta_dp),
-                    }
-                    if comp_y_plus is not None:
-                        normalized_trans_delta["max_wall_y_plus"] = float(comp_y_plus)
-
     # Validate all 6 locked unseen shifting heat maps are present and finite
     per_map_valid = False
     try:
@@ -1501,12 +1442,12 @@ def validate_external_cht_candidate(
         errors.append(str(exc))
         per_map = {}
 
+    computed_w: Optional[float] = float(max(per_map.values())) if per_map_valid else None
     if "W_unseen_k" in candidate and candidate["W_unseen_k"] is not None:
         raw_w = candidate["W_unseen_k"]
         if not stage4_compare.is_finite_number(raw_w):
             errors.append(f"non-finite or invalid 'W_unseen_k': {raw_w!r}")
-        elif per_map_valid:
-            computed_w = float(max(per_map.values()))
+        elif computed_w is not None:
             if abs(float(raw_w) - computed_w) > load_cases.W_UNSEEN_CONSISTENCY_TOL_K:
                 errors.append(
                     f"W_unseen_k ({float(raw_w):.4f}) does not match "
@@ -1519,6 +1460,7 @@ def validate_external_cht_candidate(
         or candidate.get("per_map_fresh_temperatures_k")
     )
     fresh_map_validated: Optional[Dict[str, float]] = None
+    computed_w_fresh: Optional[float] = None
     if fresh_map_raw is not None:
         if not isinstance(fresh_map_raw, dict):
             errors.append("invalid 'fresh_map_temperatures_k' (must be a dict)")
@@ -1537,6 +1479,276 @@ def validate_external_cht_candidate(
                         errors.append(f"non-finite temperature for fresh confirmation map '{m}'")
                     else:
                         fresh_map_validated[m] = float(val)
+                if len(fresh_map_validated) == len(load_cases.FRESH_CONFIRMATION_HEAT_MAP_NAMES):
+                    computed_w_fresh = float(max(fresh_map_validated.values()))
+
+    def _extract_closure_temp(entry: Dict[str, Any], key: str, map_key: str) -> Optional[float]:
+        raw_val = entry.get(key)
+        if raw_val is not None:
+            if not stage4_compare.is_finite_number(raw_val) or float(raw_val) <= 0.0:
+                return float("nan")
+            return float(raw_val)
+        raw_maps = entry.get(map_key)
+        if isinstance(raw_maps, dict) and raw_maps:
+            vals = list(raw_maps.values())
+            if all(stage4_compare.is_finite_number(v) and float(v) > 0.0 for v in vals):
+                return float(max(float(v) for v in vals))
+            return float("nan")
+        return None
+
+    trans_delta_raw = _get_prov("transitional_sensitivity_delta")
+    paired_raw = _get_prov("paired_closure_results")
+    normalized_trans_delta: Optional[Dict[str, Any]] = None
+    normalized_paired_closures: Optional[Dict[str, Any]] = None
+    transitional_bracket: Optional[Dict[str, Any]] = None
+
+    if turb_model == "laminar" and re_val is not None and re_val >= EXTERNAL_CHT_RE_TURBULENT_MIN:
+        errors.append(
+            f"turbulence_model='laminar' is rejected for turbulent flow "
+            f"(reynolds_number={re_val:.1f} >= {EXTERNAL_CHT_RE_TURBULENT_MIN:.0f}); "
+            f"use 'kOmegaSST' with max_wall_y_plus <= {float(max_wall_y_plus):.1f}"
+        )
+    elif (
+        turb_model in EXTERNAL_CHT_VALID_TURBULENCE_MODELS
+        and re_val is not None
+        and EXTERNAL_CHT_RE_TRANSITIONAL_MIN <= re_val < EXTERNAL_CHT_RE_TURBULENT_MIN
+    ):
+        if paired_raw is not None:
+            pair_errors: List[str] = []
+            if not isinstance(paired_raw, dict):
+                pair_errors.append("must be a dict containing 'laminar' and 'kOmegaSST' entries")
+            else:
+                lam_entry = paired_raw.get("laminar")
+                sst_entry = paired_raw.get("kOmegaSST")
+                if not isinstance(lam_entry, dict):
+                    pair_errors.append("missing or invalid 'laminar' closure metrics")
+                if not isinstance(sst_entry, dict):
+                    pair_errors.append("missing or invalid 'kOmegaSST' closure metrics")
+
+                if isinstance(lam_entry, dict) and isinstance(sst_entry, dict):
+                    lam_w = _extract_closure_temp(lam_entry, "W_unseen_k", "per_map_temperatures_k")
+                    sst_w = _extract_closure_temp(sst_entry, "W_unseen_k", "per_map_temperatures_k")
+                    if lam_w is None or not stage4_compare.is_finite_number(lam_w):
+                        pair_errors.append("missing or invalid laminar 'W_unseen_k'")
+                    if sst_w is None or not stage4_compare.is_finite_number(sst_w):
+                        pair_errors.append("missing or invalid kOmegaSST 'W_unseen_k'")
+
+                    sst_y_raw = sst_entry.get("max_wall_y_plus")
+                    if sst_y_raw is None and turb_model == "kOmegaSST":
+                        sst_y_raw = y_plus_val
+                    sst_y_val: Optional[float] = None
+                    if not stage4_compare.is_finite_number(sst_y_raw) or float(sst_y_raw) < 0.0:
+                        pair_errors.append(
+                            "missing or invalid kOmegaSST 'max_wall_y_plus' (required finite value >= 0)"
+                        )
+                    else:
+                        sst_y_val = float(sst_y_raw)
+                        if sst_y_val > float(max_wall_y_plus):
+                            pair_errors.append(
+                                f"kOmegaSST max_wall_y_plus ({sst_y_val:.3f}) exceeds limit "
+                                f"({float(max_wall_y_plus):.2f})"
+                            )
+
+                    if computed_w is not None and not pair_errors:
+                        primary_pair_w = lam_w if turb_model == "laminar" else sst_w
+                        if (
+                            primary_pair_w is not None
+                            and abs(primary_pair_w - computed_w) > load_cases.W_UNSEEN_CONSISTENCY_TOL_K
+                        ):
+                            pair_errors.append(
+                                f"paired_closure_results['{turb_model}'].W_unseen_k ({primary_pair_w:.4f}) "
+                                f"does not match candidate W_unseen_k ({computed_w:.4f})"
+                            )
+
+                    lam_w_fresh = _extract_closure_temp(
+                        lam_entry, "W_fresh_k", "fresh_map_temperatures_k"
+                    )
+                    sst_w_fresh = _extract_closure_temp(
+                        sst_entry, "W_fresh_k", "fresh_map_temperatures_k"
+                    )
+                    if (lam_w_fresh is not None) != (sst_w_fresh is not None):
+                        pair_errors.append(
+                            "paired_closure_results must provide 'W_fresh_k' on both 'laminar' and 'kOmegaSST' when present"
+                        )
+                    elif lam_w_fresh is not None and sst_w_fresh is not None:
+                        if not stage4_compare.is_finite_number(lam_w_fresh):
+                            pair_errors.append("invalid laminar 'W_fresh_k'")
+                        if not stage4_compare.is_finite_number(sst_w_fresh):
+                            pair_errors.append("invalid kOmegaSST 'W_fresh_k'")
+                        elif (
+                            computed_w_fresh is not None
+                            and stage4_compare.is_finite_number(lam_w_fresh)
+                        ):
+                            primary_fresh = lam_w_fresh if turb_model == "laminar" else sst_w_fresh
+                            if abs(primary_fresh - computed_w_fresh) > load_cases.W_UNSEEN_CONSISTENCY_TOL_K:
+                                pair_errors.append(
+                                    f"paired_closure_results['{turb_model}'].W_fresh_k ({primary_fresh:.4f}) "
+                                    f"does not match candidate W_fresh_k ({computed_w_fresh:.4f})"
+                                )
+
+                    if not pair_errors and lam_w is not None and sst_w is not None and sst_y_val is not None:
+                        w_min = min(lam_w, sst_w)
+                        w_max = max(lam_w, sst_w)
+                        normalized_paired_closures = {
+                            "laminar": {"W_unseen_k": float(lam_w)},
+                            "kOmegaSST": {
+                                "W_unseen_k": float(sst_w),
+                                "max_wall_y_plus": float(sst_y_val),
+                            },
+                        }
+                        if "reynolds_number" in lam_entry and stage4_compare.is_finite_number(
+                            lam_entry["reynolds_number"]
+                        ):
+                            normalized_paired_closures["laminar"]["reynolds_number"] = float(
+                                lam_entry["reynolds_number"]
+                            )
+                        if "reynolds_number" in sst_entry and stage4_compare.is_finite_number(
+                            sst_entry["reynolds_number"]
+                        ):
+                            normalized_paired_closures["kOmegaSST"]["reynolds_number"] = float(
+                                sst_entry["reynolds_number"]
+                            )
+                        transitional_bracket = {
+                            "flow_regime": "transitional",
+                            "laminar_W_unseen_k": round(float(lam_w), 4),
+                            "kOmegaSST_W_unseen_k": round(float(sst_w), 4),
+                            "W_unseen_interval_k": [round(float(w_min), 4), round(float(w_max), 4)],
+                            "W_unseen_min_k": round(float(w_min), 4),
+                            "W_unseen_max_k": round(float(w_max), 4),
+                            "W_unseen_spread_k": round(float(w_max - w_min), 4),
+                            "kOmegaSST_max_wall_y_plus": float(sst_y_val),
+                        }
+                        if (
+                            lam_w_fresh is not None
+                            and sst_w_fresh is not None
+                            and stage4_compare.is_finite_number(lam_w_fresh)
+                            and stage4_compare.is_finite_number(sst_w_fresh)
+                        ):
+                            wf_min = min(lam_w_fresh, sst_w_fresh)
+                            wf_max = max(lam_w_fresh, sst_w_fresh)
+                            normalized_paired_closures["laminar"]["W_fresh_k"] = float(lam_w_fresh)
+                            normalized_paired_closures["kOmegaSST"]["W_fresh_k"] = float(sst_w_fresh)
+                            transitional_bracket["laminar_W_fresh_k"] = round(float(lam_w_fresh), 4)
+                            transitional_bracket["kOmegaSST_W_fresh_k"] = round(float(sst_w_fresh), 4)
+                            transitional_bracket["W_fresh_interval_k"] = [
+                                round(float(wf_min), 4),
+                                round(float(wf_max), 4),
+                            ]
+                            transitional_bracket["W_fresh_min_k"] = round(float(wf_min), 4)
+                            transitional_bracket["W_fresh_max_k"] = round(float(wf_max), 4)
+                            transitional_bracket["W_fresh_spread_k"] = round(float(wf_max - wf_min), 4)
+
+            if pair_errors:
+                errors.append("invalid 'paired_closure_results': " + ", ".join(pair_errors))
+
+        elif isinstance(trans_delta_raw, dict):
+            expected_comp_model = "kOmegaSST" if turb_model == "laminar" else "laminar"
+            comp_model = trans_delta_raw.get("comparison_turbulence_model")
+            delta_w = trans_delta_raw.get("delta_W_unseen_k")
+            delta_dp = trans_delta_raw.get("delta_dp_pct")
+            comp_y_plus = trans_delta_raw.get("max_wall_y_plus")
+            delta_w_fresh = trans_delta_raw.get("delta_W_fresh_k")
+            delta_errors: List[str] = []
+            if not isinstance(comp_model, str) or comp_model.strip() != expected_comp_model:
+                delta_errors.append(f"comparison_turbulence_model must be '{expected_comp_model}'")
+            if not stage4_compare.is_finite_number(delta_w):
+                delta_errors.append("missing or non-finite 'delta_W_unseen_k'")
+            elif abs(float(delta_w)) > EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_W_K:
+                delta_errors.append(
+                    f"|delta_W_unseen_k| ({abs(float(delta_w)):.3f} K) exceeds limit "
+                    f"({EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_W_K:.2f} K)"
+                )
+            if not stage4_compare.is_finite_number(delta_dp):
+                delta_errors.append("missing or non-finite 'delta_dp_pct'")
+            elif abs(float(delta_dp)) > EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_DP_PCT:
+                delta_errors.append(
+                    f"|delta_dp_pct| ({abs(float(delta_dp)):.2f}%) exceeds limit "
+                    f"({EXTERNAL_CHT_MAX_TRANSITIONAL_DELTA_DP_PCT:.2f}%)"
+                )
+            sst_y_val = None
+            if turb_model == "laminar":
+                if not stage4_compare.is_finite_number(comp_y_plus) or float(comp_y_plus) < 0.0:
+                    delta_errors.append(
+                        "missing or invalid 'max_wall_y_plus' for kOmegaSST in transitional_sensitivity_delta"
+                    )
+                elif float(comp_y_plus) > float(max_wall_y_plus):
+                    delta_errors.append(
+                        f"transitional_sensitivity_delta max_wall_y_plus ({float(comp_y_plus):.3f}) "
+                        f"exceeds limit ({float(max_wall_y_plus):.2f})"
+                    )
+                else:
+                    sst_y_val = float(comp_y_plus)
+            else:
+                sst_y_val = y_plus_val
+                if comp_y_plus is not None:
+                    if not stage4_compare.is_finite_number(comp_y_plus) or float(comp_y_plus) < 0.0:
+                        delta_errors.append("invalid 'max_wall_y_plus' in transitional_sensitivity_delta")
+                    elif float(comp_y_plus) > float(max_wall_y_plus):
+                        delta_errors.append(
+                            f"transitional_sensitivity_delta max_wall_y_plus ({float(comp_y_plus):.3f}) "
+                            f"exceeds limit ({float(max_wall_y_plus):.2f})"
+                        )
+            if delta_w_fresh is not None and not stage4_compare.is_finite_number(delta_w_fresh):
+                delta_errors.append("non-finite 'delta_W_fresh_k'")
+
+            if delta_errors:
+                errors.append(
+                    "invalid 'transitional_sensitivity_delta': " + ", ".join(delta_errors)
+                )
+            else:
+                normalized_trans_delta = {
+                    "comparison_turbulence_model": expected_comp_model,
+                    "delta_W_unseen_k": float(delta_w),
+                    "delta_dp_pct": float(delta_dp),
+                }
+                if comp_y_plus is not None:
+                    normalized_trans_delta["max_wall_y_plus"] = float(comp_y_plus)
+                if delta_w_fresh is not None:
+                    normalized_trans_delta["delta_W_fresh_k"] = float(delta_w_fresh)
+                if computed_w is not None and sst_y_val is not None:
+                    if turb_model == "laminar":
+                        lam_w = computed_w
+                        sst_w = computed_w + float(delta_w)
+                    else:
+                        sst_w = computed_w
+                        lam_w = computed_w + float(delta_w)
+                    w_min = min(lam_w, sst_w)
+                    w_max = max(lam_w, sst_w)
+                    transitional_bracket = {
+                        "flow_regime": "transitional",
+                        "laminar_W_unseen_k": round(float(lam_w), 4),
+                        "kOmegaSST_W_unseen_k": round(float(sst_w), 4),
+                        "W_unseen_interval_k": [round(float(w_min), 4), round(float(w_max), 4)],
+                        "W_unseen_min_k": round(float(w_min), 4),
+                        "W_unseen_max_k": round(float(w_max), 4),
+                        "W_unseen_spread_k": round(float(w_max - w_min), 4),
+                        "kOmegaSST_max_wall_y_plus": float(sst_y_val),
+                    }
+                    if computed_w_fresh is not None and delta_w_fresh is not None:
+                        if turb_model == "laminar":
+                            lam_wf = computed_w_fresh
+                            sst_wf = computed_w_fresh + float(delta_w_fresh)
+                        else:
+                            sst_wf = computed_w_fresh
+                            lam_wf = computed_w_fresh + float(delta_w_fresh)
+                        wf_min = min(lam_wf, sst_wf)
+                        wf_max = max(lam_wf, sst_wf)
+                        transitional_bracket["laminar_W_fresh_k"] = round(float(lam_wf), 4)
+                        transitional_bracket["kOmegaSST_W_fresh_k"] = round(float(sst_wf), 4)
+                        transitional_bracket["W_fresh_interval_k"] = [
+                            round(float(wf_min), 4),
+                            round(float(wf_max), 4),
+                        ]
+                        transitional_bracket["W_fresh_min_k"] = round(float(wf_min), 4)
+                        transitional_bracket["W_fresh_max_k"] = round(float(wf_max), 4)
+                        transitional_bracket["W_fresh_spread_k"] = round(float(wf_max - wf_min), 4)
+        else:
+            errors.append(
+                f"transitional candidate ({EXTERNAL_CHT_RE_TRANSITIONAL_MIN:.0f} <= "
+                f"reynolds_number={re_val:.1f} < {EXTERNAL_CHT_RE_TURBULENT_MIN:.0f}) requires "
+                f"paired 'laminar' and 'kOmegaSST' closure outcomes via 'paired_closure_results' "
+                f"(or 'transitional_sensitivity_delta') with kOmegaSST max_wall_y_plus <= {float(max_wall_y_plus):.1f}"
+            )
 
     if errors:
         raise ValueError(
@@ -1581,6 +1793,11 @@ def validate_external_cht_candidate(
     }
     if normalized_trans_delta is not None:
         provenance_out["transitional_sensitivity_delta"] = normalized_trans_delta
+    if normalized_paired_closures is not None:
+        provenance_out["paired_closure_results"] = normalized_paired_closures
+    if transitional_bracket is not None:
+        provenance_out["transitional_uncertainty_bracket"] = transitional_bracket
+        rec["transitional_uncertainty_bracket"] = transitional_bracket
     rec["provenance"] = provenance_out
     return rec
 
@@ -1763,11 +1980,17 @@ def evaluate_external_cht_results(
 
     normalized_by_id = {c["candidate_id"]: c for c in normalized}
     ref_norm = normalized_by_id.get(resolved_ref, {})
+    ref_w_unseen = float(ref_norm["W_unseen_k"])
+    ref_bracket = ref_norm.get("transitional_uncertainty_bracket")
+    ref_w_min = float(ref_bracket["W_unseen_min_k"]) if isinstance(ref_bracket, dict) else ref_w_unseen
+    ref_w_max = float(ref_bracket["W_unseen_max_k"]) if isinstance(ref_bracket, dict) else ref_w_unseen
     ref_w_fresh = ref_norm.get("W_fresh_k")
 
     crossover_candidates: List[Dict[str, Any]] = []
     drag_screen_candidates: List[Dict[str, Any]] = []
     fresh_candidates: List[Dict[str, Any]] = []
+    transitional_entries: List[Dict[str, Any]] = []
+    overlapping_candidates: List[Dict[str, Any]] = []
     any_tpms_crossed = False
 
     for finalist in decision["surviving_finalists"]:
@@ -1781,6 +2004,76 @@ def evaluate_external_cht_results(
             if (ref_w_fresh is not None and w_fresh is not None)
             else None
         )
+        bracket = norm_rec.get("transitional_uncertainty_bracket")
+        candidate_overlaps_baseline = False
+        if isinstance(bracket, dict):
+            finalist["transitional_uncertainty_bracket"] = dict(bracket)
+
+        if cid != resolved_ref and isinstance(bracket, dict):
+            w_min = float(bracket["W_unseen_min_k"])
+            w_max = float(bracket["W_unseen_max_k"])
+            lam_w = float(bracket["laminar_W_unseen_k"])
+            sst_w = float(bracket["kOmegaSST_W_unseen_k"])
+            has_spread = (w_max > w_min + 1e-12) or (ref_w_max > ref_w_min + 1e-12)
+            entire_band_beats_ref = w_max < ref_w_min
+            entire_band_loses_to_ref = w_min >= ref_w_max
+            candidate_overlaps_baseline = (
+                has_spread and (not entire_band_beats_ref) and (not entire_band_loses_to_ref)
+            )
+            if candidate_overlaps_baseline:
+                bracket_verdict = TRANSITIONAL_OVERLAP_STATUS
+                diag_msg = (
+                    f"{cid} transitional uncertainty band [{w_min:.4f} K, {w_max:.4f} K] "
+                    f"(kOmegaSST={sst_w:.4f} K, laminar={lam_w:.4f} K) overlaps reference "
+                    f"{resolved_ref} baseline ({ref_w_unseen:.4f} K); winner promotion blocked."
+                )
+                finalist["manufacturing_approved"] = False
+                finalist["gate_status"] = TRANSITIONAL_OVERLAP_STATUS
+                finalist["darcy_ranking_decision"] = TRANSITIONAL_OVERLAP_STATUS
+                finalist.setdefault("gate_reasons", []).append(
+                    f"transitional_uncertainty_overlap ([{w_min:.4f} K, {w_max:.4f} K] "
+                    f"straddles baseline {resolved_ref}={ref_w_unseen:.4f} K)"
+                )
+            elif entire_band_beats_ref:
+                bracket_verdict = "DECISIVE_WIN_OVER_BASELINE"
+                diag_msg = (
+                    f"{cid} transitional uncertainty band [{w_min:.4f} K, {w_max:.4f} K] "
+                    f"(kOmegaSST={sst_w:.4f} K, laminar={lam_w:.4f} K) lies strictly below "
+                    f"reference {resolved_ref} baseline ({ref_w_unseen:.4f} K)."
+                )
+            else:
+                bracket_verdict = "DECISIVE_LOSS_TO_BASELINE"
+                diag_msg = (
+                    f"{cid} transitional uncertainty band [{w_min:.4f} K, {w_max:.4f} K] "
+                    f"(kOmegaSST={sst_w:.4f} K, laminar={lam_w:.4f} K) does not beat "
+                    f"reference {resolved_ref} baseline ({ref_w_unseen:.4f} K)."
+                )
+                if finalist.get("manufacturing_approved"):
+                    finalist["manufacturing_approved"] = False
+                    finalist["gate_status"] = "CHT_NO_IMPROVEMENT"
+                    finalist["darcy_ranking_decision"] = "KEEP_STRAIGHT_CHANNEL"
+
+            trans_entry: Dict[str, Any] = {
+                "candidate_id": cid,
+                "laminar_W_unseen_k": lam_w,
+                "kOmegaSST_W_unseen_k": sst_w,
+                "W_unseen_interval_k": [w_min, w_max],
+                "W_unseen_spread_k": round(w_max - w_min, 4),
+                "kOmegaSST_max_wall_y_plus": float(bracket["kOmegaSST_max_wall_y_plus"]),
+                "reference_candidate_id": resolved_ref,
+                "reference_W_unseen_k": ref_w_unseen,
+                "overlaps_baseline": candidate_overlaps_baseline,
+                "entire_band_beats_baseline": entire_band_beats_ref,
+                "bracket_verdict": bracket_verdict,
+                "diagnostic_message": diag_msg,
+            }
+            if "W_fresh_interval_k" in bracket:
+                trans_entry["laminar_W_fresh_k"] = bracket["laminar_W_fresh_k"]
+                trans_entry["kOmegaSST_W_fresh_k"] = bracket["kOmegaSST_W_fresh_k"]
+                trans_entry["W_fresh_interval_k"] = list(bracket["W_fresh_interval_k"])
+            transitional_entries.append(trans_entry)
+            if candidate_overlaps_baseline:
+                overlapping_candidates.append(trans_entry)
 
         drag_entry = {
             "candidate_id": cid,
@@ -1792,7 +2085,9 @@ def evaluate_external_cht_results(
             "baseline_candidate_id": resolved_ref,
             "W_unseen_k": finalist["W_unseen_k"],
             "W_reference_minus_candidate_k": finalist["W_reference_minus_candidate_k"],
-            "beats_reference_on_W_unseen": finalist["W_reference_minus_candidate_k"] > 0.0,
+            "beats_reference_on_W_unseen": (
+                finalist["W_reference_minus_candidate_k"] > 0.0 and not candidate_overlaps_baseline
+            ),
         }
         if w_fresh is not None:
             drag_entry["W_fresh_k"] = float(w_fresh)
@@ -1807,7 +2102,9 @@ def evaluate_external_cht_results(
         drag_screen_candidates.append(drag_entry)
 
         if cid != resolved_ref:
-            beats_ref = finalist["W_reference_minus_candidate_k"] > 0.0
+            beats_ref = (
+                finalist["W_reference_minus_candidate_k"] > 0.0 and not candidate_overlaps_baseline
+            )
             meets_thresh = bool(ce.get("meets_crossover_threshold", False))
             if beats_ref and meets_thresh:
                 any_tpms_crossed = True
@@ -1826,7 +2123,47 @@ def evaluate_external_cht_results(
                 "beats_reference_on_W_unseen": beats_ref,
             })
 
-    decision["status"] = "COMPLETED"
+    # Re-evaluate top-level winner promotion when transitional uncertainty overlaps baseline
+    if overlapping_candidates:
+        min_overlap_w = min(c["W_unseen_interval_k"][0] for c in overlapping_candidates)
+        decisive_winners = [
+            f for f in decision["surviving_finalists"]
+            if (
+                not f["is_reference"]
+                and f["gate_status"] == "CHT_GATE_PASSED"
+                and f["manufacturing_approved"]
+                and float(f["W_unseen_k"]) < min_overlap_w
+            )
+        ]
+        if decisive_winners:
+            decision["status"] = "COMPLETED"
+            decision["selected_candidate_id"] = decisive_winners[0]["candidate_id"]
+            decision["cht_falsification_verdict"] = "OVERTURN_DARCY_RANKING"
+        else:
+            decision["status"] = TRANSITIONAL_OVERLAP_STATUS
+            decision["selected_candidate_id"] = resolved_ref
+            decision["cht_falsification_verdict"] = TRANSITIONAL_OVERLAP_STATUS
+    else:
+        decision["status"] = "COMPLETED"
+
+    if transitional_entries or isinstance(ref_bracket, dict):
+        diagnostic_lines = [entry["diagnostic_message"] for entry in transitional_entries]
+        if not diagnostic_lines and isinstance(ref_bracket, dict):
+            diagnostic_lines.append(
+                f"Reference baseline {resolved_ref} transitional bracket "
+                f"[{ref_w_min:.4f} K, {ref_w_max:.4f} K] evaluated with no candidate overlap."
+            )
+        decision["transitional_uncertainty_summary"] = {
+            "status": TRANSITIONAL_OVERLAP_STATUS if overlapping_candidates else "DECISIVE",
+            "reference_candidate_id": resolved_ref,
+            "reference_W_unseen_k": ref_w_unseen,
+            "reference_W_unseen_interval_k": [ref_w_min, ref_w_max],
+            "reference_W_fresh_k": float(ref_w_fresh) if ref_w_fresh is not None else None,
+            "overlapping_candidates": [c["candidate_id"] for c in overlapping_candidates],
+            "candidates": transitional_entries,
+            "diagnostic_summary": " ".join(diagnostic_lines),
+        }
+
     decision["regime_id"] = regime["regime_id"]
     decision["regime_screen"] = regime_screen
     decision["drag_screen_summary"] = {
@@ -1941,6 +2278,11 @@ def evaluate_two_regime_external_cht_study(
         for s in regime_summaries.values()
     ):
         overall_verdict = "OVERTURN_DARCY_RANKING"
+    elif any(
+        s["cht_falsification_verdict"] == TRANSITIONAL_OVERLAP_STATUS
+        for s in regime_summaries.values()
+    ):
+        overall_verdict = TRANSITIONAL_OVERLAP_STATUS
     else:
         overall_verdict = "KEEP_STRAIGHT_CHANNEL"
 
