@@ -20,6 +20,10 @@ from stage3_geometry import tpms3d, channels3d
 from stage4_sim import compare as stage4_compare
 from stage4_sim import mesh_or_grid as stage4_grid
 from stage4_sim.compare import is_finite_number
+from ._pressure_cap import (
+    build_infeasible_record,
+    extract_stage4_pressure_cap_status,
+)
 
 W_UNSEEN_CONSISTENCY_TOL_K = 1e-3
 
@@ -679,102 +683,6 @@ def load_stage4_summary(stage4_dir: str) -> Dict[str, Any]:
     return summary
 
 
-def _extract_pressure_cap_status(
-    solver_info: Optional[Dict[str, Any]] = None,
-    metrics: Optional[Dict[str, Any]] = None,
-    provenance: Optional[Dict[str, Any]] = None,
-    summary_entry: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """Normalize pressure-cap feasibility metadata from Stage 4 artifacts.
-
-    Inspects Stage 4 ``solver_info.json`` (including ``pumping_power_scaling``),
-    ``metrics.json``, ``provenance.json``, and optional ``stage4_summary.json``
-    entries. Defaults to feasible (``exceeds_max_pressure_drop=False``,
-    ``pressure_cap_feasible=True``, ``max_pressure_drop_pa=None``) when no
-    pressure cap was configured.
-    """
-    si = solver_info if isinstance(solver_info, dict) else {}
-    met = metrics if isinstance(metrics, dict) else {}
-    prov = provenance if isinstance(provenance, dict) else {}
-    entry = summary_entry if isinstance(summary_entry, dict) else {}
-
-    scaling = si.get('pumping_power_scaling')
-    if not isinstance(scaling, dict):
-        scaling = prov.get('simulation', {}).get('pumping_power_scaling')
-    if not isinstance(scaling, dict):
-        scaling = {}
-
-    sim_q = met.get('simulated_quantities', {}) if isinstance(met.get('simulated_quantities'), dict) else {}
-    dp_dict = sim_q.get('pressure_drop', {}) if isinstance(sim_q.get('pressure_drop'), dict) else {}
-    met_si = met.get('solver_info', {}) if isinstance(met.get('solver_info'), dict) else {}
-    prov_bc = prov.get('simulation', {}).get('boundary_conditions', {}) if isinstance(prov.get('simulation'), dict) else {}
-
-    # Measured uncapped pressure drop (Pa)
-    dp_pa = dp_dict.get('pressure_drop_pa')
-    if dp_pa is None:
-        dp_pa = scaling.get('scaled_pressure_drop_pa')
-    if dp_pa is None:
-        dp_pa = entry.get('pressure_drop_pa')
-    dp_pa_f: Optional[float] = float(dp_pa) if dp_pa is not None else None
-
-    # Maximum allowable pressure drop cap (Pa)
-    max_dp = None
-    for candidate_val in (
-        scaling.get('max_pressure_drop_pa'),
-        si.get('max_pressure_drop_pa'),
-        dp_dict.get('max_pressure_drop_pa'),
-        met_si.get('max_pressure_drop_pa'),
-        entry.get('max_pressure_drop_pa'),
-        prov_bc.get('max_pressure_drop_pa'),
-    ):
-        if candidate_val is not None:
-            max_dp = float(candidate_val)
-            break
-
-    # Exceeds flag
-    raw_exceeds = None
-    for candidate_val in (
-        scaling.get('exceeds_max_pressure_drop'),
-        si.get('exceeds_max_pressure_drop'),
-        dp_dict.get('exceeds_max_pressure_drop'),
-        met_si.get('exceeds_max_pressure_drop'),
-        entry.get('exceeds_max_pressure_drop'),
-    ):
-        if candidate_val is not None:
-            raw_exceeds = bool(candidate_val)
-            break
-
-    # Feasible flag
-    raw_feasible = None
-    for candidate_val in (
-        scaling.get('pressure_cap_feasible'),
-        si.get('pressure_cap_feasible'),
-        dp_dict.get('pressure_cap_feasible'),
-        met_si.get('pressure_cap_feasible'),
-        entry.get('pressure_cap_feasible'),
-    ):
-        if candidate_val is not None:
-            raw_feasible = bool(candidate_val)
-            break
-
-    computed_exceeds = (
-        max_dp is not None and dp_pa_f is not None and dp_pa_f > max_dp
-    )
-    exceeds = bool(
-        (raw_exceeds is True)
-        or (raw_feasible is False)
-        or computed_exceeds
-    )
-    feasible = not exceeds
-
-    return {
-        'pressure_drop_pa': dp_pa_f,
-        'max_pressure_drop_pa': max_dp,
-        'exceeds_max_pressure_drop': exceeds,
-        'pressure_cap_feasible': feasible,
-    }
-
-
 def _read_candidate_pressure_cap_status(
     stage4_dir: str,
     summary_entry: Dict[str, Any],
@@ -802,7 +710,7 @@ def _read_candidate_pressure_cap_status(
     except Exception:
         pass
 
-    return _extract_pressure_cap_status(
+    return extract_stage4_pressure_cap_status(
         solver_info=solver_info,
         metrics=metrics_data,
         provenance=provenance_data,
@@ -864,7 +772,7 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
     with open(os.path.join(cand_dir, 'solver_info.json'), 'r') as f:
         solver_info = json.load(f)
 
-    cap_status = _extract_pressure_cap_status(
+    cap_status = extract_stage4_pressure_cap_status(
         solver_info=solver_info,
         metrics=metrics,
         provenance=provenance,
@@ -923,6 +831,24 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
     }
 
 
+def _load_converged_stage4_candidates(
+    stage4_dir: str,
+    family_filter: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Load converged Stage 4 summary candidate entries with optional family filter."""
+    summary = load_stage4_summary(stage4_dir)
+    candidates = summary.get('candidates', [])
+
+    if family_filter:
+        family_needle = family_filter.lower()
+        candidates = [
+            c for c in candidates
+            if family_needle in c['candidate_id'].lower()
+        ]
+
+    return [c for c in candidates if c.get('converged', False)]
+
+
 def select_candidates_for_thermal(
     stage4_dir: str,
     top_k: Optional[int] = None,
@@ -945,19 +871,7 @@ def select_candidates_for_thermal(
     Returns:
         List of candidate IDs
     """
-    summary = load_stage4_summary(stage4_dir)
-    
-    candidates = summary.get('candidates', [])
-    
-    # Filter by family if requested
-    if family_filter:
-        candidates = [
-            c for c in candidates 
-            if family_filter.lower() in c['candidate_id'].lower()
-        ]
-    
-    # Filter by convergence status
-    candidates = [c for c in candidates if c.get('converged', False)]
+    candidates = _load_converged_stage4_candidates(stage4_dir, family_filter=family_filter)
 
     # Filter out pressure-cap infeasible candidates unless explicitly requested
     if not include_infeasible:
@@ -983,38 +897,13 @@ def load_infeasible_candidates_summary(
     family_filter: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Return summary records for converged Stage 4 candidates excluded by pressure cap."""
-    summary = load_stage4_summary(stage4_dir)
-    candidates = summary.get('candidates', [])
-
-    if family_filter:
-        candidates = [
-            c for c in candidates
-            if family_filter.lower() in c['candidate_id'].lower()
-        ]
-
-    candidates = [c for c in candidates if c.get('converged', False)]
+    candidates = _load_converged_stage4_candidates(stage4_dir, family_filter=family_filter)
 
     infeasible: List[Dict[str, Any]] = []
     for c in candidates:
         status = _read_candidate_pressure_cap_status(stage4_dir, c)
         if status['exceeds_max_pressure_drop'] or not status['pressure_cap_feasible']:
-            dp_pa = status['pressure_drop_pa']
-            max_dp = status['max_pressure_drop_pa']
-            if dp_pa is not None and max_dp is not None:
-                reason = (
-                    f"Uncapped pressure drop {dp_pa:.2f} Pa exceeds "
-                    f"max_pressure_drop_pa ceiling {max_dp:.2f} Pa"
-                )
-            else:
-                reason = "Flagged pressure_cap_feasible=False / exceeds_max_pressure_drop=True"
-            infeasible.append({
-                'candidate_id': c['candidate_id'],
-                'pressure_drop_pa': dp_pa,
-                'max_pressure_drop_pa': max_dp,
-                'exceeds_max_pressure_drop': True,
-                'pressure_cap_feasible': False,
-                'reason': reason,
-            })
+            infeasible.append(build_infeasible_record(c['candidate_id'], status))
 
     return infeasible
 
