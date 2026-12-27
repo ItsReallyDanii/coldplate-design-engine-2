@@ -24,6 +24,14 @@ from typing import Dict, Any, Tuple, Optional
 import time
 
 
+def _harmonic_mean(k_a: float, k_b: float) -> float:
+    """Compute harmonic mean of two permeability values, guarded against zero denominator."""
+    denom = k_a + k_b
+    if denom > 0.0:
+        return 2.0 * k_a * k_b / denom
+    return 0.0
+
+
 def build_pressure_poisson_operator(
     fluid_mask: np.ndarray,
     permeability: np.ndarray,
@@ -81,7 +89,8 @@ def build_pressure_poisson_operator(
         k_lo = perm[sl_lo_t]
         k_hi = perm[sl_hi_t]
         # Harmonic mean prevents Darcy leakage across fluid-solid interfaces
-        k_face = (2.0 * k_lo * k_hi) / (k_lo + k_hi + 1e-30)
+        denom = k_lo + k_hi
+        k_face = np.where(denom > 0.0, (2.0 * k_lo * k_hi) / np.where(denom > 0.0, denom, 1.0), 0.0)
         coeff = (k_face * inv_dx2).ravel()
 
         idx_lo = indices[sl_lo_t].ravel()
@@ -131,7 +140,6 @@ def build_pressure_poisson_operator(
 
     A = sparse.coo_matrix((data, (rows, cols)), shape=(n_total, n_total)).tocsr()
     rhs = np.zeros(n_total, dtype=np.float64)
-
     return A, rhs
 
 

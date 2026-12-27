@@ -107,6 +107,64 @@ class TestSolver:
         assert vz_mean > vx_mean
         assert vz_mean > vy_mean
 
+    def test_harmonic_mean_zero_guard(self):
+        """Test harmonic mean helper handles zero permeability without NaN or ZeroDivisionError."""
+        assert solver._harmonic_mean(0.0, 0.0) == 0.0
+        assert solver._harmonic_mean(1e-6, 0.0) == 0.0
+        assert solver._harmonic_mean(0.0, 1e-6) == 0.0
+        expected = 2.0 * 1e-6 * 1e-12 / (1e-6 + 1e-12)
+        assert np.isclose(solver._harmonic_mean(1e-6, 1e-12), expected)
+
+    def test_non_cubic_grid_c_order_alignment(self):
+        """Test C-order indexing produces exact z-axis linear pressure on a non-cubic grid."""
+        nx, ny, nz = 6, 8, 12
+        volume = np.ones((nx, ny, nz), dtype=np.uint8)
+        grid = mesh_or_grid.setup_simulation_grid(volume, voxel_size_mm=0.1)
+        bc = boundary_conditions.get_matched_boundary_conditions()
+
+        result = solver.run_flow_simulation(grid, bc)
+        assert result['converged'] is True
+
+        pressure = result['pressure']
+        expected_z = np.linspace(bc['inlet_pressure_pa'], bc['outlet_pressure_pa'], nz)
+        np.testing.assert_allclose(
+            pressure,
+            np.broadcast_to(expected_z[None, None, :], (nx, ny, nz)),
+            rtol=1e-6,
+            atol=1e-6,
+        )
+
+        # Transverse velocities should be negligible on uniform domain
+        assert np.max(np.abs(result['velocity']['vx'])) < 1e-6
+        assert np.max(np.abs(result['velocity']['vy'])) < 1e-6
+        assert np.all(result['velocity']['vz'] > 0.0)
+
+    def test_single_voxel_solid_wall_blocks_flow(self):
+        """Test a 1-voxel solid wall at k = nz // 2 blocks flow under harmonic permeability."""
+        nx, ny, nz = 6, 8, 12
+        open_volume = np.ones((nx, ny, nz), dtype=np.uint8)
+        blocked_volume = open_volume.copy()
+        blocked_volume[:, :, nz // 2] = 0
+
+        open_grid = mesh_or_grid.setup_simulation_grid(open_volume, voxel_size_mm=0.1)
+        blocked_grid = mesh_or_grid.setup_simulation_grid(blocked_volume, voxel_size_mm=0.1)
+        bc = boundary_conditions.get_matched_boundary_conditions()
+
+        open_result = solver.run_flow_simulation(open_grid, bc)
+        blocked_result = solver.run_flow_simulation(blocked_grid, bc)
+
+        assert blocked_result['converged'] is True
+
+        vz_open = np.mean(np.abs(open_result['velocity']['vz'][open_grid['fluid_mask']]))
+        # Exclude voxels directly adjacent to the wall where central-difference gradient spans the wall jump
+        fluid_away_from_wall = blocked_grid['fluid_mask'].copy()
+        fluid_away_from_wall[:, :, nz // 2 - 1] = False
+        fluid_away_from_wall[:, :, nz // 2 + 1] = False
+        vz_blocked = np.mean(np.abs(blocked_result['velocity']['vz'][fluid_away_from_wall]))
+
+        assert vz_blocked < 1e-3 * vz_open
+        assert vz_blocked < 1e-2
+
 
 class TestGridSetup:
     """Test grid setup functions."""
