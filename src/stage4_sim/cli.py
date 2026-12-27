@@ -10,11 +10,9 @@ import argparse
 import sys
 from pathlib import Path
 
-# Add parent directory to path for imports
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
 from stage4_sim import (
     boundary_conditions,
+    compare,
     load_geometry,
     runner,
 )
@@ -109,6 +107,7 @@ def run_full_simulation(
     top_k: int = None,
     bc_mode: str = "fixed_pressure_drop",
     target_pumping_power_w: float = None,
+    max_pressure_drop_pa: float = compare.DEFAULT_MAX_PRESSURE_DROP_PA,
     friction_model: str = boundary_conditions.DEFAULT_FRICTION_MODEL,
     k_minor: float = None,
 ):
@@ -121,6 +120,7 @@ def run_full_simulation(
         top_k: Number of top candidates to simulate (None = all)
         bc_mode: Boundary condition mode ('fixed_pressure_drop' or 'equal_pumping_power')
         target_pumping_power_w: Target hydraulic pumping power in Watts (for equal_pumping_power mode)
+        max_pressure_drop_pa: Maximum allowable pressure drop ceiling in Pa (for equal_pumping_power mode; None = uncapped)
         friction_model: Friction model ('laminar_darcy', 'turbulent_dw', 'turbulent_dw_minor')
         k_minor: Optional minor-loss coefficient K_minor
     """
@@ -148,6 +148,7 @@ def run_full_simulation(
     bc = boundary_conditions.get_matched_boundary_conditions(
         mode=bc_mode,
         target_pumping_power_w=target_pumping_power_w,
+        max_pressure_drop_pa=max_pressure_drop_pa,
         friction_model=friction_model,
         k_minor=k_minor,
     )
@@ -157,6 +158,10 @@ def run_full_simulation(
         print(
             f"  Target pumping power: {bc['target_pumping_power_w']} W (reference ΔP: {bc['reference_pressure_drop_pa']} Pa)"
         )
+        if bc.get("max_pressure_drop_pa") is not None:
+            print(f"  Max pressure drop cap: {bc['max_pressure_drop_pa']} Pa")
+        else:
+            print("  Max pressure drop cap: uncapped")
     else:
         print(f"  Pressure drop: {bc['pressure_drop_pa']} Pa")
     print(
@@ -171,6 +176,7 @@ def run_full_simulation(
         "top_k": top_k,
         "bc_mode": bc["bc_mode"],
         "target_pumping_power_w": bc.get("target_pumping_power_w"),
+        "max_pressure_drop_pa": bc.get("max_pressure_drop_pa"),
     }
     for i, candidate in enumerate(candidates):
         candidate_id = load_geometry.get_candidate_identifier(candidate)
@@ -211,6 +217,14 @@ def run_full_simulation(
             f"  ΔP: {dp:.2f} Pa, Q: {Q:.4f} L/min, P_pump: {P_pump:.4f} W, R: {R:.2e} Pa·s/m³"
         )
 
+        scaling = sim_result.get("pumping_power_scaling", {})
+        if scaling.get("exceeds_max_pressure_drop"):
+            cap_pa = scaling.get("max_pressure_drop_pa")
+            print(
+                f"  WARNING: Candidate {candidate_id} exceeds max pressure drop cap "
+                f"({dp:.2f} Pa > {cap_pa:.2f} Pa) [INFEASIBLE]"
+            )
+
         results.append(result)
         print()
 
@@ -223,7 +237,14 @@ def run_full_simulation(
     finalized = runner.finalize_stage4_run(
         results,
         output_dir,
-        {"mode": "full", "top_k": top_k, "stage3_dir": str(stage3_dir)},
+        {
+            "mode": "full",
+            "top_k": top_k,
+            "stage3_dir": str(stage3_dir),
+            "bc_mode": bc["bc_mode"],
+            "target_pumping_power_w": bc.get("target_pumping_power_w"),
+            "max_pressure_drop_pa": bc.get("max_pressure_drop_pa"),
+        },
     )
     matched = finalized["matched_conditions"]
     if matched["matched"]:
@@ -282,6 +303,15 @@ Examples:
         help="Target hydraulic pumping power in Watts (implies equal_pumping_power mode)",
     )
     run_parser.add_argument(
+        "--max-pressure-drop",
+        type=float,
+        default=compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+        help=(
+            "Maximum allowable pressure drop ceiling in Pa for equal_pumping_power mode "
+            f"(default: {compare.DEFAULT_MAX_PRESSURE_DROP_PA})"
+        ),
+    )
+    run_parser.add_argument(
         "--friction-model",
         choices=list(boundary_conditions.VALID_FRICTION_MODELS),
         default=boundary_conditions.DEFAULT_FRICTION_MODEL,
@@ -305,6 +335,7 @@ Examples:
             args.top_k,
             bc_mode=args.bc_mode,
             target_pumping_power_w=args.target_pumping_power,
+            max_pressure_drop_pa=args.max_pressure_drop,
             friction_model=args.friction_model,
             k_minor=args.k_minor,
         )

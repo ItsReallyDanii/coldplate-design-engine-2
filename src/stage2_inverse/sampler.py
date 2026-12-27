@@ -3,13 +3,10 @@
 Provides random search baseline for fair comparison.
 """
 
-import os
-import sys
 from typing import Any, Dict, List, Tuple
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from stage1_2d.schemas import BaselineFamily
 
 from ._evaluation import evaluate_design, rank_candidates, sample_random_candidate

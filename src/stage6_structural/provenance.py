@@ -2,25 +2,10 @@
 Provenance tracking for Stage 6 structural screening.
 """
 
-import subprocess
 from datetime import datetime, timezone
 from typing import Any, Dict
 
-
-def get_git_sha() -> str:
-    """
-    Get current git commit SHA.
-
-    Returns:
-        Git SHA string or 'unknown'
-    """
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-        )
-        return result.stdout.strip()
-    except (subprocess.SubprocessError, OSError):
-        return "unknown"
+from common.provenance import get_git_sha
 
 
 def create_provenance_record(

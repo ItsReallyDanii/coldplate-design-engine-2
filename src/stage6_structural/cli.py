@@ -10,9 +10,6 @@ from typing import Any, Dict, Optional, Union
 
 import numpy as np
 
-# Add src to path for imports
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-
 from common.path_safety import resolve_confined_path
 from stage6_structural import compare as compare_module
 from stage6_structural import io as io_module
@@ -275,14 +272,7 @@ def run_structural_screening(
                 ]["margin_of_safety"]
                 print(f"  Structural margin: {margin:.2f}")
 
-        except (
-            OSError,
-            ValueError,
-            KeyError,
-            RuntimeError,
-            TypeError,
-            ArithmeticError,
-        ) as e:
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as e:
             print(f"  ERROR: {e}")
             import traceback
 
@@ -371,14 +361,7 @@ def smoke_test() -> int:
         print("Smoke test PASSED!")
         return 0
 
-    except (
-        OSError,
-        ValueError,
-        KeyError,
-        RuntimeError,
-        TypeError,
-        ArithmeticError,
-    ) as e:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as e:
         print(f"Smoke test FAILED with exception: {e}")
         import traceback
 

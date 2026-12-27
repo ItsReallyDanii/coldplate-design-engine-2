@@ -1,13 +1,9 @@
 """Command-line interface for Stage 2 inverse design."""
 
 import argparse
-import os
 import sys
 
 import yaml
-
-# Add parent directory to path for imports
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from stage1_2d.schemas import GridConfig
 from stage2_inverse import io

@@ -23,18 +23,19 @@ Hard constraints:
   - Identical boundary conditions, grid shape, voxel size as existing candidates
   - No new solver semantics
   - No scientific claims
+
+Prerequisites (run from repository root):
+    pip install -e . --no-deps  # or set PYTHONPATH=src
+    python scripts/emit_stage4_controls.py
 """
 
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 import numpy as np
 
-# Add src to import path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-
+from common.provenance import get_git_sha
 from stage4_sim import (
     boundary_conditions,
     runner,
@@ -48,10 +49,6 @@ GRID_SHAPE = (50, 50, 50)  # nx, ny, nz
 VOXEL_SIZE_MM = 0.1  # matches existing full-run artifacts
 OUTPUT_DIR = Path("results/stage4_sim_full")
 TIMESTAMP = datetime.now(timezone.utc).isoformat()
-
-
-def get_git_sha():
-    return prov_mod.get_git_sha()
 
 
 # ======================================================================

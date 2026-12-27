@@ -4,12 +4,9 @@ All objectives are based on Stage 1 proxy metrics.
 Proxy metrics are clearly labeled and limitations documented.
 """
 
-import os
-import sys
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from stage1_2d.schemas import MetricResult
 
 

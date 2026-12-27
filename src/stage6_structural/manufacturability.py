@@ -12,7 +12,34 @@ Implements geometry-based manufacturability screening including:
 from typing import Any, Dict
 
 import numpy as np
-from scipy import ndimage
+
+from common.volume_metrics import compute_connectivity_stats, compute_mask_edt_stats
+
+
+def _check_edt_threshold(
+    mask: np.ndarray,
+    voxel_size_mm: float,
+    required_min_mm: float,
+    min_key: str,
+    mean_key: str,
+    failure_mode: str,
+    method: str,
+) -> Dict[str, Any]:
+    """Evaluate a 3D EDT diameter threshold check using shared volume metrics."""
+    stats = compute_mask_edt_stats(mask, voxel_size_mm)
+    min_mm = stats["min_diameter_mm"]
+    mean_mm = stats["mean_diameter_mm"]
+    passes = min_mm >= required_min_mm
+
+    return {
+        min_key: float(min_mm),
+        mean_key: float(mean_mm),
+        "required_min_mm": required_min_mm,
+        "passes": bool(passes),
+        "failure_mode": None if passes else failure_mode,
+        "label": "GEOMETRIC",
+        "method": method,
+    }
 
 
 def check_minimum_wall_thickness(
@@ -31,36 +58,15 @@ def check_minimum_wall_thickness(
     Returns:
         Wall thickness check results
     """
-    # Compute distance transform in solid region
-    # This gives distance to nearest fluid voxel
-    solid_mask = ~volume
-    dist_transform = ndimage.distance_transform_edt(solid_mask)
-
-    # Convert to mm
-    dist_mm = dist_transform * voxel_size_mm
-
-    # Get minimum wall thickness
-    # Wall thickness ≈ 2 * minimum distance to fluid
-    solid_distances = dist_mm[solid_mask]
-
-    if len(solid_distances) == 0:
-        min_wall_mm = 0.0
-        mean_wall_mm = 0.0
-    else:
-        min_wall_mm = 2.0 * np.min(solid_distances)
-        mean_wall_mm = 2.0 * np.mean(solid_distances)
-
-    passes = min_wall_mm >= min_thickness_mm
-
-    return {
-        "min_wall_thickness_mm": float(min_wall_mm),
-        "mean_wall_thickness_mm": float(mean_wall_mm),
-        "required_min_mm": min_thickness_mm,
-        "passes": bool(passes),
-        "failure_mode": None if passes else "wall_too_thin",
-        "label": "GEOMETRIC",
-        "method": "distance_transform_wall_thickness",
-    }
+    return _check_edt_threshold(
+        mask=~volume,
+        voxel_size_mm=voxel_size_mm,
+        required_min_mm=min_thickness_mm,
+        min_key="min_wall_thickness_mm",
+        mean_key="mean_wall_thickness_mm",
+        failure_mode="wall_too_thin",
+        method="distance_transform_wall_thickness",
+    )
 
 
 def check_minimum_feature_size(
@@ -79,35 +85,15 @@ def check_minimum_feature_size(
     Returns:
         Feature size check results
     """
-    # Compute distance transform in fluid region
-    fluid_mask = volume
-    dist_transform = ndimage.distance_transform_edt(fluid_mask)
-
-    # Convert to mm
-    dist_mm = dist_transform * voxel_size_mm
-
-    # Get minimum channel diameter
-    # Channel diameter ≈ 2 * minimum distance to solid
-    fluid_distances = dist_mm[fluid_mask]
-
-    if len(fluid_distances) == 0:
-        min_channel_mm = 0.0
-        mean_channel_mm = 0.0
-    else:
-        min_channel_mm = 2.0 * np.min(fluid_distances)
-        mean_channel_mm = 2.0 * np.mean(fluid_distances)
-
-    passes = min_channel_mm >= min_feature_mm
-
-    return {
-        "min_channel_diameter_mm": float(min_channel_mm),
-        "mean_channel_diameter_mm": float(mean_channel_mm),
-        "required_min_mm": min_feature_mm,
-        "passes": bool(passes),
-        "failure_mode": None if passes else "feature_too_small",
-        "label": "GEOMETRIC",
-        "method": "distance_transform_feature_size",
-    }
+    return _check_edt_threshold(
+        mask=volume,
+        voxel_size_mm=voxel_size_mm,
+        required_min_mm=min_feature_mm,
+        min_key="min_channel_diameter_mm",
+        mean_key="mean_channel_diameter_mm",
+        failure_mode="feature_too_small",
+        method="distance_transform_feature_size",
+    )
 
 
 def check_unsupported_regions(
@@ -193,9 +179,9 @@ def check_trapped_volumes(volume: np.ndarray, voxel_size_mm: float) -> Dict[str,
     Returns:
         Trapped volume check results
     """
-    # Label connected fluid components
-    fluid_mask = volume
-    labeled, num_components = ndimage.label(fluid_mask)
+    # Label connected fluid components and size them in one O(N) pass
+    stats = compute_connectivity_stats(volume)
+    num_components = stats["num_components"]
 
     if num_components == 0:
         return {
@@ -208,12 +194,7 @@ def check_trapped_volumes(volume: np.ndarray, voxel_size_mm: float) -> Dict[str,
             "method": "connected_component_analysis",
         }
 
-    # Get component sizes
-    component_sizes = ndimage.sum(fluid_mask, labeled, range(1, num_components + 1))
-    largest_component_size = np.max(component_sizes)
-    total_fluid = np.sum(fluid_mask)
-
-    largest_fraction = largest_component_size / total_fluid if total_fluid > 0 else 0.0
+    largest_fraction = stats["largest_component_fraction"]
 
     # If more than one component, may have trapped volumes
     # For Stage 3, we already checked connectivity, so this should pass

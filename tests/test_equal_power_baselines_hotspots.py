@@ -178,6 +178,7 @@ class TestEqualPumpingPowerStage4:
         bc = s4_bc.get_equal_pumping_power_boundary_conditions(
             target_pumping_power_w=target_power_w,
             reference_pressure_drop_pa=1000.0,
+            max_pressure_drop_pa=None,
         )
 
         results = []
@@ -309,6 +310,165 @@ class TestEqualPumpingPowerStage4:
         )
         assert matched["matched"] is False
         assert "pumping_power_w" in matched["mismatches"]
+
+    def test_serpentine_5pass_exceeds_30kpa_cap_flagged_without_clamping(self):
+        """A 5-pass serpentine at 1.0 W exceeds 30 kPa, is flagged infeasible, and stays unclamped."""
+        vol, _ = channels3d.generate_serpentine_channel_3d(
+            params={"channel_width_px": 2, "num_passes": 5},
+            grid_config={},
+            height_mm=2.0,
+            resolution=20,
+        )
+        grid = s4_grid.setup_simulation_grid(vol, voxel_size_mm=0.1)
+        bc = s4_bc.get_equal_pumping_power_boundary_conditions(
+            target_pumping_power_w=1.0
+        )
+        assert bc["max_pressure_drop_pa"] == 30000.0
+
+        sim_res = s4_solver.run_flow_simulation(grid, bc)
+        scaling = sim_res["pumping_power_scaling"]
+
+        assert sim_res["converged"] is True
+        assert scaling["max_pressure_drop_pa"] == 30000.0
+        assert scaling["scaled_pressure_drop_pa"] > 30000.0
+        assert scaling["exceeds_max_pressure_drop"] is True
+        assert scaling["pressure_cap_feasible"] is False
+
+        # Linear mass conservation remains intact under laminar_darcy (no silent clamping)
+        bc_laminar = s4_bc.get_equal_pumping_power_boundary_conditions(
+            target_pumping_power_w=1.0,
+            friction_model="laminar_darcy",
+        )
+        sim_res_lam = s4_solver.run_flow_simulation(grid, bc_laminar)
+        scaling_lam = sim_res_lam["pumping_power_scaling"]
+        assert scaling_lam["scaled_pressure_drop_pa"] > 30000.0
+        assert scaling_lam["exceeds_max_pressure_drop"] is True
+        assert scaling_lam["pressure_cap_feasible"] is False
+
+        faces = s4_grid.get_inlet_outlet_faces(grid["shape"])
+        perm = s4_grid.compute_permeability_field(
+            grid["fluid_mask"], voxel_size_mm=grid["voxel_size_mm"]
+        )
+        A, rhs = s4_solver.build_pressure_poisson_operator(
+            grid["fluid_mask"],
+            perm,
+            grid["voxel_size_mm"],
+            faces["inlet_mask"],
+            faces["outlet_mask"],
+        )
+        rhs_scaled = rhs.copy()
+        p_out = bc_laminar["outlet_pressure_pa"]
+        rhs_scaled[faces["inlet_mask"].ravel()] = (
+            p_out + scaling_lam["scaled_pressure_drop_pa"]
+        )
+        rhs_scaled[faces["outlet_mask"].ravel()] = p_out
+        residual = np.linalg.norm(A @ sim_res_lam["pressure"].ravel() - rhs_scaled)
+        assert residual < 1e-5 * np.linalg.norm(rhs_scaled)
+
+        # Downstream verify_matched_pumping_power still sees the true exceeds_dp_max violation
+        m_serp = s4_metrics.compute_all_metrics(sim_res, grid, bc)
+        pp_check = s4_compare.verify_matched_pumping_power(
+            [{"candidate_id": "serp5", "metrics": m_serp}],
+            target_pumping_power_w=1.0,
+            max_pressure_drop_pa=30000.0,
+        )
+        assert pp_check["matched"] is False
+        assert any("exceeds_dp_max" in v for v in pp_check["violations"])
+
+        # Explicit opt-out with max_pressure_drop_pa=None marks the solve uncapped/feasible
+        bc_uncapped = s4_bc.get_equal_pumping_power_boundary_conditions(
+            target_pumping_power_w=1.0,
+            max_pressure_drop_pa=None,
+        )
+        sim_uncapped = s4_solver.run_flow_simulation(grid, bc_uncapped)
+        scaling_uncapped = sim_uncapped["pumping_power_scaling"]
+        assert scaling_uncapped["max_pressure_drop_pa"] is None
+        assert scaling_uncapped["exceeds_max_pressure_drop"] is False
+        assert scaling_uncapped["pressure_cap_feasible"] is True
+        assert scaling_uncapped["scaled_pressure_drop_pa"] == pytest.approx(
+            scaling["scaled_pressure_drop_pa"], rel=1e-9
+        )
+
+    def test_verify_matched_conditions_fails_on_pressure_cap_violation_and_mismatch(
+        self,
+    ):
+        """verify_matched_conditions flags exceeds_max_pressure_drop and inconsistent caps."""
+        vol_straight, _ = channels3d.generate_straight_channel_3d(
+            params={"num_channels": 2, "channel_width_fraction": 0.6},
+            grid_config={},
+            height_mm=2.0,
+            resolution=20,
+        )
+        vol_serp5, _ = channels3d.generate_serpentine_channel_3d(
+            params={"channel_width_px": 2, "num_passes": 5},
+            grid_config={},
+            height_mm=2.0,
+            resolution=20,
+        )
+        grid_straight = s4_grid.setup_simulation_grid(vol_straight, voxel_size_mm=0.1)
+        grid_serp5 = s4_grid.setup_simulation_grid(vol_serp5, voxel_size_mm=0.1)
+        bc = s4_bc.get_equal_pumping_power_boundary_conditions(
+            target_pumping_power_w=1.0
+        )
+
+        sim_straight = s4_solver.run_flow_simulation(grid_straight, bc)
+        sim_serp5 = s4_solver.run_flow_simulation(grid_serp5, bc)
+        m_straight = s4_metrics.compute_all_metrics(sim_straight, grid_straight, bc)
+        m_serp5 = s4_metrics.compute_all_metrics(sim_serp5, grid_serp5, bc)
+
+        assert sim_straight["pumping_power_scaling"]["pressure_cap_feasible"] is True
+        assert sim_serp5["pumping_power_scaling"]["exceeds_max_pressure_drop"] is True
+
+        results = [
+            {
+                "candidate_id": "straight",
+                "grid": grid_straight,
+                "boundary_conditions": bc,
+                "simulation_result": sim_straight,
+                "metrics": m_straight,
+            },
+            {
+                "candidate_id": "serp5",
+                "grid": grid_serp5,
+                "boundary_conditions": bc,
+                "simulation_result": sim_serp5,
+                "metrics": m_serp5,
+            },
+        ]
+        matched = s4_compare.verify_matched_conditions(
+            results, pumping_power_rel_tol=0.005
+        )
+        assert matched["matched"] is False
+        assert matched["verification"] == "FAIL"
+        assert matched["mismatches"] == ["exceeds_max_pressure_drop"]
+        assert matched["pressure_cap_violations"] == ["serp5"]
+
+        # Mismatched max_pressure_drop_pa caps across candidates
+        bc_alt = s4_bc.get_equal_pumping_power_boundary_conditions(
+            target_pumping_power_w=1.0,
+            max_pressure_drop_pa=50000.0,
+        )
+        results_mismatch = [
+            {
+                "candidate_id": "c1",
+                "grid": grid_straight,
+                "boundary_conditions": bc,
+                "simulation_result": sim_straight,
+                "metrics": m_straight,
+            },
+            {
+                "candidate_id": "c2",
+                "grid": grid_straight,
+                "boundary_conditions": bc_alt,
+                "simulation_result": sim_straight,
+                "metrics": m_straight,
+            },
+        ]
+        matched_cap = s4_compare.verify_matched_conditions(
+            results_mismatch, pumping_power_rel_tol=0.005
+        )
+        assert matched_cap["matched"] is False
+        assert "max_pressure_drop_pa" in matched_cap["mismatches"]
 
 
 # ---------------------------------------------------------------------------
@@ -543,7 +703,8 @@ class TestHotspotSuiteAndStage5FourFamilies:
         ]
 
         bc_s4 = s4_bc.get_equal_pumping_power_boundary_conditions(
-            target_pumping_power_w=target_power_w
+            target_pumping_power_w=target_power_w,
+            max_pressure_drop_pa=None,
         )
         suite_meta = hotspot_suite.get_suite_metadata(base_heat_flux_w_m2=1e6)
         bc_s5 = s5_bc.get_matched_thermal_boundary_conditions(

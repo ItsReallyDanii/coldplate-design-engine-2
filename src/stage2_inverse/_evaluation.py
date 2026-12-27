@@ -1,13 +1,10 @@
 """Package-private evaluation, sampling, and ranking helpers for Stage 2."""
 
-import os
-import sys
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from stage1_2d.evaluate import evaluate_mask
 from stage1_2d.generators import generate_baseline_mask
 from stage1_2d.schemas import BaselineFamily, BaselineParams, GridConfig
@@ -75,14 +72,7 @@ def evaluate_design(
             "warnings": eval_result.warnings,
             "timestamp": eval_result.timestamp,
         }
-    except (
-        ValueError,
-        TypeError,
-        KeyError,
-        RuntimeError,
-        ArithmeticError,
-        OSError,
-    ) as e:
+    except (ValueError, TypeError, KeyError, RuntimeError, ArithmeticError) as e:
         return {
             **base_fields,
             "is_valid": False,
