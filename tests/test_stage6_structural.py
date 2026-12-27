@@ -4,7 +4,6 @@ import pytest
 import os
 import sys
 import numpy as np
-import json
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
@@ -13,7 +12,6 @@ from stage6_structural import (
     material_models,
     manufacturability,
     screening,
-    metrics as metrics_module,
     compare as compare_module
 )
 
@@ -383,7 +381,8 @@ class TestSchemaStability:
     
     def test_manufacturability_schema(self):
         """Test manufacturability output schema."""
-        volume = np.random.random((20, 20, 20)) < 0.5
+        rng = np.random.default_rng(42)
+        volume = rng.random((20, 20, 20)) < 0.5
         requirements = {
             'min_wall_thickness_mm': 0.5,
             'min_feature_size_mm': 0.5,

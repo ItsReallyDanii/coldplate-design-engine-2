@@ -4,7 +4,6 @@ Command-line interface for Stage 6 structural screening.
 
 import os
 import sys
-import json
 import argparse
 import numpy as np
 from typing import Optional, Dict, Any
@@ -65,7 +64,7 @@ def reconstruct_volume_from_stage3(stage3_metadata: Dict[str, Any]) -> np.ndarra
         print(f"  WARNING: Actual geometry file not found at {raw_path}, using synthetic volume")
     else:
         print(f"  WARNING: Actual geometry path not found in metadata, using synthetic volume")
-    volume = np.random.random((nx, ny, nz)) < porosity
+    volume = np.random.default_rng().random((nx, ny, nz)) < porosity
     
     return volume
 

@@ -421,13 +421,38 @@ def build_thermal_operator(
     return A, rhs
 
 
+def _build_preconditioner(
+    A: sparse.csr_matrix,
+) -> Tuple[splinalg.LinearOperator, str]:
+    """Build a diagonal Jacobi preconditioner for A."""
+    diag = np.asarray(A.diagonal(), dtype=np.float64)
+    inv_diag = np.divide(
+        1.0, diag, out=np.ones_like(diag, dtype=np.float64), where=np.abs(diag) > 1e-30
+    )
+    M = splinalg.LinearOperator(A.shape, matvec=lambda v: inv_diag * v)
+    return M, 'jacobi'
+
+
+def _build_spilu_preconditioner(
+    A: sparse.csr_matrix,
+) -> Optional[splinalg.LinearOperator]:
+    """Build a lazy incomplete LU (spilu) preconditioner, returning None on failure."""
+    try:
+        ilu = splinalg.spilu(A.tocsc(), drop_tol=1e-3, fill_factor=10)
+        return splinalg.LinearOperator(A.shape, matvec=ilu.solve)
+    except Exception:
+        return None
+
+
 def _solve_linear_system(
     A: sparse.csr_matrix,
     rhs: np.ndarray,
     x0: np.ndarray,
     solver_method: str = 'auto',
     tol: float = 1e-6,
-    max_iter: int = 2000
+    max_iter: int = 2000,
+    preconditioner: Optional[Tuple[splinalg.LinearOperator, str]] = None,
+    ilu_cache: Optional[Dict[str, Any]] = None,
 ) -> Tuple[np.ndarray, bool, str, int]:
     """
     Solve A @ x = rhs using direct spsolve for small grids (n <= 2000) or
@@ -469,28 +494,29 @@ def _solve_linear_system(
 
         return None
 
-    # Tier 1: Diagonal Jacobi preconditioner
-    diag = np.asarray(A.diagonal(), dtype=np.float64)
-    inv_diag = np.divide(
-        1.0, diag, out=np.ones_like(diag, dtype=np.float64), where=np.abs(diag) > 1e-30
-    )
-    M_jacobi = splinalg.LinearOperator(A.shape, matvec=lambda v: inv_diag * v)
+    # Tier 1: Primary preconditioner (reused if provided, else diagonal Jacobi)
+    if preconditioner is not None:
+        M_primary, primary_name = preconditioner
+    else:
+        M_primary, primary_name = _build_preconditioner(A)
 
-    result = _try_krylov(M_jacobi, 'jacobi')
+    result = _try_krylov(M_primary, primary_name)
     if result is not None:
         return result
 
     # Tier 2: Lazy incomplete LU (spilu) preconditioner fallback
-    try:
-        ilu = splinalg.spilu(A.tocsc(), drop_tol=1e-3, fill_factor=10)
-        M_ilu = splinalg.LinearOperator(A.shape, matvec=ilu.solve)
-    except Exception:
-        M_ilu = None
+    if primary_name != 'spilu':
+        if ilu_cache is not None:
+            if 'M_ilu' not in ilu_cache:
+                ilu_cache['M_ilu'] = _build_spilu_preconditioner(A)
+            M_ilu = ilu_cache['M_ilu']
+        else:
+            M_ilu = _build_spilu_preconditioner(A)
 
-    if M_ilu is not None:
-        result = _try_krylov(M_ilu, 'spilu')
-        if result is not None:
-            return result
+        if M_ilu is not None:
+            result = _try_krylov(M_ilu, 'spilu')
+            if result is not None:
+                return result
 
     # Tier 3: Final fallback to direct solve
     x = splinalg.spsolve(A, rhs)
@@ -642,12 +668,22 @@ def solve_thermal_fields_batch(
         velocity=velocity, face_velocities=face_velocities
     )
 
+    use_direct = (solver_method == 'direct') or (solver_method == 'auto' and A.shape[0] <= 2000)
+
     lu = None
-    if A.shape[0] <= 25000 and solver_method in ('auto', 'direct'):
+    if (solver_method == 'direct' and A.shape[0] <= 25000) or (
+        solver_method == 'auto' and A.shape[0] <= 2000
+    ):
         try:
             lu = splinalg.splu(A.tocsc())
         except Exception:
             lu = None
+
+    preconditioner = None
+    ilu_cache: Optional[Dict[str, Any]] = None
+    if lu is None and heat_flux_maps and not use_direct:
+        preconditioner = _build_preconditioner(A)
+        ilu_cache = {}
 
     indices = np.arange(fluid.size, dtype=np.int64).reshape((nx, ny, nz))
     face_slice, face_shape = _get_heated_face_slice((nx, ny, nz), heated_face)
@@ -677,7 +713,8 @@ def solve_thermal_fields_batch(
                 used_solver = 'direct_sparse_lu'
             else:
                 T_flat, converged, used_solver, _ = _solve_linear_system(
-                    A, rhs_map, x0, solver_method=solver_method, tol=tol, max_iter=max_iter
+                    A, rhs_map, x0, solver_method=solver_method, tol=tol, max_iter=max_iter,
+                    preconditioner=preconditioner, ilu_cache=ilu_cache
                 )
             residual = float(np.linalg.norm(A @ T_flat - rhs_map)) if converged else float('inf')
         except Exception as e:
