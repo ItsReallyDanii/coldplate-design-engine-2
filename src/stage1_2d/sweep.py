@@ -5,7 +5,6 @@ Generates baseline geometries across parameter ranges and evaluates them.
 
 import itertools
 from datetime import datetime, UTC
-from pathlib import Path
 from typing import Any
 from .schemas import (
     SweepConfig, BaselineParams, BaselineFamily,

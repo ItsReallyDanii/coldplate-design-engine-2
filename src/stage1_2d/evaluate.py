@@ -4,7 +4,7 @@ import numpy as np
 from datetime import datetime, UTC
 from .schemas import BaselineParams, EvaluationResult
 from .masks import load_and_validate_mask
-from .metrics import compute_all_metrics, get_metric_schema_version
+from .metrics import compute_all_metrics
 
 
 def evaluate_mask(

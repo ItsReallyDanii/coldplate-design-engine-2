@@ -786,24 +786,6 @@ def rank_candidates_by_thermal_performance(
     )
 
 
-def rank_candidates_by_split(
-    results: list[dict[str, Any]],
-    splits: tuple[str, ...] = ('dev', 'held_out')
-) -> dict[str, list[dict[str, Any]]]:
-    """Rank candidates separately for each requested hotspot split by W."""
-    rankings: dict[str, list[dict[str, Any]]] = {}
-    for split_name in splits:
-        if all(
-            isinstance(r.get('hotspot_evaluation'), dict)
-            and split_name in r['hotspot_evaluation'].get('splits', {})
-            for r in results
-        ):
-            rankings[split_name] = rank_candidates_by_thermal_performance(
-                results, split=split_name
-            )
-    return rankings
-
-
 def compute_comparison_metrics(
     results: list[dict[str, Any]],
     fail_closed: bool = True,

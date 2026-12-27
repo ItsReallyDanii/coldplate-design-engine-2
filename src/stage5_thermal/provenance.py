@@ -2,7 +2,6 @@
 Provenance tracking for Stage 5 thermal validation.
 """
 
-import os
 import subprocess
 from datetime import datetime, UTC
 from typing import Any

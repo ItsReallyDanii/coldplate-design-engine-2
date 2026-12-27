@@ -8,18 +8,27 @@ from typing import Any
 
 def compute_hydraulic_diameter(
     fluid_mask: np.ndarray,
-    voxel_size_mm: float = 0.1
+    voxel_size_mm: float = 0.1,
+    include_outer_walls: bool = True,
 ) -> float:
     """
     Compute candidate hydraulic diameter D_h = 4 * V_fluid / A_wetted in meters.
 
-    Wetted surface area is measured from interior 6-connected fluid-solid faces.
-    If the domain is 100% fluid (no internal solid walls), falls back to the
-    cross-sectional hydraulic diameter 2 * Lx * Ly / (Lx + Ly).
+    Wetted surface area is measured from interior 6-connected fluid-solid faces
+    and, when ``include_outer_walls=True`` (default), exterior fluid faces on
+    the four lateral duct walls (``x=0``, ``x=-1``, ``y=0``, ``y=-1`` for
+    ``z``-axis flow). Inlet (``z=0``) and outlet (``z=-1``) faces are open and
+    are never counted as wetted walls.
+
+    If ``n_wetted_faces == 0`` (e.g., an all-fluid domain with
+    ``include_outer_walls=False``), falls back to the cross-sectional hydraulic
+    diameter ``2 * Lx * Ly / (Lx + Ly)``.
 
     Args:
         fluid_mask: Boolean array (True=fluid, False=solid)
         voxel_size_mm: Physical size of each voxel in mm
+        include_outer_walls: If True (default), include exterior fluid faces on
+            the four lateral duct walls (x=0, x=-1, y=0, y=-1).
 
     Returns:
         Hydraulic diameter in meters
@@ -37,12 +46,19 @@ def compute_hydraulic_diameter(
     faces_z = int(np.sum(fluid_mask[:, :, :-1] != fluid_mask[:, :, 1:])) if fluid_mask.shape[2] > 1 else 0
     n_wetted_faces = faces_x + faces_y + faces_z
 
+    if include_outer_walls:
+        # Count exterior fluid faces on the four lateral duct walls (x=0, x=-1, y=0, y=-1).
+        # Inlet (z=0) and outlet (z=-1) are open flow boundaries and are not counted.
+        outer_x = int(np.sum(fluid_mask[0, :, :])) + int(np.sum(fluid_mask[-1, :, :]))
+        outer_y = int(np.sum(fluid_mask[:, 0, :])) + int(np.sum(fluid_mask[:, -1, :]))
+        n_wetted_faces += outer_x + outer_y
+
     if n_wetted_faces > 0:
         v_fluid = n_fluid * (dx ** 3)
         a_wetted = n_wetted_faces * (dx ** 2)
         return float(4.0 * v_fluid / a_wetted)
 
-    # Fallback for an all-fluid duct without internal solid walls
+    # Fallback when n_wetted_faces == 0 (e.g., all-fluid duct with include_outer_walls=False)
     nx, ny, _ = fluid_mask.shape
     lx = nx * dx
     ly = ny * dx
@@ -51,7 +67,8 @@ def compute_hydraulic_diameter(
 
 def compute_calibrated_fluid_permeability(
     fluid_mask: np.ndarray,
-    voxel_size_mm: float = 0.1
+    voxel_size_mm: float = 0.1,
+    include_outer_walls: bool = True,
 ) -> float:
     """
     Compute physically calibrated laminar microchannel Darcy permeability.
@@ -63,11 +80,16 @@ def compute_calibrated_fluid_permeability(
     Args:
         fluid_mask: Boolean array (True=fluid, False=solid)
         voxel_size_mm: Physical size of each voxel in mm
+        include_outer_walls: Forwarded to ``compute_hydraulic_diameter``
 
     Returns:
         Effective fluid permeability in m^2
     """
-    d_h = compute_hydraulic_diameter(fluid_mask, voxel_size_mm=voxel_size_mm)
+    d_h = compute_hydraulic_diameter(
+        fluid_mask,
+        voxel_size_mm=voxel_size_mm,
+        include_outer_walls=include_outer_walls,
+    )
     return float((d_h ** 2) / 32.0)
 
 

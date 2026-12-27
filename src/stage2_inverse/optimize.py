@@ -11,10 +11,10 @@ import copy
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from stage1_2d.schemas import BaselineFamily, BaselineParams, GridConfig
+from stage1_2d.schemas import BaselineParams
 from stage1_2d.generators import generate_baseline_mask
 from stage1_2d.evaluate import evaluate_mask
-from .search_space import Stage2SearchSpace, FamilySearchSpace
+from .search_space import Stage2SearchSpace
 from .objectives import ObjectiveFunction
 
 

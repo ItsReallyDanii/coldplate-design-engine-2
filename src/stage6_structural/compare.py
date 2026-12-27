@@ -6,7 +6,6 @@ identifies best candidates by combined thermal-structural performance.
 """
 
 from typing import Any
-import numpy as np
 
 
 def verify_matched_conditions(candidates_metrics: list[dict[str, Any]]) -> dict[str, Any]:
