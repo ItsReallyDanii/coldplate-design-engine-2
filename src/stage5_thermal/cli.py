@@ -95,10 +95,22 @@ def run_thermal_validation(
         print(f"[{i}/{len(candidates)}] Processing {cand_id}...")
         
         try:
-            # Run coupled thermal simulation
-            thermal_result = coupling.run_coupled_thermal_simulation(
-                candidate, bc, solver_params
-            )
+            # Run coupled thermal simulation (unified batch in hotspot_suite mode)
+            if heat_flux_mode == 'hotspot_suite':
+                thermal_result, hotspot_eval = (
+                    coupling.run_coupled_thermal_with_hotspot_suite(
+                        candidate,
+                        bc,
+                        solver_params,
+                        splits=('dev', 'held_out'),
+                        base_heat_flux_w_m2=heat_flux_w_m2,
+                    )
+                )
+            else:
+                thermal_result = coupling.run_coupled_thermal_simulation(
+                    candidate, bc, solver_params
+                )
+                hotspot_eval = None
             
             print(f"  Thermal solver: {'CONVERGED' if thermal_result['converged'] else 'FAILED'}")
             print(f"  Solve time: {thermal_result['solve_time_s']:.2f}s")
@@ -119,12 +131,7 @@ def run_thermal_validation(
             print(f"  Peak temperature: {T_max:.2f} °C")
             print(f"  Thermal resistance: {R_th:.6f} K/W")
 
-            hotspot_eval = None
-            if heat_flux_mode == 'hotspot_suite':
-                hotspot_eval = coupling.run_hotspot_suite_evaluation(
-                    candidate, bc, solver_params, splits=('dev', 'held_out'),
-                    base_heat_flux_w_m2=heat_flux_w_m2,
-                )
+            if hotspot_eval is not None:
                 for split_name, split_data in hotspot_eval['splits'].items():
                     print(
                         f"  Hotspot split [{split_name}]: W = {split_data['W_c']:.2f} °C "
