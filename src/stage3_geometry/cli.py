@@ -92,7 +92,12 @@ def _run_promotion_pipeline(
         export_paths = {}
 
         stl_path = f"{cand_dir}/geometry/geometry.stl"
-        if export.export_stl_from_volume(volume, stl_path, voxel_size=voxel_size_mm):
+        if export.export_stl_from_volume(
+            volume,
+            stl_path,
+            voxel_size=voxel_size_mm,
+            binary=bool(config.get("stl_binary", True)),
+        ):
             export_paths['stl'] = stl_path
 
         raw_path = f"{cand_dir}/geometry/volume.npy"
