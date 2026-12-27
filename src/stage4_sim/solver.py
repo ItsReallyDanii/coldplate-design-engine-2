@@ -20,8 +20,57 @@ This is NOT:
 import numpy as np
 from scipy import sparse
 from scipy.sparse import linalg as splinalg
-from typing import Dict, Any, Tuple, Optional
+from typing import Dict, Any, Tuple, Optional, Callable
 import time
+
+
+def _compute_harmonic_face_coeffs(
+    perm: np.ndarray, sl_lo: Tuple[slice, ...], sl_hi: Tuple[slice, ...], inv_dx2: float
+) -> np.ndarray:
+    """Compute flattened harmonic-mean face conductance coefficients ``k_face / dx^2``."""
+    k_lo, k_hi = perm[sl_lo], perm[sl_hi]
+    # Harmonic mean prevents Darcy leakage across fluid-solid interfaces
+    denom = k_lo + k_hi
+    k_face = np.where(denom > 0.0, (2.0 * k_lo * k_hi) / np.where(denom > 0.0, denom, 1.0), 0.0)
+    return (k_face * inv_dx2).ravel()
+
+
+def _solve_spd_interior_cg(
+    A_ii: sparse.csr_matrix, rhs_i: np.ndarray, M: splinalg.LinearOperator,
+    shape: Tuple[int, int, int], n_total: int, interior: np.ndarray,
+    flat_inlet: np.ndarray, flat_outlet: np.ndarray,
+    inlet_pressure_pa: float, outlet_pressure_pa: float,
+    tol: float, max_iter: int, x0_pressure: Optional[np.ndarray],
+    direct_fallback: Callable[[], np.ndarray],
+) -> Tuple[np.ndarray, bool, int]:
+    """Solve SPD interior system via warm-started Jacobi CG with direct fallback."""
+    p_offset = outlet_pressure_pa
+    iter_count = [0]
+
+    def _cb(_xk):
+        iter_count[0] += 1
+
+    # Warm start from previous pressure iterate or linear pressure ramp along z
+    x0_i: Optional[np.ndarray] = None
+    if x0_pressure is not None:
+        x0_arr = np.asarray(x0_pressure, dtype=np.float64).ravel()
+        if x0_arr.size == n_total and np.all(np.isfinite(x0_arr)):
+            x0_i = x0_arr[interior] - p_offset
+    if x0_i is None:
+        nz = shape[2]
+        z_lin = np.linspace(inlet_pressure_pa - p_offset, 0.0, nz)
+        x0_i = np.broadcast_to(z_lin.reshape((1, 1, nz)), shape).ravel()[interior].copy()
+
+    p_i, info = splinalg.cg(
+        A_ii, rhs_i, x0=x0_i, rtol=tol, atol=0.0, maxiter=max_iter, M=M, callback=_cb
+    )
+    if info == 0 and np.all(np.isfinite(p_i)):
+        p_flat = np.empty(n_total, dtype=np.float64)
+        p_flat[interior] = p_i + p_offset
+        p_flat[flat_inlet] = inlet_pressure_pa
+        p_flat[flat_outlet] = outlet_pressure_pa
+        return p_flat, True, max(iter_count[0], 1)
+    return direct_fallback(), True, 1
 
 
 def build_pressure_poisson_operator(
@@ -78,12 +127,7 @@ def build_pressure_poisson_operator(
         sl_lo_t = tuple(sl_lo)
         sl_hi_t = tuple(sl_hi)
 
-        k_lo = perm[sl_lo_t]
-        k_hi = perm[sl_hi_t]
-        # Harmonic mean prevents Darcy leakage across fluid-solid interfaces
-        denom = k_lo + k_hi
-        k_face = np.where(denom > 0.0, (2.0 * k_lo * k_hi) / np.where(denom > 0.0, denom, 1.0), 0.0)
-        coeff = (k_face * inv_dx2).ravel()
+        coeff = _compute_harmonic_face_coeffs(perm, sl_lo_t, sl_hi_t, inv_dx2)
 
         idx_lo = indices[sl_lo_t].ravel()
         idx_hi = indices[sl_hi_t].ravel()
@@ -206,37 +250,11 @@ def solve_pressure_field(
                 A_ii.shape, matvec=lambda x: inv_diag_ii * x, dtype=np.float64
             )
 
-            iter_count = [0]
-            def _cb(_xk):
-                iter_count[0] += 1
-
-            # Warm start from previous pressure iterate or linear pressure ramp along z
-            x0_i: Optional[np.ndarray] = None
-            if x0_pressure is not None:
-                x0_arr = np.asarray(x0_pressure, dtype=np.float64).ravel()
-                if x0_arr.size == n_total and np.all(np.isfinite(x0_arr)):
-                    x0_i = x0_arr[interior] - p_offset
-            if x0_i is None:
-                nx, ny, nz = shape
-                z_lin = np.linspace(inlet_pressure_pa - p_offset, 0.0, nz)
-                x0_full = np.broadcast_to(z_lin.reshape((1, 1, nz)), shape).ravel()
-                x0_i = x0_full[interior].copy()
-
-            p_i, info = splinalg.cg(
-                A_ii, rhs_i, x0=x0_i, rtol=tol, atol=0.0, maxiter=max_iter, M=M, callback=_cb
+            p_flat, converged, iterations = _solve_spd_interior_cg(
+                A_ii, rhs_i, M, shape, n_total, interior, flat_inlet, flat_outlet,
+                inlet_pressure_pa, outlet_pressure_pa, tol, max_iter, x0_pressure,
+                direct_fallback=lambda: splinalg.spsolve(A, rhs_bc),
             )
-            if info == 0 and np.all(np.isfinite(p_i)):
-                p_flat = np.empty(n_total, dtype=np.float64)
-                p_flat[interior] = p_i + p_offset
-                p_flat[flat_inlet] = inlet_pressure_pa
-                p_flat[flat_outlet] = outlet_pressure_pa
-                converged = True
-                iterations = max(iter_count[0], 1)
-            else:
-                # Fallback to direct solve on full matrix
-                p_flat = splinalg.spsolve(A, rhs_bc)
-                converged = True
-                iterations = 1
     except Exception as e:
         raise RuntimeError(f"Solver failed: {e}")
     
@@ -426,15 +444,7 @@ class _InteriorPoissonCSR:
 
         inv_dx2 = self.inv_dx2
         for op in self._axis_ops:
-            k_lo = perm[op['sl_lo']]
-            k_hi = perm[op['sl_hi']]
-            denom = k_lo + k_hi
-            k_face = np.where(
-                denom > 0.0,
-                (2.0 * k_lo * k_hi) / np.where(denom > 0.0, denom, 1.0),
-                0.0,
-            )
-            coeff = (k_face * inv_dx2).ravel()
+            coeff = _compute_harmonic_face_coeffs(perm, op['sl_lo'], op['sl_hi'], inv_dx2)
 
             if op['n_ii'] > 0:
                 c_ii = coeff if op['ii_all'] else coeff[op['ii_idx']]
@@ -470,54 +480,25 @@ class _InteriorPoissonCSR:
     ) -> Dict[str, Any]:
         """Solve interior SPD system with warm-started Jacobi CG and spsolve fallback."""
         start_time = time.time()
-        p_offset = outlet_pressure_pa
-        dp = inlet_pressure_pa - p_offset
+        dp = inlet_pressure_pa - outlet_pressure_pa
         rhs_i = dp * self.rhs_unit
 
-        iter_count = [0]
-
-        def _cb(_xk):
-            iter_count[0] += 1
-
-        x0_i: Optional[np.ndarray] = None
-        if x0_pressure is not None:
-            x0_arr = np.asarray(x0_pressure, dtype=np.float64).ravel()
-            if x0_arr.size == self.n_total and np.all(np.isfinite(x0_arr)):
-                x0_i = x0_arr[self.interior] - p_offset
-        if x0_i is None:
-            nz = self.shape[2]
-            z_lin = np.linspace(dp, 0.0, nz)
-            x0_full = np.broadcast_to(z_lin.reshape((1, 1, nz)), self.shape).ravel()
-            x0_i = x0_full[self.interior].copy()
+        def _direct_fallback() -> np.ndarray:
+            A_full, rhs_full = build_pressure_poisson_operator(
+                fluid_mask, permeability, voxel_size_mm, self.inlet_mask, self.outlet_mask
+            )
+            rhs_bc = rhs_full.copy()
+            rhs_bc[self.flat_inlet] = inlet_pressure_pa
+            rhs_bc[self.flat_outlet] = outlet_pressure_pa
+            return splinalg.spsolve(A_full, rhs_bc)
 
         try:
-            p_i, info = splinalg.cg(
-                self.A_ii,
-                rhs_i,
-                x0=x0_i,
-                rtol=tol,
-                atol=0.0,
-                maxiter=max_iter,
-                M=self._M,
-                callback=_cb,
+            p_flat, converged, iterations = _solve_spd_interior_cg(
+                self.A_ii, rhs_i, self._M, self.shape, self.n_total,
+                self.interior, self.flat_inlet, self.flat_outlet,
+                inlet_pressure_pa, outlet_pressure_pa, tol, max_iter, x0_pressure,
+                direct_fallback=_direct_fallback,
             )
-            if info == 0 and np.all(np.isfinite(p_i)):
-                p_flat = np.empty(self.n_total, dtype=np.float64)
-                p_flat[self.interior] = p_i + p_offset
-                p_flat[self.flat_inlet] = inlet_pressure_pa
-                p_flat[self.flat_outlet] = outlet_pressure_pa
-                converged = True
-                iterations = max(iter_count[0], 1)
-            else:
-                A_full, rhs_full = build_pressure_poisson_operator(
-                    fluid_mask, permeability, voxel_size_mm, self.inlet_mask, self.outlet_mask
-                )
-                rhs_bc = rhs_full.copy()
-                rhs_bc[self.flat_inlet] = inlet_pressure_pa
-                rhs_bc[self.flat_outlet] = outlet_pressure_pa
-                p_flat = splinalg.spsolve(A_full, rhs_bc)
-                converged = True
-                iterations = 1
         except Exception as e:
             raise RuntimeError(f"Solver failed: {e}")
 
@@ -702,6 +683,36 @@ def compute_velocity_field(
         'vy': vy,
         'vz': vz
     }
+
+
+def _measure_hydraulics(
+    pressure: np.ndarray, velocity: Dict[str, np.ndarray],
+    inlet_mask: np.ndarray, outlet_mask: np.ndarray, outlet_fluid: np.ndarray, dA: float,
+) -> Tuple[float, float, float]:
+    """Measure ``(pressure_drop_pa, flow_rate_m3_s, pumping_power_w)``."""
+    dp_meas = float(np.mean(pressure[inlet_mask]) - np.mean(pressure[outlet_mask]))
+    q_meas = float(np.sum(np.abs(velocity['vz'][outlet_fluid])) * dA)
+    return dp_meas, q_meas, dp_meas * q_meas
+
+
+def _scale_fields_to_target_power(
+    pressure: np.ndarray, velocity: Dict[str, np.ndarray],
+    outlet_p: float, dp_meas: float, q_meas: float, p_meas: float, target_power: float,
+    *, raise_on_nonpositive: bool = True,
+) -> Tuple[np.ndarray, Dict[str, np.ndarray], float, float, float]:
+    """Scale linear Darcy fields to match ``target_power``."""
+    if p_meas <= 0.0:
+        if raise_on_nonpositive:
+            raise ValueError(
+                "Cannot scale to target pumping power: measured reference "
+                f"pumping power is non-positive (dP={dp_meas}, Q={q_meas})."
+            )
+        return pressure, velocity, dp_meas, q_meas, p_meas
+    scale = float(np.sqrt(target_power / p_meas))
+    scaled_pressure = outlet_p + scale * (pressure - outlet_p)
+    scaled_velocity = {k: v * scale for k, v in velocity.items()}
+    dp_scaled, q_scaled = dp_meas * scale, q_meas * scale
+    return scaled_pressure, scaled_velocity, dp_scaled, q_scaled, dp_scaled * q_scaled
 
 
 def run_flow_simulation(
@@ -901,6 +912,37 @@ def run_flow_simulation(
     )
     prev_outer_residual: Optional[float] = None
     prev_inner_tol = max(tol, 1e-4)
+    current_A: Optional[sparse.csr_matrix] = None
+    current_rhs: Optional[np.ndarray] = None
+
+    def _solve_inner_step(
+        permeability_field: np.ndarray, dp_step: float, step_tol: float,
+        x0_field: Optional[np.ndarray], *, rebuild_operator: bool,
+    ) -> Tuple[np.ndarray, Dict[str, np.ndarray]]:
+        nonlocal current_A, current_rhs, total_inner_iterations, total_solve_time, inner_converged
+        if interior_op is not None:
+            if rebuild_operator:
+                interior_op.update(permeability_field)
+            step_result = interior_op.solve(
+                outlet_p + dp_step, outlet_p, tol=step_tol, max_iter=max_iter,
+                x0_pressure=x0_field, fluid_mask=fluid_mask,
+                permeability=permeability_field, voxel_size_mm=voxel_size_mm,
+            )
+        else:
+            if rebuild_operator or current_A is None or current_rhs is None:
+                current_A, current_rhs = build_pressure_poisson_operator(
+                    fluid_mask, permeability_field, voxel_size_mm, inlet_mask, outlet_mask
+                )
+            step_result = solve_pressure_field(
+                current_A, current_rhs, inlet_mask, outlet_mask,
+                outlet_p + dp_step, outlet_p, shape, tol=step_tol, max_iter=max_iter,
+                x0_pressure=x0_field, direct_threshold=direct_threshold,
+            )
+        total_inner_iterations += int(step_result['iterations'])
+        total_solve_time += float(step_result['solve_time_s'])
+        inner_converged = bool(step_result['converged'])
+        step_pressure = step_result['pressure']
+        return step_pressure, compute_velocity_field(step_pressure, permeability_field, voxel_size_mm, mu)
 
     for outer_iter in range(1, n_outer_cap + 1):
         outer_iterations = outer_iter
@@ -933,42 +975,12 @@ def run_flow_simulation(
         else:
             inner_tol = tol
 
-        if interior_op is not None:
-            interior_op.update(permeability)
-            pressure_result = interior_op.solve(
-                outlet_p + dp_current,
-                outlet_p,
-                tol=inner_tol,
-                max_iter=max_iter,
-                x0_pressure=prev_pressure,
-                fluid_mask=fluid_mask,
-                permeability=permeability,
-                voxel_size_mm=voxel_size_mm,
-            )
-        else:
-            A, rhs = build_pressure_poisson_operator(
-                fluid_mask, permeability, voxel_size_mm, inlet_mask, outlet_mask
-            )
-            pressure_result = solve_pressure_field(
-                A, rhs, inlet_mask, outlet_mask,
-                outlet_p + dp_current,
-                outlet_p,
-                shape,
-                tol=inner_tol,
-                max_iter=max_iter,
-                x0_pressure=prev_pressure,
-                direct_threshold=direct_threshold,
-            )
-        total_inner_iterations += int(pressure_result['iterations'])
-        total_solve_time += float(pressure_result['solve_time_s'])
-        inner_converged = bool(pressure_result['converged'])
-        pressure = pressure_result['pressure']
-
-        velocity = compute_velocity_field(pressure, permeability, voxel_size_mm, mu)
-
-        dp_meas = float(np.mean(pressure[inlet_mask]) - np.mean(pressure[outlet_mask]))
-        q_meas = float(np.sum(np.abs(velocity['vz'][outlet_fluid])) * dA)
-        p_meas = dp_meas * q_meas
+        pressure, velocity = _solve_inner_step(
+            permeability, dp_current, inner_tol, prev_pressure, rebuild_operator=True
+        )
+        dp_meas, q_meas, p_meas = _measure_hydraulics(
+            pressure, velocity, inlet_mask, outlet_mask, outlet_fluid, dA
+        )
 
         if outer_iter == 1:
             dp_ref = dp_meas
@@ -976,23 +988,12 @@ def run_flow_simulation(
             p_ref = p_meas
 
         if use_equal_power:
-            if p_meas <= 0.0:
-                raise ValueError(
-                    "Cannot scale to target pumping power: measured reference "
-                    f"pumping power is non-positive (dP={dp_meas}, Q={q_meas})."
-                )
             # For fixed permeability field, linear Darcy scaling yields exact
             # (pressure, velocity) at P_pump = target_power for this outer iterate.
-            iter_scale = float(np.sqrt(target_power / p_meas))
-            pressure = outlet_p + iter_scale * (pressure - outlet_p)
-            velocity = {
-                'vx': velocity['vx'] * iter_scale,
-                'vy': velocity['vy'] * iter_scale,
-                'vz': velocity['vz'] * iter_scale,
-            }
-            dp_current = dp_meas * iter_scale
-            q_meas = q_meas * iter_scale
-            p_meas = dp_current * q_meas
+            pressure, velocity, dp_current, q_meas, p_meas = _scale_fields_to_target_power(
+                pressure, velocity, outlet_p, dp_meas, q_meas, p_meas, target_power,
+                raise_on_nonpositive=True,
+            )
 
         prev_pressure = pressure
 
@@ -1025,48 +1026,18 @@ def run_flow_simulation(
         if outer_residual <= outer_tol:
             # Final warm-started CG polish at full tol if converged step was inexact
             if inner_tol > tol:
-                if interior_op is not None:
-                    polish_result = interior_op.solve(
-                        outlet_p + dp_current,
-                        outlet_p,
-                        tol=tol,
-                        max_iter=max_iter,
-                        x0_pressure=pressure,
-                        fluid_mask=fluid_mask,
-                        permeability=permeability,
-                        voxel_size_mm=voxel_size_mm,
-                    )
-                else:
-                    polish_result = solve_pressure_field(
-                        A, rhs, inlet_mask, outlet_mask,
-                        outlet_p + dp_current,
-                        outlet_p,
-                        shape,
-                        tol=tol,
-                        max_iter=max_iter,
-                        x0_pressure=pressure,
-                        direct_threshold=direct_threshold,
-                    )
-                total_inner_iterations += int(polish_result['iterations'])
-                total_solve_time += float(polish_result['solve_time_s'])
-                inner_converged = bool(polish_result['converged'])
-                pressure = polish_result['pressure']
-                velocity = compute_velocity_field(pressure, permeability, voxel_size_mm, mu)
+                pressure, velocity = _solve_inner_step(
+                    permeability, dp_current, tol, pressure, rebuild_operator=False
+                )
                 if use_equal_power:
-                    dp_polish = float(
-                        np.mean(pressure[inlet_mask]) - np.mean(pressure[outlet_mask])
+                    dp_polish, q_polish, p_polish = _measure_hydraulics(
+                        pressure, velocity, inlet_mask, outlet_mask, outlet_fluid, dA
                     )
-                    q_polish = float(np.sum(np.abs(velocity['vz'][outlet_fluid])) * dA)
-                    p_polish = dp_polish * q_polish
                     if p_polish > 0.0:
-                        polish_scale = float(np.sqrt(target_power / p_polish))
-                        pressure = outlet_p + polish_scale * (pressure - outlet_p)
-                        velocity = {
-                            'vx': velocity['vx'] * polish_scale,
-                            'vy': velocity['vy'] * polish_scale,
-                            'vz': velocity['vz'] * polish_scale,
-                        }
-                        dp_current = dp_polish * polish_scale
+                        pressure, velocity, dp_current, _, _ = _scale_fields_to_target_power(
+                            pressure, velocity, outlet_p, dp_polish, q_polish, p_polish,
+                            target_power, raise_on_nonpositive=False,
+                        )
             outer_converged = True
             break
 
@@ -1081,9 +1052,9 @@ def run_flow_simulation(
             k_fluid_vals = np.exp(log_k_next)
 
     # Final measured hydraulic quantities and Reynolds/friction diagnostics
-    dp_final = float(np.mean(pressure[inlet_mask]) - np.mean(pressure[outlet_mask]))
-    q_final = float(np.sum(np.abs(velocity['vz'][outlet_fluid])) * dA)
-    p_final = dp_final * q_final
+    dp_final, q_final, p_final = _measure_hydraulics(
+        pressure, velocity, inlet_mask, outlet_mask, outlet_fluid, dA
+    )
 
     re_diag = mesh_or_grid.compute_reynolds_diagnostics(
         velocity=velocity,
@@ -1116,37 +1087,21 @@ def run_flow_simulation(
     )
     pressure_cap_feasible = not exceeds_max_dp
 
-    if use_equal_power:
-        overall_scale = float(dp_final / dp_ref) if dp_ref > 0.0 else 1.0
-        pumping_power_scaling = {
-            'enabled': True,
-            'target_pumping_power_w': float(target_power),
-            'reference_pressure_drop_pa': float(dp_ref),
-            'reference_flow_rate_m3_s': float(q_ref),
-            'reference_pumping_power_w': float(p_ref),
-            'scale_factor': overall_scale,
-            'scaled_pressure_drop_pa': float(dp_final),
-            'scaled_flow_rate_m3_s': float(q_final),
-            'scaled_pumping_power_w': float(p_final),
-            'max_pressure_drop_pa': max_pressure_drop_pa,
-            'exceeds_max_pressure_drop': exceeds_max_dp,
-            'pressure_cap_feasible': pressure_cap_feasible,
-        }
-    else:
-        pumping_power_scaling = {
-            'enabled': False,
-            'target_pumping_power_w': None,
-            'reference_pressure_drop_pa': float(dp_ref),
-            'reference_flow_rate_m3_s': float(q_ref),
-            'reference_pumping_power_w': float(p_ref),
-            'scale_factor': 1.0,
-            'scaled_pressure_drop_pa': float(dp_final),
-            'scaled_flow_rate_m3_s': float(q_final),
-            'scaled_pumping_power_w': float(p_final),
-            'max_pressure_drop_pa': max_pressure_drop_pa,
-            'exceeds_max_pressure_drop': exceeds_max_dp,
-            'pressure_cap_feasible': pressure_cap_feasible,
-        }
+    overall_scale = (float(dp_final / dp_ref) if dp_ref > 0.0 else 1.0) if use_equal_power else 1.0
+    pumping_power_scaling = {
+        'enabled': bool(use_equal_power),
+        'target_pumping_power_w': float(target_power) if use_equal_power else None,
+        'reference_pressure_drop_pa': float(dp_ref),
+        'reference_flow_rate_m3_s': float(q_ref),
+        'reference_pumping_power_w': float(p_ref),
+        'scale_factor': overall_scale,
+        'scaled_pressure_drop_pa': float(dp_final),
+        'scaled_flow_rate_m3_s': float(q_final),
+        'scaled_pumping_power_w': float(p_final),
+        'max_pressure_drop_pa': max_pressure_drop_pa,
+        'exceeds_max_pressure_drop': exceeds_max_dp,
+        'pressure_cap_feasible': pressure_cap_feasible,
+    }
 
     friction_diagnostics = {
         're_mean': re_mean,
