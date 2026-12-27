@@ -462,10 +462,15 @@ class TestCommonIO:
             "matrix_shape": [8, 8],
             "matrix_nnz": 24,
             "heated_face_fluid_frac": 0.0,
+            "existing_baseplate_voxels": 0,
             "baseplate_voxels_prepended": 2,
             "baseplate_thickness_mm": 0.5,
+            "total_baseplate_thickness_mm": 0.0,
+            "total_package_height_mm": None,
+            "envelope_mode": None,
             "allow_fluid_on_heated_face": False,
             "boundary_warning": None,
+            "interfacial_area_scale": 1.0,
         }
         assert (cand_dir / "solver_info.json").read_text() == json.dumps(expected_solver_info, indent=2)
 

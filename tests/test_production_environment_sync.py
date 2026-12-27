@@ -5,7 +5,9 @@ import os
 import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -24,134 +26,43 @@ EXPECTED_SUBJECT = (
 )
 
 
-def test_local_production_environment_check_passes():
-    result = subprocess.run(
-        ["bash", str(SCRIPT), "--check-local"],
+def _run_local_check(workflow_file: Path | None = None) -> subprocess.CompletedProcess[str]:
+    cmd = ["bash", str(SCRIPT), "--check-local"]
+    if workflow_file is not None:
+        cmd.extend(["--workflow-file", str(workflow_file)])
+    return subprocess.run(
+        cmd,
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert result.returncode == 0, result.stderr
-    assert EXPECTED_ISSUER in result.stdout
-    assert EXPECTED_AUDIENCE in result.stdout
-    assert EXPECTED_SUBJECT in result.stdout
 
 
-def test_local_check_fails_when_deploy_gate_is_removed(tmp_path):
+def _run_mutated_local_check(
+    tmp_path: Path,
+    mutate: Callable[[dict[str, Any]], None],
+    *,
+    filename: str = "main_coldplate-design-engine.yml",
+) -> subprocess.CompletedProcess[str]:
     wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    wf["jobs"]["deploy"].pop("if", None)
-    bad_workflow = tmp_path / "main_coldplate-design-engine.yml"
+    mutate(wf)
+    bad_workflow = tmp_path / filename
     bad_workflow.write_text(yaml.safe_dump(wf, sort_keys=False), encoding="utf-8")
-
-    result = subprocess.run(
-        ["bash", str(SCRIPT), "--check-local", "--workflow-file", str(bad_workflow)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode != 0
-    assert "AZURE_DEPLOY_ENABLED" in result.stderr
+    return _run_local_check(bad_workflow)
 
 
-def test_local_check_fails_when_build_does_not_depend_on_test(tmp_path):
-    wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    wf["jobs"]["build"].pop("needs", None)
-    bad_workflow = tmp_path / "main_coldplate-design-engine.yml"
-    bad_workflow.write_text(yaml.safe_dump(wf, sort_keys=False), encoding="utf-8")
-
-    result = subprocess.run(
-        ["bash", str(SCRIPT), "--check-local", "--workflow-file", str(bad_workflow)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode != 0
-    assert "needs: test" in result.stderr
-
-
-def test_local_check_fails_when_test_job_is_missing(tmp_path):
-    wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    wf["jobs"].pop("test", None)
-    bad_workflow = tmp_path / "main_coldplate-design-engine.yml"
-    bad_workflow.write_text(yaml.safe_dump(wf, sort_keys=False), encoding="utf-8")
-
-    result = subprocess.run(
-        ["bash", str(SCRIPT), "--check-local", "--workflow-file", str(bad_workflow)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode != 0
-    assert "missing 'test' job" in result.stderr
-
-
-def test_local_check_fails_when_timeout_minutes_is_missing(tmp_path):
-    for job_name in ("test", "build", "deploy"):
-        wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-        wf["jobs"][job_name].pop("timeout-minutes", None)
-        bad_workflow = tmp_path / f"missing_timeout_{job_name}.yml"
-        bad_workflow.write_text(yaml.safe_dump(wf, sort_keys=False), encoding="utf-8")
-
-        result = subprocess.run(
-            ["bash", str(SCRIPT), "--check-local", "--workflow-file", str(bad_workflow)],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode != 0
-        assert "timeout-minutes" in result.stderr
-
-
-def test_local_check_fails_when_artifact_name_is_static_or_mismatched(tmp_path):
-    wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    for step in wf["jobs"]["build"]["steps"]:
-        if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
-            step["with"]["name"] = "python-app"
-    static_wf = tmp_path / "static_artifact.yml"
-    static_wf.write_text(yaml.safe_dump(wf, sort_keys=False), encoding="utf-8")
-
-    result = subprocess.run(
-        ["bash", str(SCRIPT), "--check-local", "--workflow-file", str(static_wf)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode != 0
-    assert "github.sha" in result.stderr
-
-    wf_mismatch = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    for step in wf_mismatch["jobs"]["deploy"]["steps"]:
-        if str(step.get("uses", "")).startswith("actions/download-artifact@"):
-            step["with"]["name"] = "other-app-${{ github.sha }}-${{ github.run_id }}"
-    mismatch_wf = tmp_path / "mismatch_artifact.yml"
-    mismatch_wf.write_text(yaml.safe_dump(wf_mismatch, sort_keys=False), encoding="utf-8")
-
-    result_mismatch = subprocess.run(
-        ["bash", str(SCRIPT), "--check-local", "--workflow-file", str(mismatch_wf)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result_mismatch.returncode != 0
-    assert "does not match" in result_mismatch.stderr
-
-
-def test_live_audit_passes_for_protected_production_environment(tmp_path):
-    live_env = {
+def _build_protected_live_env() -> dict[str, Any]:
+    return {
         "name": "production",
         "can_admins_bypass": False,
         "protection_rules": [
             {
                 "id": 1,
                 "type": "required_reviewers",
-                "reviewers": [{"type": "User", "reviewer": {"id": 56597633, "login": "ItsReallyDanii"}}],
+                "reviewers": [
+                    {"type": "User", "reviewer": {"id": 56597633, "login": "ItsReallyDanii"}}
+                ],
             }
         ],
         "deployment_branch_policy": {
@@ -159,38 +70,133 @@ def test_live_audit_passes_for_protected_production_environment(tmp_path):
             "custom_branch_policies": True,
         },
     }
-    live_policies = {
-        "total_count": 1,
-        "branch_policies": [{"id": 10, "name": "main", "type": "branch"}],
-    }
-    live_oidc = {
+
+
+def _build_live_oidc() -> dict[str, Any]:
+    return {
         "use_immutable_subject": True,
         "sub_claim_prefix": "repo:ItsReallyDanii@56597633/coldplate-design-engine-2@1174213630",
     }
 
+
+def _run_live_audit(
+    tmp_path: Path,
+    live_env: dict[str, Any],
+    live_policies: dict[str, Any],
+    live_oidc: dict[str, Any] | None = None,
+) -> subprocess.CompletedProcess[str]:
     env_path = tmp_path / "env.json"
     policies_path = tmp_path / "policies.json"
-    oidc_path = tmp_path / "oidc.json"
     env_path.write_text(json.dumps(live_env), encoding="utf-8")
     policies_path.write_text(json.dumps(live_policies), encoding="utf-8")
-    oidc_path.write_text(json.dumps(live_oidc), encoding="utf-8")
 
-    result = subprocess.run(
-        [
-            "bash",
-            str(SCRIPT),
-            "--check",
-            "--live-env-file",
-            str(env_path),
-            "--live-policies-file",
-            str(policies_path),
-            "--live-oidc-file",
-            str(oidc_path),
-        ],
+    cmd = [
+        "bash",
+        str(SCRIPT),
+        "--check",
+        "--live-env-file",
+        str(env_path),
+        "--live-policies-file",
+        str(policies_path),
+    ]
+    if live_oidc is not None:
+        oidc_path = tmp_path / "oidc.json"
+        oidc_path.write_text(json.dumps(live_oidc), encoding="utf-8")
+        cmd.extend(["--live-oidc-file", str(oidc_path)])
+
+    return subprocess.run(
+        cmd,
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
         check=False,
+    )
+
+
+def test_local_production_environment_check_passes():
+    result = _run_local_check()
+    assert result.returncode == 0, result.stderr
+    assert EXPECTED_ISSUER in result.stdout
+    assert EXPECTED_AUDIENCE in result.stdout
+    assert EXPECTED_SUBJECT in result.stdout
+
+
+def test_local_check_fails_when_deploy_gate_is_removed(tmp_path):
+    result = _run_mutated_local_check(
+        tmp_path,
+        lambda wf: wf["jobs"]["deploy"].pop("if", None),
+    )
+    assert result.returncode != 0
+    assert "AZURE_DEPLOY_ENABLED" in result.stderr
+
+
+def test_local_check_fails_when_build_does_not_depend_on_test(tmp_path):
+    result = _run_mutated_local_check(
+        tmp_path,
+        lambda wf: wf["jobs"]["build"].pop("needs", None),
+    )
+    assert result.returncode != 0
+    assert "needs: test" in result.stderr
+
+
+def test_local_check_fails_when_test_job_is_missing(tmp_path):
+    result = _run_mutated_local_check(
+        tmp_path,
+        lambda wf: wf["jobs"].pop("test", None),
+    )
+    assert result.returncode != 0
+    assert "missing 'test' job" in result.stderr
+
+
+def test_local_check_fails_when_timeout_minutes_is_missing(tmp_path):
+    for job_name in ("test", "build", "deploy"):
+        result = _run_mutated_local_check(
+            tmp_path,
+            lambda wf, job_name=job_name: wf["jobs"][job_name].pop("timeout-minutes", None),
+            filename=f"missing_timeout_{job_name}.yml",
+        )
+        assert result.returncode != 0
+        assert "timeout-minutes" in result.stderr
+
+
+def test_local_check_fails_when_artifact_name_is_static_or_mismatched(tmp_path):
+    def _set_static_upload_artifact(wf: dict[str, Any]) -> None:
+        for step in wf["jobs"]["build"]["steps"]:
+            if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+                step["with"]["name"] = "python-app"
+
+    result = _run_mutated_local_check(
+        tmp_path,
+        _set_static_upload_artifact,
+        filename="static_artifact.yml",
+    )
+    assert result.returncode != 0
+    assert "github.sha" in result.stderr
+
+    def _set_mismatched_download_artifact(wf: dict[str, Any]) -> None:
+        for step in wf["jobs"]["deploy"]["steps"]:
+            if str(step.get("uses", "")).startswith("actions/download-artifact@"):
+                step["with"]["name"] = "other-app-${{ github.sha }}-${{ github.run_id }}"
+
+    result_mismatch = _run_mutated_local_check(
+        tmp_path,
+        _set_mismatched_download_artifact,
+        filename="mismatch_artifact.yml",
+    )
+    assert result_mismatch.returncode != 0
+    assert "does not match" in result_mismatch.stderr
+
+
+def test_live_audit_passes_for_protected_production_environment(tmp_path):
+    live_policies = {
+        "total_count": 1,
+        "branch_policies": [{"id": 10, "name": "main", "type": "branch"}],
+    }
+    result = _run_live_audit(
+        tmp_path,
+        _build_protected_live_env(),
+        live_policies,
+        live_oidc=_build_live_oidc(),
     )
     assert result.returncode == 0, result.stderr
     assert EXPECTED_SUBJECT in result.stdout
@@ -205,34 +211,11 @@ def test_live_audit_detects_unprotected_production_environment(tmp_path):
         "deployment_branch_policy": None,
     }
     empty_policies = {"total_count": 0, "branch_policies": []}
-    live_oidc = {
-        "use_immutable_subject": True,
-        "sub_claim_prefix": "repo:ItsReallyDanii@56597633/coldplate-design-engine-2@1174213630",
-    }
-
-    env_path = tmp_path / "env.json"
-    policies_path = tmp_path / "policies.json"
-    oidc_path = tmp_path / "oidc.json"
-    env_path.write_text(json.dumps(unprotected_env), encoding="utf-8")
-    policies_path.write_text(json.dumps(empty_policies), encoding="utf-8")
-    oidc_path.write_text(json.dumps(live_oidc), encoding="utf-8")
-
-    result = subprocess.run(
-        [
-            "bash",
-            str(SCRIPT),
-            "--check",
-            "--live-env-file",
-            str(env_path),
-            "--live-policies-file",
-            str(policies_path),
-            "--live-oidc-file",
-            str(oidc_path),
-        ],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    result = _run_live_audit(
+        tmp_path,
+        unprotected_env,
+        empty_policies,
+        live_oidc=_build_live_oidc(),
     )
     assert result.returncode != 0
     assert "required_reviewers" in result.stderr
@@ -242,21 +225,6 @@ def test_live_audit_detects_unprotected_production_environment(tmp_path):
 
 
 def test_live_audit_rejects_non_main_branch_policy(tmp_path):
-    live_env = {
-        "name": "production",
-        "can_admins_bypass": False,
-        "protection_rules": [
-            {
-                "id": 1,
-                "type": "required_reviewers",
-                "reviewers": [{"type": "User", "reviewer": {"id": 56597633}}],
-            }
-        ],
-        "deployment_branch_policy": {
-            "protected_branches": False,
-            "custom_branch_policies": True,
-        },
-    }
     broad_policies = {
         "total_count": 2,
         "branch_policies": [
@@ -264,26 +232,11 @@ def test_live_audit_rejects_non_main_branch_policy(tmp_path):
             {"id": 11, "name": "release/*", "type": "branch"},
         ],
     }
-
-    env_path = tmp_path / "env.json"
-    policies_path = tmp_path / "policies.json"
-    env_path.write_text(json.dumps(live_env), encoding="utf-8")
-    policies_path.write_text(json.dumps(broad_policies), encoding="utf-8")
-
-    result = subprocess.run(
-        [
-            "bash",
-            str(SCRIPT),
-            "--check",
-            "--live-env-file",
-            str(env_path),
-            "--live-policies-file",
-            str(policies_path),
-        ],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    result = _run_live_audit(
+        tmp_path,
+        _build_protected_live_env(),
+        broad_policies,
+        live_oidc=None,
     )
     assert result.returncode != 0
     assert "custom deployment branch policies must be restricted" in result.stderr

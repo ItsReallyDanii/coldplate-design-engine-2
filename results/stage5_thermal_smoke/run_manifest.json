@@ -1,7 +1,7 @@
 {
-  "timestamp": "2026-03-06T13:04:44.470551+00:00",
+  "timestamp": "2026-12-27T10:04:47.199340+00:00",
   "stage": "stage5_thermal",
-  "git_sha": "764d85854961ae982f5690009b4e2a302fe2f6d5",
+  "git_sha": "be5a8168c332982660ddec5724e9e75c84a7722c",
   "config": {
     "top_k": 2,
     "family_filter": null

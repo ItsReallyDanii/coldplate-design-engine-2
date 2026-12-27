@@ -15,11 +15,15 @@ tolerance for every candidate, and supports ingesting external OpenFOAM
 `chtMultiRegionFoam` CHT outputs under the identical contract.
 """
 
+from concurrent.futures import ProcessPoolExecutor
+import contextlib
+import ctypes
+import os
 import numpy as np
 from scipy import sparse
 from scipy.sparse import linalg as splinalg
+from collections.abc import Iterator, Sequence
 from typing import Any
-from collections.abc import Sequence
 
 from stage3_geometry.config import MIN_FEATURE_SIZE_MM
 from stage4_sim import (
@@ -1037,6 +1041,192 @@ def solve_matched_power_cht_case(
     return _solve_cht_with_operator(operator, heat_flux_2d)
 
 
+_WORKER_BLAS_ENV_VARS: tuple[str, ...] = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+)
+
+
+def _set_runtime_blas_threads_to_one() -> list[tuple[Any, int]]:
+    """Set loaded OpenBLAS library thread counts to 1, returning (setter, prev) restorers."""
+    restorers: list[tuple[Any, int]] = []
+    if not os.path.exists("/proc/self/maps"):
+        return restorers
+    seen_paths = set()
+    try:
+        with open("/proc/self/maps", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if "openblas" in line.lower() and ".so" in line:
+                    path = line.strip().split()[-1]
+                    if os.path.isfile(path):
+                        seen_paths.add(path)
+    except OSError:
+        return restorers
+    for path in seen_paths:
+        try:
+            lib = ctypes.CDLL(path)
+            for prefix in ("scipy_openblas_", "openblas_"):
+                for suffix in ("64_", ""):
+                    get_n = getattr(lib, f"{prefix}get_num_threads{suffix}", None)
+                    set_n = getattr(lib, f"{prefix}set_num_threads{suffix}", None)
+                    if get_n is not None and set_n is not None:
+                        get_n.restype = ctypes.c_int
+                        set_n.argtypes = [ctypes.c_int]
+                        prev = int(get_n())
+                        if prev > 1:
+                            set_n(1)
+                            restorers.append((set_n, prev))
+        except Exception:
+            continue
+    return restorers
+
+
+@contextlib.contextmanager
+def _single_thread_blas() -> Iterator[None]:
+    """Temporarily limit BLAS threadpools to 1 thread for deterministic reductions."""
+    try:
+        from threadpoolctl import threadpool_limits  # type: ignore[import-not-found]
+    except ImportError:
+        threadpool_limits = None
+
+    if threadpool_limits is not None:
+        with threadpool_limits(limits=1):
+            yield
+        return
+
+    restorers = _set_runtime_blas_threads_to_one()
+    try:
+        yield
+    finally:
+        for set_n, prev in restorers:
+            try:
+                set_n(prev)
+            except Exception:
+                pass
+
+
+def _init_cht_gate_worker() -> None:
+    """Limit BLAS/OpenMP threads per worker process to avoid oversubscription."""
+    for env_var in _WORKER_BLAS_ENV_VARS:
+        os.environ[env_var] = "1"
+
+    try:
+        from threadpoolctl import threadpool_limits  # type: ignore[import-not-found]
+    except ImportError:
+        threadpool_limits = None
+
+    if threadpool_limits is not None:
+        threadpool_limits(limits=1)
+        return
+
+    _set_runtime_blas_threads_to_one()
+
+
+def _evaluate_cht_gate_candidate(
+    task: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """
+    Evaluate a single CHT gate candidate across coarse and fine grids for all
+    precomputed unseen heat-flux maps.
+
+    Top-level picklable worker helper for `ProcessPoolExecutor.map`.
+    Returns `(candidate_record, grid_independence_entry)`.
+    """
+    cid: str = task["candidate_id"]
+    coarse_grid: tuple[int, int, int] = task["coarse_grid"]
+    fine_grid: tuple[int, int, int] = task["fine_grid"]
+    target_pumping_power_w: float = task["target_pumping_power_w"]
+    max_pressure_drop_pa: float = task["max_pressure_drop_pa"]
+    friction_model: str = task["friction_model"]
+    k_minor: float | None = task["k_minor"]
+    map_names: tuple[str, ...] = task["map_names"]
+    fine_heat_maps: dict[str, np.ndarray] = task["fine_heat_maps"]
+    coarse_heat_maps: dict[str, np.ndarray] = task["coarse_heat_maps"]
+
+    geom_fine = build_matched_power_geometry(cid, *fine_grid)
+    flow_fine = _solve_matched_power_flow(
+        geom_fine,
+        target_pumping_power_w=target_pumping_power_w,
+        max_pressure_drop_pa=max_pressure_drop_pa,
+        friction_model=friction_model,
+        k_minor=k_minor,
+    )
+
+    geom_coarse = build_matched_power_geometry(cid, *coarse_grid)
+    flow_coarse = _solve_matched_power_flow(
+        geom_coarse,
+        target_pumping_power_w=target_pumping_power_w,
+        max_pressure_drop_pa=max_pressure_drop_pa,
+        friction_model=friction_model,
+        k_minor=k_minor,
+    )
+
+    op_fine = _build_cht_linear_operator(geom_fine, flow_fine)
+    op_coarse = _build_cht_linear_operator(geom_coarse, flow_coarse)
+
+    per_map_fine_k: dict[str, float] = {}
+    per_map_coarse_k: dict[str, float] = {}
+    per_map_fine_peak_c: dict[str, float] = {}
+    per_map_grid_err_pct: dict[str, float] = {}
+
+    for m in map_names:
+        res_fine = _solve_cht_with_operator(op_fine, fine_heat_maps[m])
+        res_coarse = _solve_cht_with_operator(op_coarse, coarse_heat_maps[m])
+
+        # Store true temperature rise delta_T_max_k = T_peak_c - inlet_temp_c in kelvin
+        dt_fine = round(res_fine["delta_T_max_k"], 4)
+        dt_coarse = round(res_coarse["delta_T_max_k"], 4)
+        per_map_fine_k[m] = dt_fine
+        per_map_coarse_k[m] = dt_coarse
+        per_map_fine_peak_c[m] = round(res_fine["T_peak_c"], 4)
+
+        err_pct = abs(dt_fine - dt_coarse) / max(abs(dt_fine), 1e-9) * 100.0
+        per_map_grid_err_pct[m] = round(err_pct, 4)
+
+    max_grid_err_pct = max(per_map_grid_err_pct.values())
+    p_err_pct = (
+        abs(flow_fine["pumping_power_w"] - target_pumping_power_w)
+        / target_pumping_power_w
+        * 100.0
+    )
+
+    grid_independence_entry: dict[str, Any] = {
+        "coarse_grid": list(coarse_grid),
+        "fine_grid": list(fine_grid),
+        "per_map_coarse_delta_t_k": per_map_coarse_k,
+        "per_map_fine_delta_t_k": per_map_fine_k,
+        "per_map_fine_peak_c": per_map_fine_peak_c,
+        "per_map_grid_error_pct": per_map_grid_err_pct,
+        "max_grid_independence_error_pct": round(max_grid_err_pct, 4),
+        "pumping_power_error_pct": round(p_err_pct, 6),
+    }
+
+    conditions = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
+    conditions["pumping_power_w"] = float(target_pumping_power_w)
+    conditions["max_pressure_drop_pa"] = float(max_pressure_drop_pa)
+
+    candidate_record: dict[str, Any] = {
+        "candidate_id": cid,
+        "family": geom_fine["family"],
+        "W_unseen_k": round(max(per_map_fine_k.values()), 4),
+        "pressure_drop_pa": round(flow_fine["pressure_drop_pa"], 4),
+        "flow_rate_lpm": round(flow_fine["flow_rate_lpm"], 4),
+        "flow_rate_m3_s": flow_fine["flow_rate_m3_s"],
+        "pumping_power_w": round(flow_fine["pumping_power_w"], 6),
+        "wetted_area_cm2": round(geom_fine["wetted_area_cm2"], 4),
+        "per_map_temperatures_k": per_map_fine_k,
+        "per_map_peak_temperatures_c": per_map_fine_peak_c,
+        "grid_independence_error_pct": round(max_grid_err_pct, 4),
+        "evidence_tier": stage5_compare.EVIDENCE_TIER_HEURISTIC,
+        "solver_model": "1d_plug_flow_3d_advection_conduction_heuristic",
+        "conditions": conditions,
+    }
+
+    return candidate_record, grid_independence_entry
+
+
 def run_matched_power_cht_gate_benchmark(
     candidates: tuple[str, ...] | None = None,
     coarse_grid: tuple[int, int, int] = (16, 24, 8),
@@ -1052,6 +1242,7 @@ def run_matched_power_cht_gate_benchmark(
     k_minor: float | None = None,
     command: str | None = None,
     commit: str | None = None,
+    max_workers: int | None = None,
 ) -> dict[str, Any]:
     """
     Run the fast built-in matched-power exploratory heuristic sanity check
@@ -1062,10 +1253,20 @@ def run_matched_power_cht_gate_benchmark(
     exceeding `E_f <= 3.0` relative to `straight_ch_20_d50` are blocked by default
     without launching the heuristic solver unless `allow_high_drag_tpms_override=True`.
 
+    When `max_workers` is `None`, small direct-LU grids (`<= DIRECT_LU_MAX_CELLS`)
+    run sequentially in-process, while refined grids exceeding `DIRECT_LU_MAX_CELLS`
+    dispatch independent candidates across a bounded `ProcessPoolExecutor`.
+
     This built-in 1D plug-flow + 3D advection-conduction heuristic always emits
     `EXPLORATORY_HEURISTIC` and can NEVER grant manufacturing approval or
     populate Section B (`CALIBRATED_NAVIER_STOKES_CHT`).
     """
+    if max_workers is not None:
+        if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
+            raise ValueError(
+                f"max_workers must be a positive integer or None, got {max_workers!r}"
+            )
+
     regime = get_cht_regime_config(target_pumping_power_w)
     resolved_candidates: tuple[str, ...] = (
         tuple(candidates)
@@ -1105,102 +1306,79 @@ def run_matched_power_cht_gate_benchmark(
         else float(regime["min_flow_rate_lpm"])
     )
 
-    map_names = load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES
+    map_names = tuple(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES)
+    total_heat_load_w = _PHYSICAL_ENVELOPE["total_heat_load_w"]
+    fine_heat_maps = {
+        m: load_cases.generate_unseen_heat_map_flux(
+            m,
+            nx=fine_grid[0],
+            ny=fine_grid[1],
+            total_heat_load_w=total_heat_load_w,
+        )
+        for m in map_names
+    }
+    coarse_heat_maps = {
+        m: load_cases.generate_unseen_heat_map_flux(
+            m,
+            nx=coarse_grid[0],
+            ny=coarse_grid[1],
+            total_heat_load_w=total_heat_load_w,
+        )
+        for m in map_names
+    }
+
+    tasks = [
+        {
+            "candidate_id": cid,
+            "coarse_grid": coarse_grid,
+            "fine_grid": fine_grid,
+            "target_pumping_power_w": target_pumping_power_w,
+            "max_pressure_drop_pa": max_pressure_drop_pa,
+            "friction_model": friction_model,
+            "k_minor": k_minor,
+            "map_names": map_names,
+            "fine_heat_maps": fine_heat_maps,
+            "coarse_heat_maps": coarse_heat_maps,
+        }
+        for cid in resolved_candidates
+    ]
+
+    fine_cells = int(fine_grid[0]) * int(fine_grid[1]) * int(fine_grid[2])
+    coarse_cells = int(coarse_grid[0]) * int(coarse_grid[1]) * int(coarse_grid[2])
+    exceeds_direct_lu = (fine_cells > DIRECT_LU_MAX_CELLS) or (coarse_cells > DIRECT_LU_MAX_CELLS)
+
+    run_sequential = (
+        max_workers == 1
+        or len(resolved_candidates) <= 1
+        or (max_workers is None and not exceeds_direct_lu)
+    )
+
+    if run_sequential:
+        with _single_thread_blas():
+            evaluated = [_evaluate_cht_gate_candidate(task) for task in tasks]
+    else:
+        cpu_count = os.cpu_count() or 1
+        requested_workers = cpu_count if max_workers is None else max_workers
+        worker_count = min(requested_workers, len(resolved_candidates), cpu_count)
+        if worker_count <= 1:
+            with _single_thread_blas():
+                evaluated = [_evaluate_cht_gate_candidate(task) for task in tasks]
+        else:
+            try:
+                with ProcessPoolExecutor(
+                    max_workers=worker_count,
+                    initializer=_init_cht_gate_worker,
+                ) as executor:
+                    evaluated = list(executor.map(_evaluate_cht_gate_candidate, tasks))
+            except (PermissionError, OSError):
+                with _single_thread_blas():
+                    evaluated = [_evaluate_cht_gate_candidate(task) for task in tasks]
+
     cht_records: list[dict[str, Any]] = []
     grid_independence_summary: dict[str, Any] = {}
-
-    for cid in resolved_candidates:
-        geom_fine = build_matched_power_geometry(cid, *fine_grid)
-        flow_fine = _solve_matched_power_flow(
-            geom_fine,
-            target_pumping_power_w=target_pumping_power_w,
-            max_pressure_drop_pa=max_pressure_drop_pa,
-            friction_model=friction_model,
-            k_minor=k_minor,
-        )
-
-        geom_coarse = build_matched_power_geometry(cid, *coarse_grid)
-        flow_coarse = _solve_matched_power_flow(
-            geom_coarse,
-            target_pumping_power_w=target_pumping_power_w,
-            max_pressure_drop_pa=max_pressure_drop_pa,
-            friction_model=friction_model,
-            k_minor=k_minor,
-        )
-
-        op_fine = _build_cht_linear_operator(geom_fine, flow_fine)
-        op_coarse = _build_cht_linear_operator(geom_coarse, flow_coarse)
-
-        per_map_fine_k: dict[str, float] = {}
-        per_map_coarse_k: dict[str, float] = {}
-        per_map_fine_peak_c: dict[str, float] = {}
-        per_map_grid_err_pct: dict[str, float] = {}
-
-        for m in map_names:
-            q_fine = load_cases.generate_unseen_heat_map_flux(
-                m,
-                nx=fine_grid[0],
-                ny=fine_grid[1],
-                total_heat_load_w=_PHYSICAL_ENVELOPE["total_heat_load_w"],
-            )
-            res_fine = _solve_cht_with_operator(op_fine, q_fine)
-
-            q_coarse = load_cases.generate_unseen_heat_map_flux(
-                m,
-                nx=coarse_grid[0],
-                ny=coarse_grid[1],
-                total_heat_load_w=_PHYSICAL_ENVELOPE["total_heat_load_w"],
-            )
-            res_coarse = _solve_cht_with_operator(op_coarse, q_coarse)
-
-            # Store true temperature rise delta_T_max_k = T_peak_c - inlet_temp_c in kelvin
-            dt_fine = round(res_fine["delta_T_max_k"], 4)
-            dt_coarse = round(res_coarse["delta_T_max_k"], 4)
-            per_map_fine_k[m] = dt_fine
-            per_map_coarse_k[m] = dt_coarse
-            per_map_fine_peak_c[m] = round(res_fine["T_peak_c"], 4)
-
-            err_pct = abs(dt_fine - dt_coarse) / max(abs(dt_fine), 1e-9) * 100.0
-            per_map_grid_err_pct[m] = round(err_pct, 4)
-
-        max_grid_err_pct = max(per_map_grid_err_pct.values())
-        p_err_pct = (
-            abs(flow_fine["pumping_power_w"] - target_pumping_power_w)
-            / target_pumping_power_w
-            * 100.0
-        )
-
-        grid_independence_summary[cid] = {
-            "coarse_grid": list(coarse_grid),
-            "fine_grid": list(fine_grid),
-            "per_map_coarse_delta_t_k": per_map_coarse_k,
-            "per_map_fine_delta_t_k": per_map_fine_k,
-            "per_map_fine_peak_c": per_map_fine_peak_c,
-            "per_map_grid_error_pct": per_map_grid_err_pct,
-            "max_grid_independence_error_pct": round(max_grid_err_pct, 4),
-            "pumping_power_error_pct": round(p_err_pct, 6),
-        }
-
-        conditions = dict(load_cases.LOCKED_BENCHMARK_CONDITIONS)
-        conditions["pumping_power_w"] = float(target_pumping_power_w)
-        conditions["max_pressure_drop_pa"] = float(max_pressure_drop_pa)
-
-        cht_records.append({
-            "candidate_id": cid,
-            "family": geom_fine["family"],
-            "W_unseen_k": round(max(per_map_fine_k.values()), 4),
-            "pressure_drop_pa": round(flow_fine["pressure_drop_pa"], 4),
-            "flow_rate_lpm": round(flow_fine["flow_rate_lpm"], 4),
-            "flow_rate_m3_s": flow_fine["flow_rate_m3_s"],
-            "pumping_power_w": round(flow_fine["pumping_power_w"], 6),
-            "wetted_area_cm2": round(geom_fine["wetted_area_cm2"], 4),
-            "per_map_temperatures_k": per_map_fine_k,
-            "per_map_peak_temperatures_c": per_map_fine_peak_c,
-            "grid_independence_error_pct": round(max_grid_err_pct, 4),
-            "evidence_tier": stage5_compare.EVIDENCE_TIER_HEURISTIC,
-            "solver_model": "1d_plug_flow_3d_advection_conduction_heuristic",
-            "conditions": conditions,
-        })
+    for candidate_record, grid_entry in evaluated:
+        cht_records.append(candidate_record)
+        grid_independence_summary[candidate_record["candidate_id"]] = grid_entry
 
     decision = stage5_compare.evaluate_two_regime_selection(
         cht_records,
