@@ -416,6 +416,140 @@ def _compute_smooth_interior_wetted_area(
         return fallback_area
 
 
+def _count_interior_solid_fluid_faces(fluid_mask: np.ndarray) -> int:
+    """Count 6-connected interior solid-fluid voxel faces."""
+    mask = np.asarray(fluid_mask, dtype=bool)
+    faces_x = int(np.sum(mask[:-1, :, :] != mask[1:, :, :])) if mask.shape[0] > 1 else 0
+    faces_y = int(np.sum(mask[:, :-1, :] != mask[:, 1:, :])) if mask.shape[1] > 1 else 0
+    faces_z = int(np.sum(mask[:, :, :-1] != mask[:, :, 1:])) if mask.shape[2] > 1 else 0
+    return faces_x + faces_y + faces_z
+
+
+def _compute_interior_wetted_areas(
+    fluid_mask: np.ndarray,
+    dx: float,
+    area_method: str,
+) -> Tuple[float, float, int]:
+    """
+    Compute interior wetted area for the requested method alongside raw voxel
+    interior face area and interior face count.
+
+    Returns:
+        (a_interior, a_voxel_interior, n_interior_faces)
+    """
+    method = str(area_method).strip().lower()
+    if method not in VALID_AREA_METHODS:
+        raise ValueError(
+            f"Unsupported area_method: {area_method!r}. Expected one of {VALID_AREA_METHODS}."
+        )
+
+    mask = np.asarray(fluid_mask, dtype=bool)
+    n_interior_faces = _count_interior_solid_fluid_faces(mask)
+    a_voxel_interior = float(n_interior_faces) * (dx ** 2)
+
+    if n_interior_faces <= 0:
+        return 0.0, 0.0, 0
+
+    if method == "voxel":
+        a_interior = a_voxel_interior
+    elif method == "cauchy_crofton":
+        a_interior = (2.0 / 3.0) * a_voxel_interior
+    else:
+        a_interior = _compute_smooth_interior_wetted_area(
+            mask, dx, n_interior_faces
+        )
+
+    return float(a_interior), float(a_voxel_interior), n_interior_faces
+
+
+def _interfacial_area_scale_from_areas(
+    a_interior: float,
+    a_voxel_interior: float,
+    n_interior_faces: int,
+    area_method: str,
+) -> float:
+    """Compute finite interfacial_area_scale clamped to (0.0, 1.0]."""
+    method = str(area_method).strip().lower()
+    if method == "voxel" or n_interior_faces <= 0 or a_voxel_interior <= 0.0:
+        return 1.0
+    scale = float(a_interior) / float(a_voxel_interior)
+    if not np.isfinite(scale) or scale <= 0.0:
+        return 1.0
+    return float(min(scale, 1.0))
+
+
+def compute_interfacial_area_scale(
+    fluid_mask: np.ndarray,
+    voxel_size_mm: float = 0.1,
+    area_method: str = "voxel",
+) -> float:
+    """
+    Compute global smooth-to-voxel interior wetted-area scaling factor ``A_smooth / A_voxel``.
+
+    Returns ``1.0`` whenever ``area_method == 'voxel'`` or when the geometry has
+    zero interior solid-fluid faces. Otherwise computes the ratio of interior
+    smooth wetted area to raw 6-connected interior voxel face area and clamps
+    the result to ``(0.0, 1.0]`` so staircase correction never inflates
+    convective conductance above the raw voxel face area.
+
+    Args:
+        fluid_mask: Boolean array (True=fluid, False=solid)
+        voxel_size_mm: Physical size of each voxel in mm
+        area_method: Interior wetted-area estimator in
+            ``{'voxel', 'marching_cubes', 'smooth', 'cauchy_crofton'}``.
+
+    Returns:
+        Finite scaling factor in ``(0.0, 1.0]``.
+    """
+    method = str(area_method).strip().lower()
+    if method not in VALID_AREA_METHODS:
+        raise ValueError(
+            f"Unsupported area_method: {area_method!r}. Expected one of {VALID_AREA_METHODS}."
+        )
+    if method == "voxel":
+        return 1.0
+
+    dx = float(voxel_size_mm) / 1000.0
+    a_interior, a_voxel_interior, n_interior_faces = _compute_interior_wetted_areas(
+        fluid_mask, dx, method
+    )
+    return _interfacial_area_scale_from_areas(
+        a_interior, a_voxel_interior, n_interior_faces, method
+    )
+
+
+def _compute_hydraulic_diameter_from_interior_area(
+    fluid_mask: np.ndarray,
+    dx: float,
+    a_interior: float,
+    include_outer_walls: bool = True,
+) -> float:
+    """Compute hydraulic diameter D_h = 4 * V_fluid / A_wetted from precomputed a_interior."""
+    mask = np.asarray(fluid_mask, dtype=bool)
+    n_fluid = int(np.sum(mask))
+    if n_fluid == 0:
+        return dx
+
+    a_outer = 0.0
+    if include_outer_walls:
+        # Count exterior fluid faces on the four lateral duct walls (x=0, x=-1, y=0, y=-1).
+        # Inlet (z=0) and outlet (z=-1) are open flow boundaries and are not counted.
+        outer_x = int(np.sum(mask[0, :, :])) + int(np.sum(mask[-1, :, :]))
+        outer_y = int(np.sum(mask[:, 0, :])) + int(np.sum(mask[:, -1, :]))
+        a_outer = float(outer_x + outer_y) * (dx ** 2)
+
+    a_wetted = a_interior + a_outer
+    if a_wetted > 0.0:
+        v_fluid = n_fluid * (dx ** 3)
+        return float(4.0 * v_fluid / a_wetted)
+
+    # Fallback when wetted area == 0 (e.g., all-fluid duct with include_outer_walls=False)
+    nx, ny, _ = mask.shape
+    lx = nx * dx
+    ly = ny * dx
+    return float(2.0 * lx * ly / (lx + ly))
+
+
 def compute_hydraulic_diameter(
     fluid_mask: np.ndarray,
     voxel_size_mm: float = 0.1,
@@ -460,44 +594,13 @@ def compute_hydraulic_diameter(
 
     fluid_mask = np.asarray(fluid_mask, dtype=bool)
     dx = voxel_size_mm / 1000.0
-    n_fluid = int(np.sum(fluid_mask))
-
-    if n_fluid == 0:
+    if int(np.sum(fluid_mask)) == 0:
         return dx
 
-    # Count 6-connected interior fluid-solid interface faces
-    faces_x = int(np.sum(fluid_mask[:-1, :, :] != fluid_mask[1:, :, :])) if fluid_mask.shape[0] > 1 else 0
-    faces_y = int(np.sum(fluid_mask[:, :-1, :] != fluid_mask[:, 1:, :])) if fluid_mask.shape[1] > 1 else 0
-    faces_z = int(np.sum(fluid_mask[:, :, :-1] != fluid_mask[:, :, 1:])) if fluid_mask.shape[2] > 1 else 0
-    n_interior_faces = faces_x + faces_y + faces_z
-
-    if method == "voxel":
-        a_interior = float(n_interior_faces) * (dx ** 2)
-    elif method == "cauchy_crofton":
-        a_interior = (2.0 / 3.0) * float(n_interior_faces) * (dx ** 2)
-    else:
-        a_interior = _compute_smooth_interior_wetted_area(
-            fluid_mask, dx, n_interior_faces
-        )
-
-    a_outer = 0.0
-    if include_outer_walls:
-        # Count exterior fluid faces on the four lateral duct walls (x=0, x=-1, y=0, y=-1).
-        # Inlet (z=0) and outlet (z=-1) are open flow boundaries and are not counted.
-        outer_x = int(np.sum(fluid_mask[0, :, :])) + int(np.sum(fluid_mask[-1, :, :]))
-        outer_y = int(np.sum(fluid_mask[:, 0, :])) + int(np.sum(fluid_mask[:, -1, :]))
-        a_outer = float(outer_x + outer_y) * (dx ** 2)
-
-    a_wetted = a_interior + a_outer
-    if a_wetted > 0.0:
-        v_fluid = n_fluid * (dx ** 3)
-        return float(4.0 * v_fluid / a_wetted)
-
-    # Fallback when wetted area == 0 (e.g., all-fluid duct with include_outer_walls=False)
-    nx, ny, _ = fluid_mask.shape
-    lx = nx * dx
-    ly = ny * dx
-    return float(2.0 * lx * ly / (lx + ly))
+    a_interior, _, _ = _compute_interior_wetted_areas(fluid_mask, dx, method)
+    return _compute_hydraulic_diameter_from_interior_area(
+        fluid_mask, dx, a_interior, include_outer_walls=include_outer_walls
+    )
 
 
 def compute_calibrated_fluid_permeability(
@@ -561,6 +664,7 @@ def setup_simulation_grid(
         - hydraulic_diameter_m: Candidate hydraulic diameter in meters
         - k_fluid_m2: Calibrated laminar Darcy permeability (2 * D_h^2 / Po) in m^2
         - area_method: Wetted-area method used for D_h
+        - interfacial_area_scale: Ratio of interior smooth wetted area to interior voxel face area in (0, 1]
         - poiseuille_number: Darcy Poiseuille number used for laminar scaling
     """
     # Fluid mask (1=fluid in volume array)
@@ -590,11 +694,16 @@ def setup_simulation_grid(
         inferred_po if poiseuille_number is None else poiseuille_number
     )
 
-    # Hydraulic diameter and calibrated Darcy permeability
-    d_h = compute_hydraulic_diameter(
-        fluid_mask,
-        voxel_size_mm=voxel_size_mm,
-        area_method=resolved_area_method,
+    # Hydraulic diameter, smooth-to-voxel area scale, and calibrated Darcy permeability
+    dx = voxel_size_mm / 1000.0
+    a_interior, a_voxel_interior, n_interior_faces = _compute_interior_wetted_areas(
+        fluid_mask, dx, resolved_area_method
+    )
+    d_h = _compute_hydraulic_diameter_from_interior_area(
+        fluid_mask, dx, a_interior, include_outer_walls=True
+    )
+    interfacial_area_scale = _interfacial_area_scale_from_areas(
+        a_interior, a_voxel_interior, n_interior_faces, resolved_area_method
     )
     k_fluid = float(2.0 * (d_h ** 2) / resolved_po)
     
@@ -607,6 +716,7 @@ def setup_simulation_grid(
         'hydraulic_diameter_m': d_h,
         'k_fluid_m2': k_fluid,
         'area_method': resolved_area_method,
+        'interfacial_area_scale': interfacial_area_scale,
         'poiseuille_number': resolved_po,
     }
 

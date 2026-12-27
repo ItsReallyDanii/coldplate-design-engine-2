@@ -53,6 +53,7 @@ def create_provenance_record(
                 'hydraulic_diameter_m': grid.get('hydraulic_diameter_m'),
                 'k_fluid_m2': grid.get('k_fluid_m2'),
                 'area_method': grid.get('area_method'),
+                'interfacial_area_scale': grid.get('interfacial_area_scale'),
                 'poiseuille_number': grid.get('poiseuille_number')
             },
             'boundary_conditions': boundary_conditions,

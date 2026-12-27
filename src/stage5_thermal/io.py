@@ -88,6 +88,7 @@ def save_candidate_results(
         'baseplate_thickness_mm': thermal_result.get('baseplate_thickness_mm', 0.0),
         'allow_fluid_on_heated_face': thermal_result.get('allow_fluid_on_heated_face', False),
         'boundary_warning': thermal_result.get('boundary_warning'),
+        'interfacial_area_scale': thermal_result.get('interfacial_area_scale', 1.0),
     }
     
     solver_path = os.path.join(cand_dir, 'solver_info.json')
@@ -151,6 +152,7 @@ def save_stage5_summary(
             'T_out_c': coupling_diag.get('T_out_c'),
             'energy_balance_error_pct': coupling_diag.get('energy_balance_error_pct'),
             'h_clamped_fraction': coupling_diag.get('h_clamped_fraction'),
+            'interfacial_area_scale': result.get('thermal_result', {}).get('interfacial_area_scale', 1.0),
         }
         if isinstance(result.get('hotspot_evaluation'), dict):
             hs = result['hotspot_evaluation']

@@ -4,9 +4,12 @@ Flow-thermal coupling for Stage 5.
 Couples Stage 4 flow field with thermal solver through convective heat transfer.
 """
 
+import logging
 import numpy as np
 from typing import Dict, Any, Optional, Tuple
 from . import boundary_conditions as bc_module
+
+logger = logging.getLogger(__name__)
 
 
 def prepare_thermal_conductivity_field(
@@ -134,14 +137,80 @@ def _strip_baseplate_bc_keys(boundary_conditions: Optional[Dict[str, Any]]) -> D
     return bc_copy
 
 
-def _prepare_coupled_thermal_fields(
+def resolve_interfacial_area_scale(candidate: Dict[str, Any]) -> float:
+    """
+    Resolve global smooth-to-voxel interfacial area scaling factor on the
+    unpadded core geometry before any solid baseplate prepending.
+
+    Returns ``1.0`` whenever ``area_method == 'voxel'`` or when the unpadded
+    core geometry has zero interior solid-fluid faces. When Stage 4 provenance
+    omits ``interfacial_area_scale``, falls back to ``infer_geometry_calibration``
+    and ``compute_interfacial_area_scale`` (which uses
+    ``_compute_smooth_interior_wetted_area``) and logs the applied factor.
+    """
+    from stage4_sim import mesh_or_grid
+
+    volume = candidate['geometry']
+    fluid_mask = np.asarray(volume, dtype=bool)
+    grid_info = candidate.get('grid_info') or {}
+    voxel_size_mm = float(grid_info.get('voxel_size_mm', 0.1))
+
+    provenance = candidate.get('provenance') or {}
+    sim_grid = (
+        (provenance.get('simulation') or {}).get('grid') or {}
+        if isinstance(provenance, dict)
+        else {}
+    )
+    stage3_metadata = (
+        (provenance.get('stage3_source') or {}).get('metadata')
+        if isinstance(provenance, dict)
+        else None
+    )
+
+    raw_area_method = grid_info.get('area_method')
+    if not (isinstance(raw_area_method, str) and raw_area_method.strip()):
+        raw_area_method = sim_grid.get('area_method')
+    if isinstance(raw_area_method, str) and raw_area_method.strip():
+        area_method = raw_area_method.strip().lower()
+    else:
+        area_method, _ = mesh_or_grid.infer_geometry_calibration(
+            fluid_mask, stage3_metadata
+        )
+
+    if area_method == 'voxel' or mesh_or_grid._count_interior_solid_fluid_faces(fluid_mask) == 0:
+        return 1.0
+
+    raw_scale = grid_info.get('interfacial_area_scale')
+    if not _is_valid_positive_finite(raw_scale):
+        raw_scale = sim_grid.get('interfacial_area_scale')
+
+    if _is_valid_positive_finite(raw_scale):
+        return float(min(float(raw_scale), 1.0))
+
+    scale = mesh_or_grid.compute_interfacial_area_scale(
+        fluid_mask,
+        voxel_size_mm=voxel_size_mm,
+        area_method=area_method,
+    )
+    logger.info(
+        "Stage 5 coupling resolved fallback interfacial_area_scale=%.6f for candidate '%s' "
+        "(area_method='%s')",
+        scale,
+        candidate.get('candidate_id', '<unknown>'),
+        area_method,
+    )
+    return float(scale)
+
+
+def _prepare_coupled_thermal_inputs(
     candidate: Dict[str, Any],
     boundary_conditions: Dict[str, Any],
-) -> Tuple[np.ndarray, Dict[str, np.ndarray], float, np.ndarray, Optional[np.ndarray]]:
+) -> Tuple[np.ndarray, Dict[str, np.ndarray], float, np.ndarray, Optional[np.ndarray], float]:
     """
-    Extract candidate geometry/velocity fields, construct conductivity and
-    optional flow-informed convective coefficient fields on the core fluid mask,
-    and optionally prepend uniform solid baseplate layers on heated_face.
+    Extract candidate geometry/velocity fields, construct conductivity,
+    optional flow-informed convective coefficient fields, and
+    ``interfacial_area_scale`` on the unpadded core fluid mask, and optionally
+    prepend uniform solid baseplate layers on heated_face.
     """
     from . import solver as thermal_solver
 
@@ -176,6 +245,10 @@ def _prepare_coupled_thermal_fields(
         else None
     )
 
+    # Resolve smooth-to-voxel interfacial area scaling on unpadded core geometry
+    # before any solid baseplate layers are prepended.
+    interfacial_area_scale = resolve_interfacial_area_scale(candidate)
+
     k_solid = boundary_conditions.get('k_solid_w_m_k', 200.0)
     k_fluid = boundary_conditions.get('k_fluid_w_m_k', 0.6)
     k_field = prepare_thermal_conductivity_field(volume, k_solid, k_fluid)
@@ -203,6 +276,21 @@ def _prepare_coupled_thermal_fields(
         boundary_conditions=boundary_conditions,
     )
 
+    return volume, velocity, voxel_size_mm, k_field, h_field, interfacial_area_scale
+
+
+def _prepare_coupled_thermal_fields(
+    candidate: Dict[str, Any],
+    boundary_conditions: Dict[str, Any],
+) -> Tuple[np.ndarray, Dict[str, np.ndarray], float, np.ndarray, Optional[np.ndarray]]:
+    """
+    Extract candidate geometry/velocity fields, construct conductivity and
+    optional flow-informed convective coefficient fields on the core fluid mask,
+    and optionally prepend uniform solid baseplate layers on heated_face.
+    """
+    volume, velocity, voxel_size_mm, k_field, h_field, _ = _prepare_coupled_thermal_inputs(
+        candidate, boundary_conditions
+    )
     return volume, velocity, voxel_size_mm, k_field, h_field
 
 
@@ -234,11 +322,11 @@ def run_coupled_thermal_simulation(
     bp_voxels = thermal_solver.resolve_baseplate_voxels(boundary_conditions, voxel_size_mm_in)
     bp_thickness_mm = float(bp_voxels * float(voxel_size_mm_in))
 
-    volume, velocity, voxel_size_mm, k_field, h_field = _prepare_coupled_thermal_fields(
-        candidate, boundary_conditions
+    volume, velocity, voxel_size_mm, k_field, h_field, interfacial_area_scale = (
+        _prepare_coupled_thermal_inputs(candidate, boundary_conditions)
     )
 
-    # Baseplate layers (if any) were already prepended by _prepare_coupled_thermal_fields
+    # Baseplate layers (if any) were already prepended by _prepare_coupled_thermal_inputs
     solver_bc = _strip_baseplate_bc_keys(boundary_conditions)
 
     # Solve coupled 3D advection-conduction thermal field
@@ -249,7 +337,8 @@ def run_coupled_thermal_simulation(
         solver_bc,
         h_field,
         solver_params,
-        velocity=velocity
+        velocity=velocity,
+        interfacial_area_scale=interfacial_area_scale,
     )
 
     thermal_result['h_field'] = h_field
@@ -296,9 +385,9 @@ def run_hotspot_suite_evaluation(
     bp_voxels = thermal_solver.resolve_baseplate_voxels(boundary_conditions, voxel_size_mm_in)
     bp_thickness_mm = float(bp_voxels * float(voxel_size_mm_in))
 
-    # Prepare geometry, velocity, k_field, and h_field once for all maps
-    volume, velocity, voxel_size_mm, k_field, h_field = _prepare_coupled_thermal_fields(
-        candidate, boundary_conditions
+    # Prepare geometry, velocity, k_field, h_field, and interfacial_area_scale once for all maps
+    volume, velocity, voxel_size_mm, k_field, h_field, interfacial_area_scale = (
+        _prepare_coupled_thermal_inputs(candidate, boundary_conditions)
     )
     heated_face = (boundary_conditions or {}).get('heated_face', 'x_min')
     _, face_shape = thermal_solver._get_heated_face_slice(volume.shape, heated_face)
@@ -342,6 +431,7 @@ def run_hotspot_suite_evaluation(
         convective_coefficient=h_field,
         solver_params=solver_params,
         velocity=velocity,
+        interfacial_area_scale=interfacial_area_scale,
     )
 
     split_summaries: Dict[str, Any] = {}
@@ -397,5 +487,6 @@ def run_hotspot_suite_evaluation(
         'baseplate_thickness_mm': bp_thickness_mm,
         'allow_fluid_on_heated_face': allow_fluid,
         'boundary_warning': boundary_warning,
+        'interfacial_area_scale': float(interfacial_area_scale),
         'splits': split_summaries,
     }

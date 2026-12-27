@@ -50,6 +50,7 @@ def create_stage5_provenance(
             'baseplate_thickness_mm': thermal_result.get('baseplate_thickness_mm', 0.0),
             'allow_fluid_on_heated_face': thermal_result.get('allow_fluid_on_heated_face', False),
             'boundary_warning': thermal_result.get('boundary_warning'),
+            'interfacial_area_scale': thermal_result.get('interfacial_area_scale', 1.0),
         },
         'boundary_conditions': boundary_conditions,
         'solver_params': solver_params,
@@ -65,6 +66,7 @@ def create_stage5_provenance(
             'baseplate_thickness_mm': hotspot_evaluation.get('baseplate_thickness_mm', 0.0),
             'allow_fluid_on_heated_face': hotspot_evaluation.get('allow_fluid_on_heated_face', False),
             'boundary_warning': hotspot_evaluation.get('boundary_warning'),
+            'interfacial_area_scale': hotspot_evaluation.get('interfacial_area_scale', 1.0),
             'splits': {
                 split_name: {
                     'W_c': split_data.get('W_c'),
