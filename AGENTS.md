@@ -61,7 +61,12 @@ Verify local Azure deploy workflow gating and print required `production` enviro
 ./scripts/sync_main_ruleset.sh --check --allow-unverified-auto-merge
 ```
 
-- `Ruleset Drift Audit` (`.github/workflows/ruleset-drift-audit.yml`) runs automatically on `pull_request` targeting `main` (running `--check-local`) and on `push` to `main` (running `--check --allow-unverified-auto-merge`) when `.github/rulesets/main.json`, `.github/workflows/ci.yml`, `.github/workflows/ruleset-drift-audit.yml`, or `scripts/sync_main_ruleset.sh` changes, in addition to its daily `schedule` and manual `workflow_dispatch` triggers.
+- `Ruleset Drift Audit` (`.github/workflows/ruleset-drift-audit.yml`) runs the read-only `audit-main-ruleset` job (`permissions: contents: read`, `GH_TOKEN: ${{ github.token }}`) automatically on `pull_request` targeting `main` (`--check-local`) and on `push` to `main` (`--check --allow-unverified-auto-merge`) when `.github/rulesets/main.json`, `.github/workflows/ci.yml`, `.github/workflows/ruleset-drift-audit.yml`, or `scripts/sync_main_ruleset.sh` changes, as well as on its daily `schedule` and default manual `workflow_dispatch` (`apply_ruleset=false`) triggers.
+- Maintainers can also apply `.github/rulesets/main.json` and enable `allow_auto_merge=true` without local admin CLI setup via the gated `workflow_dispatch` apply path (`apply_ruleset=true`). This runs the separate `apply-main-ruleset` job, which is guarded by the approval-protected `ruleset-admin` GitHub environment (recommended: required reviewer approval and deployment branch policy limited to `main`) and uses the `RULESET_ADMIN_TOKEN` environment secret (a least-privilege GitHub App installation token or fine-grained PAT scoped strictly to repository Administration read/write on the target repositories) to run `./scripts/sync_main_ruleset.sh --apply --repo "${GITHUB_REPOSITORY}"` and verify `allow_auto_merge=true`:
+
+```bash
+gh workflow run ruleset-drift-audit.yml --ref main -f apply_ruleset=true
+```
 
 ## Azure Deployment and Production Environment
 
