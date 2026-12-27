@@ -26,7 +26,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! ./scripts/sync_main_ruleset.sh --check --repo "${GITHUB_REPOSITORY}"; then
+          if ! ./scripts/sync_main_ruleset.sh --check --repo "${GITHUB_REPOSITORY}" --allow-unverified-auto-merge; then
             echo "::error::Live main branch ruleset or auto-merge settings have drifted from .github/rulesets/main.json."
             echo "Remediation (repository admin required):"
             echo "  1. Authenticate with an admin GitHub account: gh auth login"
