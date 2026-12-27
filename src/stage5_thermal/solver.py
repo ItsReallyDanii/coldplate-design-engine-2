@@ -24,7 +24,8 @@ import time
 def compute_conservative_face_velocities(
     volume: np.ndarray,
     velocity: Dict[str, np.ndarray],
-    tol: float = 1e-10
+    tol: float = 1e-10,
+    direct_threshold: int = 2000,
 ) -> Dict[str, Any]:
     """
     Construct discretely mass-conserving face velocities on fluid voxels.
@@ -39,6 +40,7 @@ def compute_conservative_face_velocities(
         volume: 3D boolean array (True=fluid, False=solid), shape (nx, ny, nz)
         velocity: Dictionary with 'vx', 'vy', 'vz' arrays of shape (nx, ny, nz)
         tol: Projection solver tolerance
+        direct_threshold: Maximum active fluid voxel count routed to direct SuperLU solve
 
     Returns:
         Dictionary containing:
@@ -148,7 +150,7 @@ def compute_conservative_face_velocities(
         ).tocsr()
         rhs_phi = -div0[active]
 
-        if n_active <= 25000:
+        if n_active <= direct_threshold:
             phi_active = splinalg.spsolve(L, rhs_phi)
         else:
             inv_diag = np.where(diag > 1e-30, 1.0 / diag, 1.0)
