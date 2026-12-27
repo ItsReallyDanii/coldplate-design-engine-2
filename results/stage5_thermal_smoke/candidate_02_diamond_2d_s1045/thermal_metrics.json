@@ -1,46 +1,46 @@
 {
   "thermal_simulated_quantities": {
     "temperature_statistics": {
-      "T_mean_c": 33.290073334654416,
-      "T_max_c": 50.20640301607155,
-      "T_min_c": 25.00000000000113,
-      "T_std_c": 9.307083883126756,
-      "T_range_c": 25.206403016070418,
-      "T_solid_mean_c": 39.15444269932252,
-      "T_solid_max_c": 50.20640301607155,
-      "T_solid_min_c": 25.000000030593792,
-      "T_fluid_mean_c": 25.12904511566189,
-      "T_fluid_max_c": 27.48997970494912,
-      "T_fluid_min_c": 25.00000000000113,
+      "T_mean_c": 37.46418548395739,
+      "T_max_c": 57.776964455219506,
+      "T_min_c": 25.000000000000014,
+      "T_std_c": 12.38186148631672,
+      "T_range_c": 32.77696445521949,
+      "T_solid_mean_c": 46.30429333807407,
+      "T_solid_max_c": 57.776964455219506,
+      "T_solid_min_c": 25.00000000641293,
+      "T_fluid_mean_c": 25.162032401472132,
+      "T_fluid_max_c": 36.00691939704266,
+      "T_fluid_min_c": 25.000000000000014,
       "label": "SIMULATED",
       "method": "thermal_field_statistics",
-      "T_out_c": 25.22810348494474
+      "T_out_c": 25.216113315410155
     },
     "thermal_resistance": {
-      "thermal_resistance_k_w": 1.5754001885044717,
-      "delta_T_max_c": 25.206403016071548,
+      "thermal_resistance_k_w": 2.048560278451219,
+      "delta_T_max_c": 32.776964455219506,
       "heat_input_w": 16.0,
       "label": "SIMULATED",
       "method": "thermal_resistance_calculation"
     },
     "uniformity": {
-      "coefficient_of_variation": 0.2084273732044325,
-      "temperature_spread_c": 25.206402985477755,
+      "coefficient_of_variation": 0.18873448081946545,
+      "temperature_spread_c": 32.77696444880658,
       "label": "SIMULATED",
       "method": "temperature_uniformity_analysis"
     },
     "coupling_diagnostics": {
       "T_in_c": 25.0,
-      "T_out_c": 25.22810348494474,
-      "bulk_temp_rise_c": 0.22810348494473942,
-      "flow_rate_m3_s": 1.665377574138056e-05,
-      "inlet_flow_rate_m3_s": 1.665377574138056e-05,
+      "T_out_c": 25.216113315410155,
+      "bulk_temp_rise_c": 0.21611331541015488,
+      "flow_rate_m3_s": 1.771176603270704e-05,
+      "inlet_flow_rate_m3_s": 1.771176603270704e-05,
       "Q_input_w": 16.0,
-      "Q_advected_w": 15.999064161706324,
-      "energy_balance_error_pct": 0.005848989335477395,
+      "Q_advected_w": 15.999988642626636,
+      "energy_balance_error_pct": 7.098358352219947e-05,
       "h_clamped_fraction": 0.0,
-      "h_mean_w_m2_k": 19229.376374059906,
-      "h_max_w_m2_k": 44103.53787695687,
+      "h_mean_w_m2_k": 16808.826222162985,
+      "h_max_w_m2_k": 42408.28814696167,
       "label": "SIMULATED",
       "method": "coupled_advection_conduction_audit"
     }
@@ -51,46 +51,49 @@
       "inlet_pressure_pa": 102325.0,
       "outlet_pressure_pa": 101325.0,
       "label": "FLOW_SIMULATED",
-      "method": "pressure_poisson_solver"
+      "method": "pressure_poisson_solver",
+      "max_pressure_drop_pa": null,
+      "exceeds_max_pressure_drop": false,
+      "pressure_cap_feasible": true
     },
     "flow_rate": {
-      "flow_rate_m3_s": 1.796820325200651e-05,
-      "flow_rate_lpm": 1.0780921951203908,
+      "flow_rate_m3_s": 1.771176603270704e-05,
+      "flow_rate_lpm": 1.0627059619624226,
       "label": "FLOW_SIMULATED",
       "method": "velocity_integration"
     },
     "velocity_statistics": {
-      "v_mean_m_s": 3.2663670446904223,
-      "v_max_m_s": 9.141651308732495,
-      "v_min_m_s": 1.6238251094665808e-06,
-      "v_std_m_s": 1.0765574150034718,
-      "vz_mean_m_s": 2.685796964652561,
+      "v_mean_m_s": 3.2212286983030407,
+      "v_max_m_s": 9.02059277834758,
+      "v_min_m_s": 1.584314260504072e-06,
+      "v_std_m_s": 1.0574673979907536,
+      "vz_mean_m_s": 2.647444312491087,
       "label": "FLOW_SIMULATED",
       "method": "velocity_field_statistics"
     },
     "flow_uniformity": {
-      "coefficient_of_variation": 0.3633190317739378,
-      "maldistribution_factor": 2.8800941625639878,
+      "coefficient_of_variation": 0.36197686072324625,
+      "maldistribution_factor": 2.8792459682839064,
       "label": "FLOW_SIMULATED",
       "method": "velocity_distribution_analysis"
     },
     "hydraulic_resistance": {
-      "hydraulic_resistance_pa_s_m3": 55653867.33302507,
+      "hydraulic_resistance_pa_s_m3": 56459643.727981284,
       "label": "FLOW_SIMULATED",
       "method": "resistance_from_dp_and_q"
     },
     "pumping_power": {
-      "pumping_power_w": 0.01796820325200651,
+      "pumping_power_w": 0.017711766032707042,
       "pressure_drop_pa": 1000.0,
-      "flow_rate_m3_s": 1.796820325200651e-05,
+      "flow_rate_m3_s": 1.771176603270704e-05,
       "label": "FLOW_SIMULATED",
       "method": "dp_times_q"
     },
     "friction_diagnostics": {
-      "re_mean": 4325.266092356705,
-      "re_p95": 6590.2798388876245,
-      "re_max": 12105.214721071388,
-      "f_eff_over_f_lam": 2.5460514146904294,
+      "re_mean": 4169.34074755281,
+      "re_p95": 6347.821720035808,
+      "re_max": 11675.64571173052,
+      "f_eff_over_f_lam": 2.460506753974688,
       "flow_regime": "turbulent",
       "bulk_flow_regime": "turbulent",
       "peak_flow_regime": "turbulent",
@@ -98,8 +101,8 @@
       "poiseuille_number": 64.0,
       "friction_model": "turbulent_dw",
       "k_minor": 0.0,
-      "outer_iterations": 13,
-      "outer_residual": 0.0005033467661180316,
+      "outer_iterations": 9,
+      "outer_residual": 0.0004367492705988799,
       "label": "FLOW_SIMULATED",
       "method": "darcy_weisbach_reynolds_diagnostics"
     }
@@ -113,10 +116,13 @@
   },
   "solver_info": {
     "thermal_converged": true,
-    "thermal_solve_time_s": 0.06836915016174316,
-    "thermal_residual": 16403403.267188393,
+    "thermal_solve_time_s": 0.08226275444030762,
+    "thermal_residual": 4767174.002194157,
     "thermal_solver": "bicgstab_jacobi",
     "flow_converged": true,
+    "max_pressure_drop_pa": null,
+    "exceeds_max_pressure_drop": false,
+    "pressure_cap_feasible": true,
     "heated_face_fluid_frac": 0.0,
     "existing_baseplate_voxels": 5,
     "baseplate_voxels_prepended": 0,
@@ -125,6 +131,7 @@
     "total_package_height_mm": 4.0,
     "envelope_mode": "internal_carved",
     "allow_fluid_on_heated_face": false,
-    "boundary_warning": null
+    "boundary_warning": null,
+    "interfacial_area_scale": 0.5715767423152598
   }
 }
