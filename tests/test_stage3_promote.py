@@ -347,6 +347,38 @@ class TestCandidatePromotion:
         assert volume.shape == (30, 30, 30)
         assert metadata['candidate_rank'] == 1
         assert metadata['candidate_family'] == 'diamond_2d'
+
+    def test_promote_manifold_straight_channel_candidate(self):
+        """Test promoting a manifold_straight_channel candidate with envelope kwargs."""
+        candidate = {
+            'rank': 1,
+            'family': 'manifold_straight_channel',
+            'seed': 42,
+            'total_score': 1500.0,
+            'params': {
+                'num_channels': 20,
+                'channel_width_fraction': 0.5,
+            }
+        }
+
+        volume, metadata, error = promote.promote_candidate_to_3d(
+            candidate,
+            height_mm=4.0,
+            resolution=40,
+            baseplate_thickness_mm=1.0,
+            top_cap_thickness_mm=1.0,
+        )
+
+        assert error is None
+        assert volume is not None
+        assert volume.shape == (40, 40, 40)
+        assert metadata['type'] == '3d_manifold_straight_channel'
+        assert metadata['candidate_family'] == 'manifold_straight_channel'
+        assert metadata['baseplate_voxels'] == 10
+        assert metadata['top_cap_voxels'] == 10
+        assert np.all(volume[:10, :, :] == 0)
+        assert np.all(volume[30:, :, :] == 0)
+        assert np.any(volume[10:30, :, :] == 1)
     
     def test_promote_unsupported_family(self):
         """Test promoting unsupported family fails cleanly."""
@@ -372,9 +404,11 @@ class TestCandidatePromotion:
         assert 'gyroid_2d' in status
         assert 'primitive_2d' in status
         assert 'straight_channel' in status
+        assert 'manifold_straight_channel' in status
         
         assert status['diamond_2d']['supported'] is True
         assert status['diamond_2d']['method'] == '3d_implicit_tpms'
+        assert status['manifold_straight_channel']['supported'] is True
     
     def test_deterministic_promotion(self):
         """Test that promotion is deterministic."""

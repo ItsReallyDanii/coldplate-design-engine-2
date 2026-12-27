@@ -277,6 +277,38 @@ class TestStraightChannelAxis:
         _check_inlet_outlet(vol, "manifold_straight_ch_20")
         _check_flow_connectivity(vol, "manifold_straight_ch_20")
 
+    def test_manifold_straight_channel_forwards_baseplate_and_top_cap_envelope_kwargs(self):
+        from stage3_geometry.channels3d import generate_manifold_straight_channel_3d
+
+        params = {"num_channels": 20, "channel_width_fraction": 0.5}
+        vol_m, meta_m = generate_manifold_straight_channel_3d(
+            params=params,
+            height_mm=4.0,
+            resolution=40,
+            baseplate_thickness_mm=1.0,
+            top_cap_thickness_mm=1.0,
+            voxel_size_mm=0.1,
+        )
+        vol_s, meta_s = generate_straight_channel_3d(
+            params={**params, "manifold_zones": 2, "manifold_plenum_fraction": 0.10},
+            height_mm=4.0,
+            resolution=40,
+            baseplate_thickness_mm=1.0,
+            top_cap_thickness_mm=1.0,
+            voxel_size_mm=0.1,
+        )
+        assert np.array_equal(vol_m, vol_s)
+        assert meta_m["type"] == "3d_manifold_straight_channel"
+        assert meta_m["baseplate_voxels"] == 10
+        assert meta_m["top_cap_voxels"] == 10
+        assert meta_m["baseplate_voxels"] == meta_s["baseplate_voxels"]
+        assert meta_m["top_cap_voxels"] == meta_s["top_cap_voxels"]
+        assert np.all(vol_m[:10, :, :] == 0)
+        assert np.all(vol_m[30:, :, :] == 0)
+        assert np.any(vol_m[10:30, :, :] == 1)
+        _check_inlet_outlet(vol_m, "manifold_straight_ch_20_env")
+        _check_flow_connectivity(vol_m, "manifold_straight_ch_20_env")
+
 
 # ---------------------------------------------------------------------------
 # Serpentine channel tests (axis alignment -- no bug, but verify)

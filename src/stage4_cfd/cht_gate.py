@@ -74,24 +74,155 @@ PRIOR_MEASURED_TPMS_DRAG_RATIOS: Dict[str, Dict[str, Any]] = {
     },
 }
 
-# Supported CHT gate candidate geometries (straight-channel baselines, finer-pitch &
-# manifold-fed straight channels, and uniform TPMS families)
-SUPPORTED_CHT_CANDIDATES: Tuple[str, ...] = (
-    "straight_ch_10_d50",
-    "straight_ch_12_d50",
-    "straight_ch_16_d50",
-    "straight_ch_20_d50",
-    "straight_ch_24_d50",
-    "straight_ch_28_d50",
-    "straight_ch_32_d50",
-    "manifold_straight_ch_16_d50",
-    "manifold_straight_ch_20_d50",
-    "manifold_straight_ch_24_d50",
-    "primitive_p4_t00",
-    "gyroid_p3_t00",
-    "diamond_p3_t00",
-    "diamond_p4_t00",
-)
+# Canonical metadata registry for all supported CHT gate candidate geometries
+# (straight-channel baselines, finer-pitch & manifold-fed straight channels, and
+# uniform TPMS families). Shared by cht_gate and openfoam_protocol as the single
+# source of truth for geometry parameters and calibrated reference Re at 0.15 W.
+CHT_CANDIDATE_REGISTRY: Dict[str, Dict[str, Any]] = {
+    "straight_ch_10_d50": {
+        "family": "straight_channel",
+        "n_channels": 10,
+        "duty_cycle": 0.5,
+        "is_manifold": False,
+        "manifold_zones": 1,
+        "periods_xy": None,
+        "periods_z": None,
+        "reference_re_at_0p15w": 4713.0,
+    },
+    "straight_ch_12_d50": {
+        "family": "straight_channel",
+        "n_channels": 12,
+        "duty_cycle": 0.5,
+        "is_manifold": False,
+        "manifold_zones": 1,
+        "periods_xy": None,
+        "periods_z": None,
+        "reference_re_at_0p15w": 3800.0,
+    },
+    "straight_ch_16_d50": {
+        "family": "straight_channel",
+        "n_channels": 16,
+        "duty_cycle": 0.5,
+        "is_manifold": False,
+        "manifold_zones": 1,
+        "periods_xy": None,
+        "periods_z": None,
+        "reference_re_at_0p15w": 2800.0,
+    },
+    "straight_ch_20_d50": {
+        "family": "straight_channel",
+        "n_channels": 20,
+        "duty_cycle": 0.5,
+        "is_manifold": False,
+        "manifold_zones": 1,
+        "periods_xy": None,
+        "periods_z": None,
+        "reference_re_at_0p15w": 2197.0,
+    },
+    "straight_ch_24_d50": {
+        "family": "straight_channel",
+        "n_channels": 24,
+        "duty_cycle": 0.5,
+        "is_manifold": False,
+        "manifold_zones": 1,
+        "periods_xy": None,
+        "periods_z": None,
+        "reference_re_at_0p15w": 1780.0,
+    },
+    "straight_ch_28_d50": {
+        "family": "straight_channel",
+        "n_channels": 28,
+        "duty_cycle": 0.5,
+        "is_manifold": False,
+        "manifold_zones": 1,
+        "periods_xy": None,
+        "periods_z": None,
+        "reference_re_at_0p15w": 1490.0,
+    },
+    "straight_ch_32_d50": {
+        "family": "straight_channel",
+        "n_channels": 32,
+        "duty_cycle": 0.5,
+        "is_manifold": False,
+        "manifold_zones": 1,
+        "periods_xy": None,
+        "periods_z": None,
+        "reference_re_at_0p15w": 1280.0,
+    },
+    "manifold_straight_ch_16_d50": {
+        "family": "manifold_straight_channel",
+        "n_channels": 16,
+        "duty_cycle": 0.5,
+        "is_manifold": True,
+        "manifold_zones": 2,
+        "periods_xy": None,
+        "periods_z": None,
+        "reference_re_at_0p15w": 3300.0,
+    },
+    "manifold_straight_ch_20_d50": {
+        "family": "manifold_straight_channel",
+        "n_channels": 20,
+        "duty_cycle": 0.5,
+        "is_manifold": True,
+        "manifold_zones": 2,
+        "periods_xy": None,
+        "periods_z": None,
+        "reference_re_at_0p15w": 2600.0,
+    },
+    "manifold_straight_ch_24_d50": {
+        "family": "manifold_straight_channel",
+        "n_channels": 24,
+        "duty_cycle": 0.5,
+        "is_manifold": True,
+        "manifold_zones": 2,
+        "periods_xy": None,
+        "periods_z": None,
+        "reference_re_at_0p15w": 2150.0,
+    },
+    "primitive_p4_t00": {
+        "family": "tpms_primitive",
+        "n_channels": None,
+        "duty_cycle": None,
+        "is_manifold": False,
+        "manifold_zones": 1,
+        "periods_xy": 4,
+        "periods_z": 1,
+        "reference_re_at_0p15w": 1480.0,
+    },
+    "gyroid_p3_t00": {
+        "family": "tpms_gyroid",
+        "n_channels": None,
+        "duty_cycle": None,
+        "is_manifold": False,
+        "manifold_zones": 1,
+        "periods_xy": 3,
+        "periods_z": 1,
+        "reference_re_at_0p15w": 1250.0,
+    },
+    "diamond_p3_t00": {
+        "family": "tpms_diamond",
+        "n_channels": None,
+        "duty_cycle": None,
+        "is_manifold": False,
+        "manifold_zones": 1,
+        "periods_xy": 3,
+        "periods_z": 1,
+        "reference_re_at_0p15w": 1047.0,
+    },
+    "diamond_p4_t00": {
+        "family": "tpms_diamond",
+        "n_channels": None,
+        "duty_cycle": None,
+        "is_manifold": False,
+        "manifold_zones": 1,
+        "periods_xy": 4,
+        "periods_z": 1,
+        "reference_re_at_0p15w": 820.0,
+    },
+}
+
+# Supported CHT gate candidate geometries (derived from canonical registry)
+SUPPORTED_CHT_CANDIDATES: Tuple[str, ...] = tuple(CHT_CANDIDATE_REGISTRY.keys())
 
 # Shared (E_Nu, E_f) crossover thresholds for low-power (0.03 W) and mid-power (0.15 W) regimes
 _LOW_MID_POWER_CROSSOVER_THRESHOLDS: Tuple[Dict[str, Any], ...] = (
@@ -572,37 +703,26 @@ def build_matched_power_geometry(
     z_fluid_start = max(1, nz // 4)
     z_fluid_end = max(z_fluid_start + 1, nz - max(1, nz // 4))
 
-    straight_channel_counts = {
-        "straight_ch_10_d50": 10.0,
-        "straight_ch_12_d50": 12.0,
-        "straight_ch_16_d50": 16.0,
-        "straight_ch_20_d50": 20.0,
-        "straight_ch_24_d50": 24.0,
-        "straight_ch_28_d50": 28.0,
-        "straight_ch_32_d50": 32.0,
-    }
-    manifold_channel_specs = {
-        "manifold_straight_ch_16_d50": (16.0, 2),
-        "manifold_straight_ch_20_d50": (20.0, 2),
-        "manifold_straight_ch_24_d50": (24.0, 2),
-    }
+    if candidate_id not in CHT_CANDIDATE_REGISTRY:
+        raise ValueError(
+            f"Unsupported geometry '{candidate_id}'. Expected one of {SUPPORTED_CHT_CANDIDATES}."
+        )
+    spec = CHT_CANDIDATE_REGISTRY[candidate_id]
 
     channel_width_mm: Optional[float] = None
     fin_thickness_mm: Optional[float] = None
     min_feature_mm: Optional[float] = None
     meets_min_feature_size = True
-    manifold_zones = 1
+    manifold_zones = int(spec["manifold_zones"])
 
-    if candidate_id in straight_channel_counts or candidate_id in manifold_channel_specs:
-        is_manifold = candidate_id in manifold_channel_specs
-        if is_manifold:
-            n_channels, manifold_zones = manifold_channel_specs[candidate_id]
-        else:
-            n_channels = straight_channel_counts[candidate_id]
+    if spec["n_channels"] is not None:
+        is_manifold = bool(spec["is_manifold"])
+        n_channels = float(spec["n_channels"])
+        duty_cycle = float(spec["duty_cycle"])
 
         pitch_mm = ly / n_channels
-        channel_width_mm = 0.5 * pitch_mm
-        fin_thickness_mm = 0.5 * pitch_mm
+        channel_width_mm = duty_cycle * pitch_mm
+        fin_thickness_mm = (1.0 - duty_cycle) * pitch_mm
         min_feature_mm = min(channel_width_mm, fin_thickness_mm)
         meets_min_feature_size = bool(min_feature_mm >= MIN_FEATURE_SIZE_MM - 1e-9)
 
@@ -618,7 +738,7 @@ def build_matched_power_geometry(
         else:
             y_coords = (np.arange(ny) + 0.5) * dy
             phase = (y_coords / ly) * n_channels
-            fluid_y = (phase - np.floor(phase)) < 0.5
+            fluid_y = (phase - np.floor(phase)) < duty_cycle
         volume[:, fluid_y, z_fluid_start:z_fluid_end] = 1
 
         if is_manifold:
@@ -635,22 +755,23 @@ def build_matched_power_geometry(
                 volume[x_lo:x_hi, :, z_fluid_start:z_fluid_end] = 1
             # 2-zone manifold halves effective channel flow length with header minor-loss factor
             hydraulic_factor = 0.55
-            family = "manifold_straight_channel"
+            family = str(spec["family"])
         else:
             hydraulic_factor = 1.0
-            family = "straight_channel"
-    elif candidate_id in ("diamond_p3_t00", "diamond_p4_t00", "gyroid_p3_t00", "primitive_p4_t00"):
+            family = str(spec["family"])
+    elif spec["periods_xy"] is not None:
         x = (np.arange(nx) + 0.5) * dx
         y = (np.arange(ny) + 0.5) * dy
         z = (np.arange(z_fluid_end - z_fluid_start) + 0.5) * dz
         xx, yy, zz = np.meshgrid(x, y, z, indexing="ij")
         z_span = (z_fluid_end - z_fluid_start) * dz
-        kz = 2.0 * np.pi * 1.0 / z_span
+        kz = 2.0 * np.pi * float(spec["periods_z"]) / z_span
 
-        if candidate_id in ("diamond_p3_t00", "diamond_p4_t00"):
-            periods = 4.0 if candidate_id == "diamond_p4_t00" else 3.0
-            kx = 2.0 * np.pi * periods / lx
-            ky = 2.0 * np.pi * periods / ly
+        periods = float(spec["periods_xy"])
+        kx = 2.0 * np.pi * periods / lx
+        ky = 2.0 * np.pi * periods / ly
+        family = str(spec["family"])
+        if family == "tpms_diamond":
             phi = (
                 np.sin(kx * xx) * np.sin(ky * yy) * np.sin(kz * zz)
                 + np.sin(kx * xx) * np.cos(ky * yy) * np.cos(kz * zz)
@@ -658,23 +779,16 @@ def build_matched_power_geometry(
                 + np.cos(kx * xx) * np.cos(ky * yy) * np.sin(kz * zz)
             )
             hydraulic_factor = 1.95 if candidate_id == "diamond_p4_t00" else 1.85
-            family = "tpms_diamond"
-        elif candidate_id == "gyroid_p3_t00":
-            kx = 2.0 * np.pi * 3.0 / lx
-            ky = 2.0 * np.pi * 3.0 / ly
+        elif family == "tpms_gyroid":
             phi = (
                 np.sin(kx * xx) * np.cos(ky * yy)
                 + np.sin(ky * yy) * np.cos(kz * zz)
                 + np.sin(kz * zz) * np.cos(kx * xx)
             )
             hydraulic_factor = 1.65
-            family = "tpms_gyroid"
-        else:  # primitive_p4_t00
-            kx = 2.0 * np.pi * 4.0 / lx
-            ky = 2.0 * np.pi * 4.0 / ly
+        else:  # tpms_primitive
             phi = np.cos(kx * xx) + np.cos(ky * yy) + np.cos(kz * zz)
             hydraulic_factor = 1.45
-            family = "tpms_primitive"
 
         volume[:, :, z_fluid_start:z_fluid_end] = (phi > 0.0).astype(np.uint8)
     else:

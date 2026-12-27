@@ -8,6 +8,7 @@ two-grid (coarse vs fine) grid-independence error reporting.
 """
 
 from .cht_gate import (
+    CHT_CANDIDATE_REGISTRY,
     CHT_FALSIFICATION_CANDIDATES,
     CHT_HIGH_POWER_BLOCK_THRESHOLD_W,
     CHT_PRIMARY_CANDIDATES,
@@ -34,11 +35,14 @@ from .openfoam_protocol import (
     build_openfoam_cht_protocol,
     estimate_candidate_reynolds_number,
     generate_openfoam_case_spec,
+    select_openfoam_grid_pair,
     select_turbulence_model,
+    validate_candidate_registry,
     write_openfoam_protocol_manifest,
 )
 
 __all__ = [
+    "CHT_CANDIDATE_REGISTRY",
     "CHT_FALSIFICATION_CANDIDATES",
     "CHT_HIGH_POWER_BLOCK_THRESHOLD_W",
     "CHT_PRIMARY_CANDIDATES",
@@ -61,8 +65,10 @@ __all__ = [
     "get_cht_regime_config",
     "run_matched_power_cht_gate_benchmark",
     "screen_cht_regime",
+    "select_openfoam_grid_pair",
     "select_turbulence_model",
     "solve_matched_power_cht_case",
+    "validate_candidate_registry",
     "validate_external_cht_candidate",
     "write_openfoam_protocol_manifest",
 ]
