@@ -8,6 +8,7 @@ import json
 import argparse
 from typing import Optional, Dict, Any
 
+from common.io import save_json, save_text
 from stage5_thermal import (
     load_cases,
     boundary_conditions as bc_module,
@@ -188,8 +189,7 @@ def run_thermal_validation(
     )
     
     manifest_path = os.path.join(output_dir, 'run_manifest.json')
-    with open(manifest_path, 'w') as f:
-        json.dump(manifest, f, indent=2)
+    save_json(manifest, manifest_path, log_label=None, create_parent=False)
     
     print(f"Results saved to: {output_dir}")
     print()
@@ -307,22 +307,18 @@ def run_two_regime_cli(
     )
 
     report_path = os.path.join(output_dir, "two_regime_decision_report.md")
-    with open(report_path, "w") as f:
-        f.write(report_md)
+    save_text(report_md, report_path, log_label=None, create_parent=False)
 
     darcy_json_path = os.path.join(output_dir, "darcy_two_regime_decision.json")
-    with open(darcy_json_path, "w") as f:
-        json.dump(darcy_decision, f, indent=2)
+    save_json(darcy_decision, darcy_json_path, log_label=None, create_parent=False)
 
     if heuristic_bundle is not None:
         heuristic_json_path = os.path.join(output_dir, "exploratory_heuristic_check.json")
-        with open(heuristic_json_path, "w") as f:
-            json.dump(heuristic_bundle, f, indent=2)
+        save_json(heuristic_bundle, heuristic_json_path, log_label=None, create_parent=False)
 
     if cht_decision is not None:
         cht_json_path = os.path.join(output_dir, "cht_gate_verification.json")
-        with open(cht_json_path, "w") as f:
-            json.dump(cht_decision, f, indent=2)
+        save_json(cht_decision, cht_json_path, log_label=None, create_parent=False)
 
     print(f"=== Two-Regime Selection Complete ===")
     print(f"Darcy Verdict: {darcy_decision['two_regime_verdict']}")

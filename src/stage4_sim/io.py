@@ -2,12 +2,12 @@
 I/O utilities for Stage 4 simulation results.
 """
 
-import json
 import numpy as np
 from pathlib import Path
 from typing import Dict, Any, List
 from datetime import datetime, timezone
 
+from common.io import save_json, save_text
 from common.path_safety import safe_child_dir
 
 
@@ -33,8 +33,7 @@ def save_candidate_results(
     
     # Save metrics as JSON
     metrics_path = candidate_dir / "metrics.json"
-    with open(metrics_path, 'w') as f:
-        json.dump(result['metrics'], f, indent=2)
+    save_json(result['metrics'], metrics_path, log_label=None, create_parent=False)
     
     # Save solver info
     solver_info = {
@@ -50,8 +49,7 @@ def save_candidate_results(
         'pumping_power_scaling': result['simulation_result'].get('pumping_power_scaling'),
     }
     solver_path = candidate_dir / "solver_info.json"
-    with open(solver_path, 'w') as f:
-        json.dump(solver_info, f, indent=2)
+    save_json(solver_info, solver_path, log_label=None, create_parent=False)
     
     # Save pressure field (optional, can be large)
     pressure = result['simulation_result']['pressure']
@@ -102,8 +100,7 @@ def save_run_manifest(
     }
     
     manifest_path = output_dir / "run_manifest.json"
-    with open(manifest_path, 'w') as f:
-        json.dump(manifest, f, indent=2)
+    save_json(manifest, manifest_path, log_label=None, create_parent=False)
     
     return manifest_path
 
@@ -132,13 +129,11 @@ def save_comparison_results(
         'matched_conditions': matched_conditions
     }
     comparison_path = output_dir / "comparison.json"
-    with open(comparison_path, 'w') as f:
-        json.dump(comparison_data, f, indent=2)
+    save_json(comparison_data, comparison_path, log_label=None, create_parent=False)
     
     # Save summary markdown
     summary_path = output_dir / "comparison_summary.md"
-    with open(summary_path, 'w') as f:
-        f.write(summary_text)
+    save_text(summary_text, summary_path, log_label=None, create_parent=False)
     
     return {
         'comparison_json': str(comparison_path),
@@ -183,7 +178,6 @@ def save_stage4_summary(
         summary['candidates'].append(candidate_summary)
     
     summary_path = output_dir / "stage4_summary.json"
-    with open(summary_path, 'w') as f:
-        json.dump(summary, f, indent=2)
+    save_json(summary, summary_path, log_label=None, create_parent=False)
     
     return summary_path
