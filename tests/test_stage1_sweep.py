@@ -1,13 +1,9 @@
 """Tests for Stage 1 sweep runner."""
 
 import pytest
-import sys
 from pathlib import Path
 import tempfile
 import shutil
-
-# Add src to path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from stage1_2d.sweep import run_sweep, generate_param_combinations
 from stage1_2d.schemas import SweepConfig, GridConfig, BaselineFamily
