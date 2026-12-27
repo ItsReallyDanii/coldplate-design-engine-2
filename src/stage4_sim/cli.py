@@ -144,6 +144,8 @@ def run_full_simulation(
     bc_mode: str = 'fixed_pressure_drop',
     target_pumping_power_w: float = None,
     max_pressure_drop_pa: float = compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+    friction_model: str = boundary_conditions.DEFAULT_FRICTION_MODEL,
+    k_minor: float = None,
 ):
     """
     Run full Stage 4 simulation on Stage 3 outputs.
@@ -155,6 +157,8 @@ def run_full_simulation(
         bc_mode: Boundary condition mode ('fixed_pressure_drop' or 'equal_pumping_power')
         target_pumping_power_w: Target hydraulic pumping power in Watts (for equal_pumping_power mode)
         max_pressure_drop_pa: Maximum allowable pressure drop ceiling in Pa (for equal_pumping_power mode; None = uncapped)
+        friction_model: Friction model ('laminar_darcy', 'turbulent_dw', 'turbulent_dw_minor')
+        k_minor: Optional minor-loss coefficient K_minor
     """
     print("=== Stage 4 Simulation ===\n")
     
@@ -181,6 +185,8 @@ def run_full_simulation(
         mode=bc_mode,
         target_pumping_power_w=target_pumping_power_w,
         max_pressure_drop_pa=max_pressure_drop_pa,
+        friction_model=friction_model,
+        k_minor=k_minor,
     )
     print(f"Boundary conditions:")
     print(f"  Mode: {bc['bc_mode']}")
@@ -356,6 +362,18 @@ Examples:
             f'(default: {compare.DEFAULT_MAX_PRESSURE_DROP_PA})'
         )
     )
+    run_parser.add_argument(
+        '--friction-model',
+        choices=list(boundary_conditions.VALID_FRICTION_MODELS),
+        default=boundary_conditions.DEFAULT_FRICTION_MODEL,
+        help=f'Hydraulic friction model (default: {boundary_conditions.DEFAULT_FRICTION_MODEL})'
+    )
+    run_parser.add_argument(
+        '--k-minor',
+        type=float,
+        default=None,
+        help='Optional minor-loss coefficient K_minor (default: 1.5 for turbulent_dw_minor, 0.0 otherwise)'
+    )
     
     args = parser.parse_args()
     
@@ -369,6 +387,8 @@ Examples:
             bc_mode=args.bc_mode,
             target_pumping_power_w=args.target_pumping_power,
             max_pressure_drop_pa=args.max_pressure_drop,
+            friction_model=args.friction_model,
+            k_minor=args.k_minor,
         )
     else:
         parser.print_help()

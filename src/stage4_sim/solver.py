@@ -302,83 +302,124 @@ def run_flow_simulation(
 ) -> Dict[str, Any]:
     """
     Run complete flow simulation on a grid.
-    
+
+    Supports laminar Darcy (``laminar_darcy``), iterative turbulent
+    Darcy-Weisbach (``turbulent_dw``, default), and turbulent Darcy-Weisbach
+    with entrance/exit minor losses (``turbulent_dw_minor``), for both
+    ``fixed_pressure_drop`` and ``equal_pumping_power`` modes.
+
     Args:
         grid: Grid dictionary from setup_simulation_grid
         boundary_conditions: BC dictionary from get_matched_boundary_conditions
-        solver_params: Optional solver parameters (tol, max_iter)
-        
+        solver_params: Optional solver parameters (tol, max_iter, friction_model,
+            k_minor, outer_damping/omega, max_outer_iter, outer_tol)
+
     Returns:
         Dictionary with simulation results:
         - pressure: Pressure field (Pa)
         - velocity: Velocity components (vx, vy, vz) in m/s
-        - converged: Whether solver converged
-        - solve_time_s: Solution time
+        - converged: Whether inner and outer solvers converged
+        - iterations: Total inner linear solver iterations
+        - solve_time_s: Total solution time (s)
+        - tolerance: Inner solver tolerance
+        - pumping_power_scaling: Equal-power scaling/matching metadata
+        - friction_model: Friction model used
+        - k_minor: Minor loss coefficient used
+        - outer_iterations: Number of outer friction iterations executed
+        - outer_residual: Final outer relative permeability residual
+        - outer_converged: Whether the outer friction loop converged
+        - convergence_status: Diagnostic status string
+        - friction_diagnostics: Summary dict of Reynolds and friction diagnostics
     """
-    if solver_params is None:
-        solver_params = {'tol': 1e-6, 'max_iter': 10000}
-    
-    # Extract grid data
-    fluid_mask = grid['fluid_mask']
-    shape = grid['shape']
-    voxel_size_mm = grid['voxel_size_mm']
-    
-    # Setup inlet/outlet
     from . import mesh_or_grid
+    from . import boundary_conditions as bc_module
+
+    params = dict(solver_params) if solver_params is not None else {}
+    tol = float(params.get('tol', 1e-6))
+    max_iter = int(params.get('max_iter', 10000))
+
+    # Resolve friction model and minor-loss factor
+    friction_model = params.get(
+        'friction_model',
+        boundary_conditions.get('friction_model', bc_module.DEFAULT_FRICTION_MODEL),
+    )
+    if friction_model not in bc_module.VALID_FRICTION_MODELS:
+        raise ValueError(
+            f"Unsupported friction_model: {friction_model!r}. "
+            f"Expected one of {bc_module.VALID_FRICTION_MODELS}."
+        )
+
+    if 'k_minor' in params and params['k_minor'] is not None:
+        k_minor = float(params['k_minor'])
+    elif friction_model == 'turbulent_dw_minor':
+        bc_k_minor = boundary_conditions.get('k_minor')
+        if (
+            bc_k_minor is not None
+            and boundary_conditions.get('friction_model') == 'turbulent_dw_minor'
+        ):
+            k_minor = float(bc_k_minor)
+        elif bc_k_minor is not None and float(bc_k_minor) > 0.0:
+            k_minor = float(bc_k_minor)
+        else:
+            k_minor = bc_module.DEFAULT_K_MINOR
+    else:
+        k_minor = 0.0
+
+    if k_minor < 0.0:
+        raise ValueError(f"k_minor must be non-negative, got {k_minor}")
+
+    # Enforce bounded outer damping (0.3 <= omega <= 0.7) and iteration cap
+    omega = float(params.get('outer_damping', params.get('omega', 0.5)))
+    if not (0.3 <= omega <= 0.7):
+        raise ValueError(
+            f"Outer damping omega must be within [0.3, 0.7], got {omega}"
+        )
+    max_outer_iter = int(params.get('max_outer_iter', 30))
+    if max_outer_iter < 1:
+        raise ValueError(f"max_outer_iter must be >= 1, got {max_outer_iter}")
+    outer_tol = float(params.get('outer_tol', 1e-3))
+    if outer_tol <= 0.0:
+        raise ValueError(f"outer_tol must be positive, got {outer_tol}")
+
+    # Extract grid data
+    fluid_mask = np.asarray(grid['fluid_mask'], dtype=bool)
+    shape = tuple(grid['shape'])
+    voxel_size_mm = float(grid['voxel_size_mm'])
+    dx = voxel_size_mm / 1000.0
+    dA = dx * dx
+    channel_length_m = float(shape[2]) * dx
+
+    # Setup inlet/outlet
     faces = mesh_or_grid.get_inlet_outlet_faces(shape)
     inlet_mask = faces['inlet_mask']
     outlet_mask = faces['outlet_mask']
-    
-    # Compute calibrated permeability field (D_h^2 / 32 unless overridden)
-    k_fluid_override = solver_params.get('k_fluid')
-    k_solid_override = solver_params.get('k_solid')
-    permeability = mesh_or_grid.compute_permeability_field(
-        fluid_mask,
-        k_fluid=k_fluid_override,
-        k_solid=k_solid_override,
-        voxel_size_mm=voxel_size_mm
+    outlet_fluid = outlet_mask & fluid_mask
+
+    # Fluid properties and geometric scales
+    rho = float(boundary_conditions.get('fluid_density_kg_m3', 1000.0))
+    mu = float(boundary_conditions['fluid_viscosity_pa_s'])
+    d_h = float(
+        grid.get('hydraulic_diameter_m')
+        or mesh_or_grid.compute_hydraulic_diameter(
+            fluid_mask, voxel_size_mm=voxel_size_mm
+        )
     )
-    
-    # Build operator
-    A, rhs = build_pressure_poisson_operator(
-        fluid_mask, permeability, voxel_size_mm,
-        inlet_mask, outlet_mask
+
+    k_fluid_override = params.get('k_fluid')
+    k_solid_override = params.get('k_solid')
+    k_lam = (
+        float(k_fluid_override)
+        if k_fluid_override is not None
+        else float((d_h ** 2) / 32.0)
     )
-    
-    # Solve pressure field at reference pressure drop
+
     inlet_p = float(boundary_conditions['inlet_pressure_pa'])
     outlet_p = float(boundary_conditions['outlet_pressure_pa'])
-    pressure_result = solve_pressure_field(
-        A, rhs, inlet_mask, outlet_mask,
-        inlet_p,
-        outlet_p,
-        shape,
-        tol=solver_params['tol'],
-        max_iter=solver_params['max_iter']
-    )
-
-    pressure = pressure_result['pressure']
-
-    # Compute velocity field
-    velocity = compute_velocity_field(
-        pressure,
-        permeability,
-        voxel_size_mm,
-        boundary_conditions['fluid_viscosity_pa_s']
-    )
-
-    # Measure reference dP, Q, and hydraulic pumping power P_pump = dP * Q
-    dp_ref = float(np.mean(pressure[inlet_mask]) - np.mean(pressure[outlet_mask]))
-    dx = voxel_size_mm / 1000.0
-    dA = dx * dx
-    outlet_fluid = outlet_mask & fluid_mask
-    q_ref = float(np.sum(np.abs(velocity['vz'][outlet_fluid])) * dA)
-    p_measured = dp_ref * q_ref
+    dp_init = inlet_p - outlet_p
 
     bc_mode = boundary_conditions.get('bc_mode', 'fixed_pressure_drop')
     target_power = boundary_conditions.get('target_pumping_power_w')
     use_equal_power = (bc_mode == 'equal_pumping_power') or (target_power is not None)
-
     raw_max_dp = boundary_conditions.get('max_pressure_drop_pa')
     if raw_max_dp is not None:
         max_pressure_drop_pa = float(raw_max_dp)
@@ -388,7 +429,6 @@ def run_flow_simulation(
             )
     else:
         max_pressure_drop_pa = None
-
     if use_equal_power:
         if target_power is None:
             target_power = 1.0
@@ -397,70 +437,221 @@ def run_flow_simulation(
             raise ValueError(
                 f"target_pumping_power_w must be positive, got {target_power}"
             )
-        if p_measured <= 0.0:
-            raise ValueError(
-                "Cannot scale to target pumping power: measured reference "
-                f"pumping power is non-positive (dP={dp_ref}, Q={q_ref})."
-            )
 
-        # For linear Darcy flow, scaling (p - p_out) and v by alpha scales
-        # dP -> alpha * dP and Q -> alpha * Q, so P_pump -> alpha^2 * P_pump.
-        scale = float(np.sqrt(target_power / p_measured))
-        pressure = outlet_p + scale * (pressure - outlet_p)
-        velocity = {
-            'vx': velocity['vx'] * scale,
-            'vy': velocity['vy'] * scale,
-            'vz': velocity['vz'] * scale,
-        }
-        dp_scaled = dp_ref * scale
-        q_scaled = q_ref * scale
-        p_scaled = dp_scaled * q_scaled
-        exceeds_max_dp = bool(
-            max_pressure_drop_pa is not None and dp_scaled > max_pressure_drop_pa
+    has_fluid = bool(np.any(fluid_mask))
+    k_fluid_vals = np.full(int(np.sum(fluid_mask)), k_lam, dtype=np.float64)
+
+    n_outer_cap = 1 if friction_model == 'laminar_darcy' else max_outer_iter
+    dp_current = dp_init
+    total_inner_iterations = 0
+    total_solve_time = 0.0
+    outer_iterations = 0
+    outer_residual = 0.0
+    outer_converged = False
+    inner_converged = True
+
+    dp_ref = dp_init
+    q_ref = 0.0
+    p_ref = 0.0
+    pressure = np.full(shape, outlet_p, dtype=np.float64)
+    velocity = {
+        'vx': np.zeros(shape, dtype=np.float64),
+        'vy': np.zeros(shape, dtype=np.float64),
+        'vz': np.zeros(shape, dtype=np.float64),
+    }
+
+    for outer_iter in range(1, n_outer_cap + 1):
+        outer_iterations = outer_iter
+
+        # Assemble permeability field from current fluid permeability values
+        if has_fluid:
+            k_min_fluid = float(np.min(k_fluid_vals))
+        else:
+            k_min_fluid = k_lam
+        k_solid_iter = (
+            float(k_solid_override)
+            if k_solid_override is not None
+            else min(1e-14, 1e-6 * k_min_fluid)
         )
-        pressure_cap_feasible = not exceeds_max_dp
+        permeability = np.full(shape, k_solid_iter, dtype=np.float64)
+        if has_fluid:
+            permeability[fluid_mask] = k_fluid_vals
 
+        A, rhs = build_pressure_poisson_operator(
+            fluid_mask, permeability, voxel_size_mm, inlet_mask, outlet_mask
+        )
+
+        pressure_result = solve_pressure_field(
+            A, rhs, inlet_mask, outlet_mask,
+            outlet_p + dp_current,
+            outlet_p,
+            shape,
+            tol=tol,
+            max_iter=max_iter,
+        )
+        total_inner_iterations += int(pressure_result['iterations'])
+        total_solve_time += float(pressure_result['solve_time_s'])
+        inner_converged = bool(pressure_result['converged'])
+        pressure = pressure_result['pressure']
+
+        velocity = compute_velocity_field(pressure, permeability, voxel_size_mm, mu)
+
+        dp_meas = float(np.mean(pressure[inlet_mask]) - np.mean(pressure[outlet_mask]))
+        q_meas = float(np.sum(np.abs(velocity['vz'][outlet_fluid])) * dA)
+        p_meas = dp_meas * q_meas
+
+        if outer_iter == 1:
+            dp_ref = dp_meas
+            q_ref = q_meas
+            p_ref = p_meas
+
+        if use_equal_power:
+            if p_meas <= 0.0:
+                raise ValueError(
+                    "Cannot scale to target pumping power: measured reference "
+                    f"pumping power is non-positive (dP={dp_meas}, Q={q_meas})."
+                )
+            # For fixed permeability field, linear Darcy scaling yields exact
+            # (pressure, velocity) at P_pump = target_power for this outer iterate.
+            iter_scale = float(np.sqrt(target_power / p_meas))
+            pressure = outlet_p + iter_scale * (pressure - outlet_p)
+            velocity = {
+                'vx': velocity['vx'] * iter_scale,
+                'vy': velocity['vy'] * iter_scale,
+                'vz': velocity['vz'] * iter_scale,
+            }
+            dp_current = dp_meas * iter_scale
+            q_meas = q_meas * iter_scale
+            p_meas = dp_current * q_meas
+
+        if friction_model == 'laminar_darcy' or not has_fluid:
+            outer_residual = 0.0
+            outer_converged = True
+            break
+
+        # Evaluate local Reynolds number and target effective turbulent permeability
+        vx_f = velocity['vx'][fluid_mask]
+        vy_f = velocity['vy'][fluid_mask]
+        vz_f = velocity['vz'][fluid_mask]
+        v_mag_f = np.sqrt(vx_f * vx_f + vy_f * vy_f + vz_f * vz_f)
+        re_fluid = (rho * v_mag_f * d_h) / mu
+
+        k_eff_target = mesh_or_grid.compute_effective_turbulent_permeability(
+            k_lam=k_lam,
+            reynolds=re_fluid,
+            d_h=d_h,
+            channel_length_m=channel_length_m,
+            k_minor=k_minor,
+        )
+
+        outer_residual = float(
+            np.max(np.abs(k_eff_target - k_fluid_vals) / np.maximum(k_fluid_vals, 1e-30))
+        )
+
+        if outer_residual <= outer_tol:
+            outer_converged = True
+            break
+
+        if outer_iter < n_outer_cap:
+            # Geometrically damped fixed-point update (strictly positive & contracting)
+            log_k_old = np.log(np.maximum(k_fluid_vals, 1e-30))
+            log_k_tgt = np.log(np.maximum(k_eff_target, 1e-30))
+            k_fluid_vals = np.exp((1.0 - omega) * log_k_old + omega * log_k_tgt)
+
+    # Final measured hydraulic quantities and Reynolds/friction diagnostics
+    dp_final = float(np.mean(pressure[inlet_mask]) - np.mean(pressure[outlet_mask]))
+    q_final = float(np.sum(np.abs(velocity['vz'][outlet_fluid])) * dA)
+    p_final = dp_final * q_final
+
+    if has_fluid:
+        vx_f = velocity['vx'][fluid_mask]
+        vy_f = velocity['vy'][fluid_mask]
+        vz_f = velocity['vz'][fluid_mask]
+        v_mag_f = np.sqrt(vx_f * vx_f + vy_f * vy_f + vz_f * vz_f)
+        re_fluid = (rho * v_mag_f * d_h) / mu
+        re_mean = float(np.mean(re_fluid))
+        re_max = float(np.max(re_fluid))
+        if friction_model == 'laminar_darcy':
+            f_eff_over_f_lam = 1.0
+        else:
+            f_eff_over_f_lam = float(np.mean(k_lam / np.maximum(k_fluid_vals, 1e-30)))
+    else:
+        re_mean = 0.0
+        re_max = 0.0
+        f_eff_over_f_lam = 1.0
+
+    flow_regime = mesh_or_grid.classify_flow_regime(re_mean)
+    converged = bool(inner_converged and outer_converged)
+    if converged:
+        convergence_status = 'converged'
+    elif not inner_converged:
+        convergence_status = 'inner_solver_failed'
+    else:
+        convergence_status = 'outer_max_iterations_exceeded'
+
+    exceeds_max_dp = bool(
+        max_pressure_drop_pa is not None and dp_final > max_pressure_drop_pa
+    )
+    pressure_cap_feasible = not exceeds_max_dp
+
+    if use_equal_power:
+        overall_scale = float(dp_final / dp_ref) if dp_ref > 0.0 else 1.0
         pumping_power_scaling = {
             'enabled': True,
-            'target_pumping_power_w': target_power,
-            'reference_pressure_drop_pa': dp_ref,
-            'reference_flow_rate_m3_s': q_ref,
-            'reference_pumping_power_w': float(p_measured),
-            'scale_factor': scale,
-            'scaled_pressure_drop_pa': float(dp_scaled),
-            'scaled_flow_rate_m3_s': float(q_scaled),
-            'scaled_pumping_power_w': float(p_scaled),
+            'target_pumping_power_w': float(target_power),
+            'reference_pressure_drop_pa': float(dp_ref),
+            'reference_flow_rate_m3_s': float(q_ref),
+            'reference_pumping_power_w': float(p_ref),
+            'scale_factor': overall_scale,
+            'scaled_pressure_drop_pa': float(dp_final),
+            'scaled_flow_rate_m3_s': float(q_final),
+            'scaled_pumping_power_w': float(p_final),
             'max_pressure_drop_pa': max_pressure_drop_pa,
             'exceeds_max_pressure_drop': exceeds_max_dp,
             'pressure_cap_feasible': pressure_cap_feasible,
         }
     else:
-        exceeds_max_dp = bool(
-            max_pressure_drop_pa is not None and dp_ref > max_pressure_drop_pa
-        )
-        pressure_cap_feasible = not exceeds_max_dp
-
         pumping_power_scaling = {
             'enabled': False,
             'target_pumping_power_w': None,
-            'reference_pressure_drop_pa': dp_ref,
-            'reference_flow_rate_m3_s': q_ref,
-            'reference_pumping_power_w': float(p_measured),
+            'reference_pressure_drop_pa': float(dp_ref),
+            'reference_flow_rate_m3_s': float(q_ref),
+            'reference_pumping_power_w': float(p_ref),
             'scale_factor': 1.0,
-            'scaled_pressure_drop_pa': dp_ref,
-            'scaled_flow_rate_m3_s': q_ref,
-            'scaled_pumping_power_w': float(p_measured),
+            'scaled_pressure_drop_pa': float(dp_final),
+            'scaled_flow_rate_m3_s': float(q_final),
+            'scaled_pumping_power_w': float(p_final),
             'max_pressure_drop_pa': max_pressure_drop_pa,
             'exceeds_max_pressure_drop': exceeds_max_dp,
             'pressure_cap_feasible': pressure_cap_feasible,
         }
 
+    friction_diagnostics = {
+        're_mean': re_mean,
+        're_max': re_max,
+        'f_eff_over_f_lam': f_eff_over_f_lam,
+        'flow_regime': flow_regime,
+        'friction_model': friction_model,
+        'k_minor': float(k_minor),
+        'outer_iterations': int(outer_iterations),
+        'outer_residual': float(outer_residual),
+        'outer_converged': bool(outer_converged),
+        'convergence_status': convergence_status,
+    }
+
     return {
         'pressure': pressure,
         'velocity': velocity,
-        'converged': pressure_result['converged'],
-        'iterations': pressure_result['iterations'],
-        'solve_time_s': pressure_result['solve_time_s'],
-        'tolerance': pressure_result['tolerance'],
+        'converged': converged,
+        'iterations': total_inner_iterations,
+        'solve_time_s': total_solve_time,
+        'tolerance': tol,
         'pumping_power_scaling': pumping_power_scaling,
+        'friction_model': friction_model,
+        'k_minor': float(k_minor),
+        'outer_iterations': int(outer_iterations),
+        'outer_residual': float(outer_residual),
+        'outer_converged': bool(outer_converged),
+        'convergence_status': convergence_status,
+        'friction_diagnostics': friction_diagnostics,
     }

@@ -148,6 +148,7 @@ class TestEqualPumpingPowerStage4:
         bc = s4_bc.get_equal_pumping_power_boundary_conditions(
             target_pumping_power_w=target_power_w,
             reference_pressure_drop_pa=1000.0,
+            max_pressure_drop_pa=None,
         )
 
         results = []
@@ -270,7 +271,17 @@ class TestEqualPumpingPowerStage4:
         assert scaling["exceeds_max_pressure_drop"] is True
         assert scaling["pressure_cap_feasible"] is False
 
-        # Linear mass conservation remains intact (no silent clamping)
+        # Linear mass conservation remains intact under laminar_darcy (no silent clamping)
+        bc_laminar = s4_bc.get_equal_pumping_power_boundary_conditions(
+            target_pumping_power_w=1.0,
+            friction_model="laminar_darcy",
+        )
+        sim_res_lam = s4_solver.run_flow_simulation(grid, bc_laminar)
+        scaling_lam = sim_res_lam["pumping_power_scaling"]
+        assert scaling_lam["scaled_pressure_drop_pa"] > 30000.0
+        assert scaling_lam["exceeds_max_pressure_drop"] is True
+        assert scaling_lam["pressure_cap_feasible"] is False
+
         faces = s4_grid.get_inlet_outlet_faces(grid["shape"])
         perm = s4_grid.compute_permeability_field(grid["fluid_mask"], voxel_size_mm=grid["voxel_size_mm"])
         A, rhs = s4_solver.build_pressure_poisson_operator(
@@ -278,10 +289,10 @@ class TestEqualPumpingPowerStage4:
             faces["inlet_mask"], faces["outlet_mask"]
         )
         rhs_scaled = rhs.copy()
-        p_out = bc["outlet_pressure_pa"]
-        rhs_scaled[faces["inlet_mask"].ravel()] = p_out + scaling["scaled_pressure_drop_pa"]
+        p_out = bc_laminar["outlet_pressure_pa"]
+        rhs_scaled[faces["inlet_mask"].ravel()] = p_out + scaling_lam["scaled_pressure_drop_pa"]
         rhs_scaled[faces["outlet_mask"].ravel()] = p_out
-        residual = np.linalg.norm(A @ sim_res["pressure"].ravel() - rhs_scaled)
+        residual = np.linalg.norm(A @ sim_res_lam["pressure"].ravel() - rhs_scaled)
         assert residual < 1e-5 * np.linalg.norm(rhs_scaled)
 
         # Downstream verify_matched_pumping_power still sees the true exceeds_dp_max violation
@@ -502,7 +513,8 @@ class TestHotspotSuiteAndStage5FourFamilies:
         ]
 
         bc_s4 = s4_bc.get_equal_pumping_power_boundary_conditions(
-            target_pumping_power_w=target_power_w
+            target_pumping_power_w=target_power_w,
+            max_pressure_drop_pa=None,
         )
         suite_meta = hotspot_suite.get_suite_metadata(base_heat_flux_w_m2=1e6)
         bc_s5 = s5_bc.get_matched_thermal_boundary_conditions(

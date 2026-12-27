@@ -381,7 +381,8 @@ class TestSchemaStability:
     
     def test_manufacturability_schema(self):
         """Test manufacturability output schema."""
-        volume = np.random.random((20, 20, 20)) < 0.5
+        rng = np.random.default_rng(42)
+        volume = rng.random((20, 20, 20)) < 0.5
         requirements = {
             'min_wall_thickness_mm': 0.5,
             'min_feature_size_mm': 0.5,

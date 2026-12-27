@@ -255,6 +255,170 @@ class TestBoundaryConditions:
         assert scaling['exceeds_max_pressure_drop'] is False
         assert scaling['pressure_cap_feasible'] is True
 
+    def test_friction_model_options_and_validation(self):
+        """Boundary conditions expose laminar_darcy, turbulent_dw, turbulent_dw_minor."""
+        bc_default = boundary_conditions.get_matched_boundary_conditions()
+        assert bc_default['friction_model'] == 'turbulent_dw'
+        assert bc_default['k_minor'] == 0.0
+
+        bc_lam = boundary_conditions.get_matched_boundary_conditions(friction_model='laminar_darcy')
+        assert bc_lam['friction_model'] == 'laminar_darcy'
+        assert bc_lam['k_minor'] == 0.0
+
+        bc_minor = boundary_conditions.get_matched_boundary_conditions(friction_model='turbulent_dw_minor')
+        assert bc_minor['friction_model'] == 'turbulent_dw_minor'
+        assert bc_minor['k_minor'] == pytest.approx(1.5)
+
+        with pytest.raises(ValueError, match="Unsupported friction_model"):
+            boundary_conditions.get_matched_boundary_conditions(friction_model='invalid_model')
+
+        with pytest.raises(ValueError, match="k_minor must be non-negative"):
+            boundary_conditions.get_matched_boundary_conditions(friction_model='turbulent_dw_minor', k_minor=-0.5)
+
+
+class TestTurbulentDarcyWeisbach:
+    """Tests for shared Darcy-Weisbach friction helper and iterative Stage 4 solver."""
+
+    def test_shared_friction_factor_regimes_and_continuity(self):
+        """Friction helper matches laminar 64/Re, transitional blend, and Petukhov turbulent law."""
+        # Laminar regime (Re <= 2300)
+        assert mesh_or_grid.compute_darcy_friction_factor(1000.0) == pytest.approx(64.0 / 1000.0, rel=1e-12)
+        assert mesh_or_grid.compute_friction_factor_ratio(0.0) == pytest.approx(1.0, abs=1e-12)
+        assert mesh_or_grid.compute_friction_factor_ratio(1000.0) == pytest.approx(1.0, abs=1e-12)
+        assert mesh_or_grid.compute_friction_factor_ratio(2300.0) == pytest.approx(1.0, abs=1e-12)
+
+        # Turbulent regime (Re >= 4000) matches Petukhov formula used in Stage 5
+        for re_val in (4000.0, 10000.0, 50000.0):
+            expected = (0.79 * np.log(re_val) - 1.64) ** (-2.0)
+            assert mesh_or_grid.compute_darcy_friction_factor(re_val) == pytest.approx(expected, rel=1e-12)
+            assert mesh_or_grid.compute_friction_factor_ratio(re_val) == pytest.approx(
+                expected * re_val / 64.0, rel=1e-12
+            )
+
+        # Transitional regime (2300 < Re < 4000) is continuous linear blend
+        f_2300 = 64.0 / 2300.0
+        f_4000 = (0.79 * np.log(4000.0) - 1.64) ** (-2.0)
+        f_mid = mesh_or_grid.compute_darcy_friction_factor(3150.0)
+        assert f_mid == pytest.approx(0.5 * (f_2300 + f_4000), rel=1e-12)
+
+        # Effective permeability with and without minor losses
+        k_lam = 1e-8
+        assert mesh_or_grid.compute_effective_turbulent_permeability(
+            k_lam, 1500.0, d_h=1e-3, channel_length_m=0.02, k_minor=0.0
+        ) == pytest.approx(k_lam, rel=1e-12)
+        k_turb = mesh_or_grid.compute_effective_turbulent_permeability(
+            k_lam, 10000.0, d_h=1e-3, channel_length_m=0.02, k_minor=0.0
+        )
+        k_minor = mesh_or_grid.compute_effective_turbulent_permeability(
+            k_lam, 10000.0, d_h=1e-3, channel_length_m=0.02, k_minor=1.5
+        )
+        assert k_minor < k_turb < k_lam
+
+    def test_laminar_invariance_converges_in_one_outer_iteration(self):
+        """When Re <= 2300 everywhere, turbulent_dw converges in 1 outer iteration and matches laminar_darcy within 0.1%."""
+        volume = np.zeros((10, 10, 20), dtype=np.uint8)
+        volume[2:8, 2:8, :] = 1
+        grid = mesh_or_grid.setup_simulation_grid(volume, voxel_size_mm=0.1)
+
+        # Low dP ensures strictly laminar flow (Re << 2300)
+        bc_lam = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=50.0, friction_model='laminar_darcy'
+        )
+        bc_turb = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=50.0, friction_model='turbulent_dw'
+        )
+
+        res_lam = solver.run_flow_simulation(grid, bc_lam)
+        res_turb = solver.run_flow_simulation(grid, bc_turb)
+
+        assert res_turb['converged'] is True
+        assert res_turb['outer_iterations'] == 1
+        assert res_turb['friction_diagnostics']['re_max'] <= 2300.0
+        assert res_turb['friction_diagnostics']['flow_regime'] == 'laminar'
+        assert res_turb['friction_diagnostics']['f_eff_over_f_lam'] == pytest.approx(1.0, abs=1e-12)
+
+        # Pressure drop and flow rate match legacy laminar Darcy within 0.1%
+        np.testing.assert_allclose(res_turb['pressure'], res_lam['pressure'], rtol=1e-3)
+        np.testing.assert_allclose(res_turb['velocity']['vz'], res_lam['velocity']['vz'], rtol=1e-3)
+
+    def test_turbulent_dw_and_minor_losses_convergence(self):
+        """High-Re duct converges under turbulent_dw and turbulent_dw_minor with monotonically lower flow."""
+        # Open 5mm x 5mm x 5mm duct at 1000 Pa is strongly turbulent
+        volume = np.ones((10, 10, 10), dtype=np.uint8)
+        grid = mesh_or_grid.setup_simulation_grid(volume, voxel_size_mm=0.5)
+
+        bc_lam = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=1000.0, friction_model='laminar_darcy'
+        )
+        bc_dw = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=1000.0, friction_model='turbulent_dw'
+        )
+        bc_minor = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=1000.0, friction_model='turbulent_dw_minor', k_minor=1.5
+        )
+
+        res_lam = solver.run_flow_simulation(grid, bc_lam)
+        res_dw = solver.run_flow_simulation(grid, bc_dw)
+        res_minor = solver.run_flow_simulation(grid, bc_minor)
+
+        assert res_dw['converged'] is True
+        assert res_minor['converged'] is True
+        assert res_dw['outer_iterations'] > 1
+        assert res_dw['friction_diagnostics']['flow_regime'] == 'turbulent'
+        assert res_dw['friction_diagnostics']['f_eff_over_f_lam'] > 1.0
+        assert res_minor['friction_diagnostics']['f_eff_over_f_lam'] > res_dw['friction_diagnostics']['f_eff_over_f_lam']
+
+        q_lam = res_lam['pumping_power_scaling']['scaled_flow_rate_m3_s']
+        q_dw = res_dw['pumping_power_scaling']['scaled_flow_rate_m3_s']
+        q_minor = res_minor['pumping_power_scaling']['scaled_flow_rate_m3_s']
+        assert q_minor < q_dw < q_lam
+
+    @pytest.mark.parametrize("target_power_w", [0.03, 0.15, 0.50])
+    @pytest.mark.parametrize("friction_model", ["turbulent_dw", "turbulent_dw_minor"])
+    def test_equal_pumping_power_matching_across_power_levels(self, target_power_w, friction_model):
+        """Equal-power mode matches P_pump = dP * Q within 2% under 30 kPa ceiling."""
+        # 20x20x4 mm plate with 10 straight channels at dx=0.5 mm -> (8, 40, 40)
+        volume = np.zeros((8, 40, 40), dtype=np.uint8)
+        for j in range(40):
+            if (j % 4) < 2:
+                volume[2:, j, :] = 1
+        grid = mesh_or_grid.setup_simulation_grid(volume, voxel_size_mm=0.5)
+
+        bc = boundary_conditions.get_equal_pumping_power_boundary_conditions(
+            target_pumping_power_w=target_power_w,
+            friction_model=friction_model,
+        )
+        res = solver.run_flow_simulation(grid, bc)
+        assert res['converged'] is True
+
+        dp = res['pumping_power_scaling']['scaled_pressure_drop_pa']
+        q = res['pumping_power_scaling']['scaled_flow_rate_m3_s']
+        p_pump = dp * q
+        assert abs(p_pump - target_power_w) / target_power_w <= 0.02
+        assert dp <= 30000.0
+
+    def test_damping_bounds_and_non_convergence_status(self):
+        """Enforce 0.3 <= omega <= 0.7 and fail cleanly on outer iteration cap."""
+        volume = np.ones((10, 10, 10), dtype=np.uint8)
+        grid = mesh_or_grid.setup_simulation_grid(volume, voxel_size_mm=0.5)
+        bc = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=1000.0, friction_model='turbulent_dw'
+        )
+
+        with pytest.raises(ValueError, match="Outer damping omega"):
+            solver.run_flow_simulation(grid, bc, solver_params={'omega': 0.2})
+
+        with pytest.raises(ValueError, match="Outer damping omega"):
+            solver.run_flow_simulation(grid, bc, solver_params={'omega': 0.8})
+
+        # Force non-convergence with max_outer_iter=1 on strongly turbulent duct
+        res = solver.run_flow_simulation(grid, bc, solver_params={'max_outer_iter': 1})
+        assert res['converged'] is False
+        assert res['outer_converged'] is False
+        assert res['outer_iterations'] == 1
+        assert res['convergence_status'] == 'outer_max_iterations_exceeded'
+        assert res['outer_residual'] > 0.0
+
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])
