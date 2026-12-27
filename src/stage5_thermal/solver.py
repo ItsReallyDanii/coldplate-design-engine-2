@@ -1017,8 +1017,9 @@ def solve_thermal_fields_batch(
                 T_flat = lu.solve(rhs_map)
                 converged = bool(np.all(np.isfinite(T_flat)))
                 used_solver = 'direct_sparse_lu'
+                iterations = 1
             else:
-                T_flat, converged, used_solver, _ = _solve_linear_system(
+                T_flat, converged, used_solver, iterations = _solve_linear_system(
                     A, rhs_map, x0, solver_method=solver_method, tol=tol, max_iter=max_iter,
                     preconditioner=preconditioner, ilu_cache=ilu_cache
                 )
@@ -1028,6 +1029,7 @@ def solve_thermal_fields_batch(
             T_flat = np.zeros(fluid.size, dtype=np.float64)
             converged = False
             used_solver = 'failed'
+            iterations = 0
             residual = float('inf')
 
         solve_time = time.time() - start_time
@@ -1038,6 +1040,7 @@ def solve_thermal_fields_batch(
             solve_time_s=solve_time,
             residual=residual,
             solver=used_solver,
+            iterations=iterations,
         )
 
     return results
