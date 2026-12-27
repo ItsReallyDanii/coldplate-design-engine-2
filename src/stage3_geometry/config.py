@@ -26,12 +26,10 @@ DEFAULT_HEIGHT_MM = 2.0  # Coldplate thickness (mm)
 # Feature size expectations
 # These are DERIVED from voxel size, not independently configurable
 EXPECTED_MIN_FEATURE_MM = 2 * VOXEL_SIZE_MM  # 2 voxels minimum = 0.5mm
-EXPECTED_MIN_WALL_MM = 2 * VOXEL_SIZE_MM     # 2 voxels minimum = 0.5mm
 
 # Validation thresholds
 # Match Stage 6 manufacturability requirements
 MIN_FEATURE_SIZE_MM = 0.5  # Minimum acceptable feature (channel) size
-MIN_WALL_THICKNESS_MM = 0.5  # Minimum acceptable wall thickness
 
 # Remediation history
 REMEDIATION_VERSION = "v1"

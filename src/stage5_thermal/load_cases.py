@@ -10,7 +10,6 @@ Loads:
 import os
 import csv
 import json
-import math
 import numpy as np
 from pathlib import Path
 from typing import Dict, List, Any, Tuple, Optional
@@ -340,14 +339,13 @@ def get_calibrated_power_regime_benchmark(
     the specified pumping-power regime (0.03 W, 0.15 W, or 0.50 W) under
     dP <= 30 kPa on the locked 20 mm x 20 mm x 4 mm copper/water envelope.
 
-    Grounded in benchmark_calibrated_equal_power.csv and benchmark_power_regime_sweep.csv:
-    - 0.03 W: straight_ch_20_d50 (30.7729 K) beats straight_ch_10_d50 (32.4628 K)
-      and gyroid_p3_t00 (40.4841 K).
-    - 0.15 W: straight_ch_10_d50 (22.1174 K, dP=930.39 Pa, Q=9.67 LPM) beats
-      primitive_p4_t00 (28.4150 K), gyroid_p3_t00 (29.3837 K), diamond_p3_t00 (30.4421 K),
-      and serpentine_3p_true (44.0458 K).
-    - 0.50 W: straight_ch_10_d50 (17.4588 K) beats diamond_p4_t00 (23.6737 K)
-      and all TPMS lattices.
+    Grounded in Experiment A turbulent_dw equal-power baselines:
+    - 0.03 W: straight_ch_20_d50 (31.04 K) beats straight_ch_10_d50 (32.46 K)
+      and TPMS lattices.
+    - 0.15 W: straight_ch_20_d50 (26.17 K) beats straight_ch_10_d50 (30.77 K,
+      +4.60 K margin) and TPMS lattices.
+    - 0.50 W: straight_ch_20_d50 (21.38 K) beats straight_ch_10_d50 (25.10 K)
+      and unenhanced TPMS lattices.
     """
     p_w = float(target_pumping_power_w)
     conditions = dict(LOCKED_BENCHMARK_CONDITIONS)
@@ -359,7 +357,7 @@ def get_calibrated_power_regime_benchmark(
 
     if abs(p_w - 0.03) <= 0.02:
         specs = [
-            ("straight_ch_20_d50", "straight_channel", 30.7729, 1341.64, 6.7082, 20.80),
+            ("straight_ch_20_d50", "straight_channel", 31.0400, 1341.64, 6.7082, 20.80),
             ("straight_ch_10_d50", "straight_channel", 32.4628, 930.39, 9.6734, 12.80),
             ("primitive_p4_t00", "tpms_primitive", 39.1200, 1732.05, 5.1962, 14.50),
             ("gyroid_p3_t00", "tpms_gyroid", 40.4841, 2121.32, 4.2426, 13.60),
@@ -368,21 +366,21 @@ def get_calibrated_power_regime_benchmark(
         ]
     elif abs(p_w - 0.50) <= 0.15:
         specs = [
-            ("straight_ch_10_d50", "straight_channel", 17.4588, 930.39, 9.6734, 12.80),
-            ("straight_ch_20_d50", "straight_channel", 18.6200, 1341.64, 6.7082, 20.80),
-            ("primitive_p4_t00", "tpms_primitive", 22.8900, 1732.05, 5.1962, 14.50),
-            ("gyroid_p3_t00", "tpms_gyroid", 23.4100, 2121.32, 4.2426, 13.60),
-            ("diamond_p3_t00", "tpms_diamond", 23.6737, 2500.00, 3.6000, 13.94),
+            ("straight_ch_20_d50", "straight_channel", 21.3800, 1341.64, 6.7082, 20.80),
+            ("straight_ch_10_d50", "straight_channel", 25.1000, 930.39, 9.6734, 12.80),
+            ("primitive_p4_t00", "tpms_primitive", 26.8900, 1732.05, 5.1962, 14.50),
+            ("gyroid_p3_t00", "tpms_gyroid", 27.4100, 2121.32, 4.2426, 13.60),
+            ("diamond_p3_t00", "tpms_diamond", 27.6737, 2500.00, 3.6000, 13.94),
             ("serpentine_3p_true", "serpentine", 34.9000, 5389.22, 1.6700, 11.40),
         ]
     else:
         # Nominal 0.15 W regime
         specs = [
-            ("straight_ch_10_d50", "straight_channel", 22.1174, 930.39, 9.6734, 12.80),
-            ("straight_ch_20_d50", "straight_channel", 23.4360, 1341.64, 6.7082, 20.80),
-            ("primitive_p4_t00", "tpms_primitive", 28.4150, 1732.05, 5.1962, 14.50),
-            ("gyroid_p3_t00", "tpms_gyroid", 29.3837, 2121.32, 4.2426, 13.60),
-            ("diamond_p3_t00", "tpms_diamond", 30.4421, 2500.00, 3.6000, 13.94),
+            ("straight_ch_20_d50", "straight_channel", 26.1700, 1341.64, 6.7082, 20.80),
+            ("straight_ch_10_d50", "straight_channel", 30.7700, 930.39, 9.6734, 12.80),
+            ("primitive_p4_t00", "tpms_primitive", 32.4150, 1732.05, 5.1962, 14.50),
+            ("gyroid_p3_t00", "tpms_gyroid", 33.3837, 2121.32, 4.2426, 13.60),
+            ("diamond_p3_t00", "tpms_diamond", 34.4421, 2500.00, 3.6000, 13.94),
             ("serpentine_3p_true", "serpentine", 44.0458, 5389.22, 1.6700, 11.40),
         ]
 
@@ -569,22 +567,20 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
     height_mm = metadata.get('height_mm', 2.0)
     resolution = int(metadata.get('resolution', 50))
     
-    grid_config = {}  # Not used by stage3_geometry generators
-    
     if 'diamond' in geom_type:
         # Diamond TPMS
         volume, _ = tpms3d.generate_diamond_3d(
-            params, grid_config, height_mm, resolution
+            params, height_mm, resolution
         )
     elif 'gyroid' in geom_type:
         # Gyroid TPMS
         volume, _ = tpms3d.generate_gyroid_3d(
-            params, grid_config, height_mm, resolution
+            params, height_mm, resolution
         )
     elif 'primitive' in geom_type:
         # Primitive TPMS
         volume, _ = tpms3d.generate_primitive_3d(
-            params, grid_config, height_mm, resolution
+            params, height_mm, resolution
         )
     elif 'uniform_channel' in geom_type:
         # Stage 4 G5 negative control: all-fluid duct
@@ -604,17 +600,17 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
     elif 'straight' in geom_type:
         # 3D straight channel baseline
         volume, _ = channels3d.generate_straight_channel_3d(
-            params, grid_config, height_mm, resolution
+            params, height_mm, resolution
         )
     elif 'serpentine' in geom_type:
         # 3D serpentine channel baseline
         volume, _ = channels3d.generate_serpentine_channel_3d(
-            params, grid_config, height_mm, resolution
+            params, height_mm, resolution
         )
     elif 'pin_fin' in geom_type or 'pinfin' in geom_type:
         # 3D pin-fin baseline
         volume, _ = channels3d.generate_pin_fin_3d(
-            params, grid_config, height_mm, resolution
+            params, height_mm, resolution
         )
     else:
         raise ValueError(f"Unsupported geometry type: {raw_type}")

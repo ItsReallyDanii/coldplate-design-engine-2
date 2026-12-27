@@ -24,14 +24,6 @@ from typing import Dict, Any, Tuple, Optional
 import time
 
 
-def _harmonic_mean(k_a: float, k_b: float) -> float:
-    """Compute harmonic mean of two permeability values, guarded against zero denominator."""
-    denom = k_a + k_b
-    if denom > 0.0:
-        return 2.0 * k_a * k_b / denom
-    return 0.0
-
-
 def build_pressure_poisson_operator(
     fluid_mask: np.ndarray,
     permeability: np.ndarray,
@@ -152,12 +144,15 @@ def solve_pressure_field(
     outlet_pressure_pa: float,
     shape: Tuple[int, int, int],
     tol: float = 1e-6,
-    max_iter: int = 10000
+    max_iter: int = 10000,
+    x0_pressure: Optional[np.ndarray] = None,
+    direct_threshold: int = 1000,
 ) -> Dict[str, Any]:
     """
-    Solve pressure field using direct solver for small grids or preconditioned
-    BiCGSTAB/CG for larger 3D grids.
-    
+    Solve pressure field using direct solver for small grids or warm-started
+    Jacobi-preconditioned Conjugate Gradient on the SPD interior block for
+    larger 3D grids.
+
     Args:
         A: Sparse matrix operator
         rhs: Right-hand side vector
@@ -168,56 +163,77 @@ def solve_pressure_field(
         shape: Grid dimensions
         tol: Convergence tolerance
         max_iter: Maximum iterations
-        
+        x0_pressure: Optional initial pressure field guess (Pa) for warm start
+        direct_threshold: Maximum voxel count routed to direct SuperLU solve
+
     Returns:
         Dictionary with pressure field and convergence info
     """
     # Apply boundary conditions to RHS
-    flat_inlet = inlet_mask.ravel()
-    flat_outlet = outlet_mask.ravel()
-    
+    flat_inlet = np.asarray(inlet_mask, dtype=bool).ravel()
+    flat_outlet = np.asarray(outlet_mask, dtype=bool).ravel()
+    flat_bc = flat_inlet | flat_outlet
+    interior = ~flat_bc
+
     rhs_bc = rhs.copy()
     rhs_bc[flat_inlet] = inlet_pressure_pa
     rhs_bc[flat_outlet] = outlet_pressure_pa
-    
+
     start_time = time.time()
     n_total = A.shape[0]
-    
+
     try:
-        if n_total <= 25000:
+        if n_total <= direct_threshold or not np.any(interior):
             p_flat = splinalg.spsolve(A, rhs_bc)
             converged = True
             iterations = 1
         else:
             # Shift pressure to [0, delta_p] for better numerical conditioning
             p_offset = outlet_pressure_pa
-            rhs_shifted = rhs.copy()
-            rhs_shifted[flat_inlet] = inlet_pressure_pa - p_offset
-            rhs_shifted[flat_outlet] = 0.0
+            p_bc_full = np.zeros(n_total, dtype=np.float64)
+            p_bc_full[flat_inlet] = inlet_pressure_pa - p_offset
+            p_bc_full[flat_outlet] = 0.0
 
-            # Jacobi (diagonal) scaling + BiCGSTAB (handles asymmetric Dirichlet rows)
-            diag = A.diagonal()
-            inv_diag = np.where(np.abs(diag) > 1e-30, 1.0 / diag, 1.0)
-            M = splinalg.LinearOperator(A.shape, matvec=lambda x: inv_diag * x)
+            # Extract SPD interior block: (-A_II) p_I = A_IB p_B - rhs_I
+            A_i = A[interior]
+            A_ii = (-A_i[:, interior]).tocsr()
+            rhs_i = A_i @ p_bc_full - rhs[interior]
+
+            # Jacobi (diagonal) preconditioner on SPD interior block
+            diag_ii = A_ii.diagonal()
+            inv_diag_ii = np.where(diag_ii > 1e-30, 1.0 / diag_ii, 1.0)
+            M = splinalg.LinearOperator(
+                A_ii.shape, matvec=lambda x: inv_diag_ii * x, dtype=np.float64
+            )
 
             iter_count = [0]
             def _cb(_xk):
                 iter_count[0] += 1
 
-            # Initial linear pressure guess along z
-            nx, ny, nz = shape
-            z_lin = np.linspace(inlet_pressure_pa - p_offset, 0.0, nz)
-            x0 = np.broadcast_to(z_lin.reshape((1, 1, nz)), shape).ravel().copy()
+            # Warm start from previous pressure iterate or linear pressure ramp along z
+            x0_i: Optional[np.ndarray] = None
+            if x0_pressure is not None:
+                x0_arr = np.asarray(x0_pressure, dtype=np.float64).ravel()
+                if x0_arr.size == n_total and np.all(np.isfinite(x0_arr)):
+                    x0_i = x0_arr[interior] - p_offset
+            if x0_i is None:
+                nx, ny, nz = shape
+                z_lin = np.linspace(inlet_pressure_pa - p_offset, 0.0, nz)
+                x0_full = np.broadcast_to(z_lin.reshape((1, 1, nz)), shape).ravel()
+                x0_i = x0_full[interior].copy()
 
-            p_shifted, info = splinalg.bicgstab(
-                A, rhs_shifted, x0=x0, rtol=tol, atol=0.0, maxiter=max_iter, M=M, callback=_cb
+            p_i, info = splinalg.cg(
+                A_ii, rhs_i, x0=x0_i, rtol=tol, atol=0.0, maxiter=max_iter, M=M, callback=_cb
             )
-            if info == 0 and np.all(np.isfinite(p_shifted)):
-                p_flat = p_shifted + p_offset
+            if info == 0 and np.all(np.isfinite(p_i)):
+                p_flat = np.empty(n_total, dtype=np.float64)
+                p_flat[interior] = p_i + p_offset
+                p_flat[flat_inlet] = inlet_pressure_pa
+                p_flat[flat_outlet] = outlet_pressure_pa
                 converged = True
                 iterations = max(iter_count[0], 1)
             else:
-                # Fallback to ILU-preconditioned BiCGSTAB or direct solve
+                # Fallback to direct solve on full matrix
                 p_flat = splinalg.spsolve(A, rhs_bc)
                 converged = True
                 iterations = 1
@@ -345,6 +361,7 @@ def run_flow_simulation(
     params = dict(solver_params) if solver_params is not None else {}
     tol = float(params.get('tol', 1e-6))
     max_iter = int(params.get('max_iter', 10000))
+    direct_threshold = int(params.get('direct_threshold', 1000))
 
     # Resolve friction model and minor-loss factor
     friction_model = params.get(
@@ -395,7 +412,7 @@ def run_flow_simulation(
     voxel_size_mm = float(grid['voxel_size_mm'])
     dx = voxel_size_mm / 1000.0
     dA = dx * dx
-    channel_length_m = float(shape[2]) * dx
+    channel_length_m = float(max(shape[2] - 1, 1)) * dx
 
     # Setup inlet/outlet
     faces = mesh_or_grid.get_inlet_outlet_faces(shape)
@@ -412,14 +429,21 @@ def run_flow_simulation(
             fluid_mask, voxel_size_mm=voxel_size_mm
         )
     )
+    poiseuille_number = float(
+        params.get(
+            'poiseuille_number',
+            grid.get('poiseuille_number', mesh_or_grid.DEFAULT_POISEUILLE_NUMBER),
+        )
+    )
 
     k_fluid_override = params.get('k_fluid')
     k_solid_override = params.get('k_solid')
-    k_lam = (
-        float(k_fluid_override)
-        if k_fluid_override is not None
-        else float((d_h ** 2) / 32.0)
-    )
+    if k_fluid_override is not None:
+        k_lam = float(k_fluid_override)
+    elif grid.get('k_fluid_m2') is not None and 'poiseuille_number' not in params:
+        k_lam = float(grid['k_fluid_m2'])
+    else:
+        k_lam = float(2.0 * (d_h ** 2) / poiseuille_number)
 
     inlet_p = float(boundary_conditions['inlet_pressure_pa'])
     outlet_p = float(boundary_conditions['outlet_pressure_pa'])
@@ -461,6 +485,7 @@ def run_flow_simulation(
     dp_ref = dp_init
     q_ref = 0.0
     p_ref = 0.0
+    prev_pressure: Optional[np.ndarray] = None
     pressure = np.full(shape, outlet_p, dtype=np.float64)
     velocity = {
         'vx': np.zeros(shape, dtype=np.float64),
@@ -496,6 +521,8 @@ def run_flow_simulation(
             shape,
             tol=tol,
             max_iter=max_iter,
+            x0_pressure=prev_pressure,
+            direct_threshold=direct_threshold,
         )
         total_inner_iterations += int(pressure_result['iterations'])
         total_solve_time += float(pressure_result['solve_time_s'])
@@ -532,6 +559,8 @@ def run_flow_simulation(
             q_meas = q_meas * iter_scale
             p_meas = dp_current * q_meas
 
+        prev_pressure = pressure
+
         if friction_model == 'laminar_darcy' or not has_fluid:
             outer_residual = 0.0
             outer_converged = True
@@ -550,6 +579,7 @@ def run_flow_simulation(
             d_h=d_h,
             channel_length_m=channel_length_m,
             k_minor=k_minor,
+            poiseuille_number=poiseuille_number,
         )
 
         outer_residual = float(
@@ -578,6 +608,7 @@ def run_flow_simulation(
         v_mag_f = np.sqrt(vx_f * vx_f + vy_f * vy_f + vz_f * vz_f)
         re_fluid = (rho * v_mag_f * d_h) / mu
         re_mean = float(np.mean(re_fluid))
+        re_p95 = float(np.percentile(re_fluid, 95))
         re_max = float(np.max(re_fluid))
         if friction_model == 'laminar_darcy':
             f_eff_over_f_lam = 1.0
@@ -585,10 +616,17 @@ def run_flow_simulation(
             f_eff_over_f_lam = float(np.mean(k_lam / np.maximum(k_fluid_vals, 1e-30)))
     else:
         re_mean = 0.0
+        re_p95 = 0.0
         re_max = 0.0
         f_eff_over_f_lam = 1.0
 
-    flow_regime = mesh_or_grid.classify_flow_regime(re_mean)
+    bulk_flow_regime = mesh_or_grid.classify_flow_regime(re_mean)
+    peak_flow_regime = mesh_or_grid.classify_flow_regime(re_max)
+    localized_transition = bool(
+        re_mean <= mesh_or_grid.RE_LAMINAR_MAX
+        and (re_p95 > mesh_or_grid.RE_LAMINAR_MAX or re_max > mesh_or_grid.RE_LAMINAR_MAX)
+    )
+    flow_regime = bulk_flow_regime
     converged = bool(inner_converged and outer_converged)
     if converged:
         convergence_status = 'converged'
@@ -636,9 +674,14 @@ def run_flow_simulation(
 
     friction_diagnostics = {
         're_mean': re_mean,
+        're_p95': re_p95,
         're_max': re_max,
         'f_eff_over_f_lam': f_eff_over_f_lam,
         'flow_regime': flow_regime,
+        'bulk_flow_regime': bulk_flow_regime,
+        'peak_flow_regime': peak_flow_regime,
+        'localized_transition': localized_transition,
+        'poiseuille_number': float(poiseuille_number),
         'friction_model': friction_model,
         'k_minor': float(k_minor),
         'outer_iterations': int(outer_iterations),

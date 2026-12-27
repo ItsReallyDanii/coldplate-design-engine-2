@@ -33,7 +33,6 @@ def _make_straight_channel_candidate(resolution=10, voxel_size_mm=0.5, baseplate
             'channel_width_fraction': 0.5,
             'baseplate_voxels': baseplate_voxels,
         },
-        grid_config={},
         resolution=resolution,
     )
     fluid = vol.astype(bool)
@@ -56,7 +55,6 @@ def _make_straight_channel_candidate(resolution=10, voxel_size_mm=0.5, baseplate
 def _make_tpms_candidate(resolution=10, voxel_size_mm=0.5):
     vol, meta = tpms3d.generate_diamond_3d(
         params={'threshold': 0.0, 'wavelength_px': 8.0},
-        grid_config={},
         resolution=resolution,
     )
     fluid = vol.astype(bool)
@@ -343,7 +341,6 @@ class TestSolidBaseplatePrepend:
         dx_mm = 0.5
         vol_raw, _ = channels3d.generate_straight_channel_3d(
             params={'num_channels': 4, 'channel_width_fraction': 0.5, 'baseplate_voxels': 0},
-            grid_config={},
             resolution=12,
         )
         bc4 = s4_bc.get_equal_pumping_power_boundary_conditions(
