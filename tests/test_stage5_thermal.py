@@ -420,8 +420,9 @@ class TestMetrics:
     def test_compute_temperature_statistics(self):
         """Test temperature statistics computation."""
         # Create test temperature field
-        temperature = np.random.rand(10, 10, 10) * 50 + 25
-        volume = np.random.rand(10, 10, 10) > 0.5
+        rng = np.random.default_rng(42)
+        temperature = rng.random((10, 10, 10)) * 50 + 25
+        volume = rng.random((10, 10, 10)) > 0.5
         volume = volume.astype(np.uint8)
         
         stats = metrics_module.compute_temperature_statistics(temperature, volume)

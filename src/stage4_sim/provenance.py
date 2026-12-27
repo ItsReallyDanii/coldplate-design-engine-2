@@ -4,7 +4,7 @@ Provenance tracking for Stage 4 simulation.
 
 import json
 import subprocess
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any
 
@@ -55,7 +55,7 @@ def create_provenance_record(
         Provenance record dictionary
     """
     return {
-        'timestamp': datetime.utcnow().isoformat() + 'Z',
+        'timestamp': datetime.now(timezone.utc).isoformat(),
         'stage': 'stage4_sim',
         'schema_version': '1.0',
         'candidate_id': candidate_id,
