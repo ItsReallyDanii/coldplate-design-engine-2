@@ -14,7 +14,6 @@ from typing import Any
 
 def generate_straight_channel_3d(
     params: dict[str, Any],
-    grid_config: dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
 ) -> tuple[np.ndarray, dict[str, Any]]:
@@ -34,7 +33,6 @@ def generate_straight_channel_3d(
         params: Parameters dict (must have 'num_channels', 'channel_width_fraction';
             optional 'orientation' in {'vertical', 'horizontal'} defaulting to
             'vertical', and optional 'baseplate_voxels' defaulting to 0)
-        grid_config: Grid configuration
         height_mm: Height of extrusion in mm
         resolution: Grid resolution (nx=ny=nz=resolution)
 
@@ -65,27 +63,32 @@ def generate_straight_channel_3d(
     # Create 3D volume
     volume = np.zeros((nz, ny, nx), dtype=np.uint8)
 
+    def _fractional_channel_bounds(n_voxels: int, channel_idx: int, pitch: float) -> tuple[int, int]:
+        if channel_width_fraction <= 0.0:
+            return 0, 0
+        lo = (channel_idx + 0.5 * (1.0 - channel_width_fraction)) * pitch
+        hi = (channel_idx + 0.5 * (1.0 + channel_width_fraction)) * pitch
+        start = max(0, int(np.floor(lo + 0.5)))
+        end = min(n_voxels, int(np.floor(hi + 0.5)))
+        if end <= start:
+            center_idx = min(n_voxels - 1, max(0, int(np.floor((channel_idx + 0.5) * pitch))))
+            start = center_idx
+            end = min(n_voxels, center_idx + 1)
+        return start, end
+
     if orientation == 'vertical':
         # Calculate channel pitch along axis 1 (y) so solid walls form vertical fins spanning axis 0
         pitch = ny / num_channels
-        channel_width_px = int(pitch * channel_width_fraction)
         for i in range(num_channels):
-            center = int((i + 0.5) * pitch)
-            half_width = channel_width_px // 2
-            y_start = max(0, center - half_width)
-            y_end = min(ny, center + half_width + 1)
+            y_start, y_end = _fractional_channel_bounds(ny, i, pitch)
 
             # Channel spans all axis 0 (fin height) and all axis 2 (flow direction)
             volume[:, y_start:y_end, :] = 1
     else:
         # Legacy ablation layout: slabs along axis 0, spanning all axis 1 and axis 2
         pitch = nz / num_channels
-        channel_width_px = int(pitch * channel_width_fraction)
         for i in range(num_channels):
-            center = int((i + 0.5) * pitch)
-            half_width = channel_width_px // 2
-            z_start = max(0, center - half_width)
-            z_end = min(nz, center + half_width + 1)
+            z_start, z_end = _fractional_channel_bounds(nz, i, pitch)
 
             volume[z_start:z_end, :, :] = 1
 
@@ -110,7 +113,6 @@ def generate_straight_channel_3d(
 
 def generate_serpentine_channel_3d(
     params: dict[str, Any],
-    grid_config: dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
 ) -> tuple[np.ndarray, dict[str, Any]]:
@@ -126,7 +128,6 @@ def generate_serpentine_channel_3d(
 
     Args:
         params: Parameters dict (channel_width_px, num_passes)
-        grid_config: Grid configuration
         height_mm: Height of extrusion in mm
         resolution: Grid resolution
 
@@ -223,7 +224,6 @@ def generate_serpentine_channel_3d(
 
 def generate_pin_fin_3d(
     params: dict[str, Any],
-    grid_config: dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100
 ) -> tuple[np.ndarray, dict[str, Any]]:
@@ -233,7 +233,6 @@ def generate_pin_fin_3d(
     
     Args:
         params: Parameters dict (must have pin_diameter, spacing)
-        grid_config: Grid configuration
         height_mm: Height of pins in mm
         resolution: Grid resolution
         

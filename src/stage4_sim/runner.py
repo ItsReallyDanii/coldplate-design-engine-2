@@ -75,7 +75,16 @@ def simulate_and_save_candidate(
     """
     output_dir = Path(output_dir)
 
-    grid = mesh_or_grid.setup_simulation_grid(volume, voxel_size_mm=voxel_size_mm)
+    geometry_metadata: dict[str, Any] | None = None
+    if isinstance(candidate_data, dict):
+        geometry_metadata = candidate_data.get("metadata") or (
+            candidate_data.get("provenance", {}).get("stage2_source")
+        )
+    grid = mesh_or_grid.setup_simulation_grid(
+        volume,
+        voxel_size_mm=voxel_size_mm,
+        geometry_metadata=geometry_metadata,
+    )
 
     start_time = time.time()
     sim_result = solver.run_flow_simulation(grid, boundary_conditions)
@@ -186,7 +195,7 @@ def finalize_stage4_run(
     output_dir = Path(output_dir)
     matched = compare.verify_matched_conditions(results)
     comp_metrics = compare.compute_comparison_metrics(results)
-    summary_text = compare.generate_comparison_summary(results, comp_metrics, matched)
+    summary_text = compare.generate_comparison_summary(comp_metrics, matched)
 
     comparison_paths = io.save_comparison_results(
         output_dir, comp_metrics, matched, summary_text

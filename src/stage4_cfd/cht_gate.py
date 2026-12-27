@@ -21,7 +21,11 @@ from scipy.sparse import linalg as splinalg
 from typing import Any
 from collections.abc import Sequence
 
-from stage4_sim import compare as stage4_compare
+from stage4_sim import (
+    boundary_conditions as stage4_bc,
+    compare as stage4_compare,
+    mesh_or_grid as stage4_mesh,
+)
 from stage5_thermal import load_cases, compare as stage5_compare
 
 
@@ -48,10 +52,12 @@ SUPPORTED_CHT_CANDIDATES: tuple[str, ...] = (
     "primitive_p4_t00",
     "gyroid_p3_t00",
     "diamond_p3_t00",
+    "diamond_p4_t00",
 )
 
 # Regime configuration table mapping pumping-power regimes to default straight-channel
-# baselines, crossover policies, and required (E_Nu, E_f) crossover thresholds.
+# baselines, crossover policies, and required (E_Nu, E_f) crossover thresholds
+# calibrated under Stage 4 turbulent_dw flow physics (Experiment A).
 CHT_REGIME_CONFIGS: dict[str, dict[str, Any]] = {
     "low_power_003w": {
         "regime_id": "low_power_003w",
@@ -60,26 +66,31 @@ CHT_REGIME_CONFIGS: dict[str, dict[str, Any]] = {
         "max_pumping_power_w": 0.09,
         "default_reference_candidate": "straight_ch_20_d50",
         "default_tpms_candidate": "primitive_p4_t00",
-        "reference_w_unseen_k": 30.77,
+        "reference_w_unseen_k": 31.04,
         "tpms_escalation_allowed": True,
         "crossover_policy": "ALLOW_WITH_CROSSOVER_CHECK",
         "crossover_thresholds": (
             {
-                "min_E_Nu": 2.0,
+                "min_E_Nu": 2.5,
                 "max_E_f": 1.5,
-                "label": "E_Nu >= 2.0 with E_f <= 1.5",
+                "label": "E_Nu >= 2.5 with E_f <= 1.5",
             },
             {
                 "min_E_Nu": 3.0,
-                "max_E_f": 2.5,
-                "label": "E_Nu >= 3.0 with E_f <= 2.5",
+                "max_E_f": 3.0,
+                "label": "E_Nu >= 3.0 with E_f <= 3.0",
+            },
+            {
+                "min_E_Nu": 4.0,
+                "max_E_f": 5.0,
+                "label": "E_Nu >= 4.0 with E_f <= 5.0",
             },
         ),
         "min_flow_rate_lpm": 0.85,
         "rationale": (
-            "Low-power crossover regime (0.03 W): TPMS can beat straight_ch_20_d50 "
-            "(30.77 K) at E_Nu >= 2.0 with E_f <= 1.5 (30.49 K, +0.29 K margin) or "
-            "E_Nu >= 3.0 with E_f <= 2.5 (28.43 K, +2.35 K margin)."
+            "Low-power turbulent_dw crossover regime (0.03 W): TPMS can beat "
+            "straight_ch_20_d50 (31.04 K) at E_Nu >= 2.5 with E_f <= 1.5, "
+            "E_Nu >= 3.0 with E_f <= 3.0, or E_Nu >= 4.0 with E_f <= 5.0."
         ),
     },
     "mid_power_015w": {
@@ -87,28 +98,33 @@ CHT_REGIME_CONFIGS: dict[str, dict[str, Any]] = {
         "nominal_pumping_power_w": 0.15,
         "min_pumping_power_w": 0.09,
         "max_pumping_power_w": CHT_HIGH_POWER_BLOCK_THRESHOLD_W,
-        "default_reference_candidate": "straight_ch_10_d50",
+        "default_reference_candidate": "straight_ch_20_d50",
         "default_tpms_candidate": "diamond_p3_t00",
-        "reference_w_unseen_k": 22.12,
+        "reference_w_unseen_k": 26.17,
         "tpms_escalation_allowed": True,
         "crossover_policy": "ALLOW_WITH_CROSSOVER_CHECK",
         "crossover_thresholds": (
             {
-                "min_E_Nu": 3.0,
-                "max_E_f": 1.0,
-                "label": "E_Nu >= 3.0 with E_f <= 1.0",
+                "min_E_Nu": 2.5,
+                "max_E_f": 1.5,
+                "label": "E_Nu >= 2.5 with E_f <= 1.5",
             },
             {
-                "min_E_Nu": 5.0,
-                "max_E_f": 2.5,
-                "label": "E_Nu >= 5.0 with E_f <= 2.5",
+                "min_E_Nu": 3.0,
+                "max_E_f": 3.0,
+                "label": "E_Nu >= 3.0 with E_f <= 3.0",
+            },
+            {
+                "min_E_Nu": 4.0,
+                "max_E_f": 5.0,
+                "label": "E_Nu >= 4.0 with E_f <= 5.0",
             },
         ),
         "min_flow_rate_lpm": stage4_compare.DEFAULT_MIN_FLOW_RATE_LPM,
         "rationale": (
-            "Mid-power crossover regime (0.15 W): TPMS only beats straight_ch_10_d50 "
-            "(22.12 K) at E_Nu >= 3.0 with E_f <= 1.0 (21.44 to 21.52 K) or "
-            "E_Nu >= 5.0 with E_f <= 2.5 (20.78 to 21.50 K)."
+            "Mid-power turbulent_dw crossover regime (0.15 W): TPMS can beat "
+            "straight_ch_20_d50 (26.17 K) at E_Nu >= 2.5 with E_f <= 1.5, "
+            "E_Nu >= 3.0 with E_f <= 3.0, or E_Nu >= 4.0 with E_f <= 5.0."
         ),
     },
     "high_power_050w_plus": {
@@ -116,17 +132,39 @@ CHT_REGIME_CONFIGS: dict[str, dict[str, Any]] = {
         "nominal_pumping_power_w": 0.50,
         "min_pumping_power_w": CHT_HIGH_POWER_BLOCK_THRESHOLD_W,
         "max_pumping_power_w": None,
-        "default_reference_candidate": "straight_ch_10_d50",
-        "default_tpms_candidate": None,
-        "reference_w_unseen_k": 17.46,
-        "tpms_escalation_allowed": False,
-        "crossover_policy": "BLOCK_TPMS_BASEPLATE_CONDUCTION_DOMINATED",
-        "crossover_thresholds": (),
+        "default_reference_candidate": "straight_ch_20_d50",
+        "default_tpms_candidate": "diamond_p4_t00",
+        "reference_w_unseen_k": 21.38,
+        "tpms_escalation_allowed": True,
+        "crossover_policy": "ALLOW_WITH_CROSSOVER_CHECK",
+        "crossover_thresholds": (
+            {
+                "min_E_Nu": 2.5,
+                "max_E_f": 1.0,
+                "label": "E_Nu >= 2.5 with E_f <= 1.0",
+            },
+            {
+                "min_E_Nu": 3.0,
+                "max_E_f": 1.5,
+                "label": "E_Nu >= 3.0 with E_f <= 1.5",
+            },
+            {
+                "min_E_Nu": 4.0,
+                "max_E_f": 3.0,
+                "label": "E_Nu >= 4.0 with E_f <= 3.0",
+            },
+            {
+                "min_E_Nu": 5.0,
+                "max_E_f": 5.0,
+                "label": "E_Nu >= 5.0 with E_f <= 5.0",
+            },
+        ),
         "min_flow_rate_lpm": stage4_compare.DEFAULT_MIN_FLOW_RATE_LPM,
         "rationale": (
-            "Blocked at P_pump >= 0.50 W: baseplate conduction dominates total thermal "
-            "resistance; 0 of 36 TPMS (E_f, E_Nu) combinations up to E_Nu = 5.0 beat "
-            "straight_ch_10_d50 (17.46 K; best TPMS is 19.77 to 20.14 K)."
+            "High-power turbulent_dw crossover regime (P_pump >= 0.50 W): TPMS can "
+            "beat straight_ch_20_d50 (21.38 K) at E_Nu >= 2.5 with E_f <= 1.0, "
+            "E_Nu >= 3.0 with E_f <= 1.5, E_Nu >= 4.0 with E_f <= 3.0, or "
+            "E_Nu >= 5.0 with E_f <= 5.0."
         ),
     },
 }
@@ -142,6 +180,7 @@ CHT_FALSIFICATION_CANDIDATES: tuple[str, ...] = (
 
 SUPPORTED_CHT_GEOMETRIES: tuple[str, ...] = CHT_FALSIFICATION_CANDIDATES + (
     "straight_ch_12_d50",
+    "diamond_p4_t00",
 )
 
 # Strict external Navier-Stokes CHT provenance & convergence guardrails
@@ -149,7 +188,6 @@ EXTERNAL_CHT_MAX_CONTINUITY_RESIDUAL = 1e-4
 EXTERNAL_CHT_MAX_ENERGY_RESIDUAL = 1e-6
 EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT = 2.0
 EXTERNAL_CHT_MAX_GRID_INDEPENDENCE_ERROR_PCT = stage5_compare.DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT
-EXTERNAL_CHT_MAX_PUMPING_POWER_ERROR_PCT = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE * 100.0
 _DISALLOWED_EXTERNAL_SOLVER_TOKENS = (
     "heuristic",
     "plug_flow",
@@ -174,9 +212,9 @@ def get_cht_regime_config(target_pumping_power_w: float) -> dict[str, Any]:
     Resolve the CHT pumping-power regime configuration for `target_pumping_power_w`.
 
     Maps:
-    - P_pump >= 0.50 W -> `high_power_050w_plus` (TPMS blocked by default; baseplate conduction dominated)
-    - P_pump <= 0.09 W -> `low_power_003w` (0.03 W crossover regime; baseline `straight_ch_20_d50`)
-    - 0.09 W < P_pump < 0.50 W -> `mid_power_015w` (0.15 W crossover regime; baseline `straight_ch_10_d50`)
+    - P_pump >= 0.50 W -> `high_power_050w_plus` (0.50 W+ turbulent_dw crossover regime; baseline `straight_ch_20_d50`)
+    - P_pump <= 0.09 W -> `low_power_003w` (0.03 W turbulent_dw crossover regime; baseline `straight_ch_20_d50`)
+    - 0.09 W < P_pump < 0.50 W -> `mid_power_015w` (0.15 W turbulent_dw crossover regime; baseline `straight_ch_20_d50`)
     """
     if not _is_finite_number(target_pumping_power_w) or float(target_pumping_power_w) <= 0.0:
         raise ValueError(
@@ -223,7 +261,7 @@ def evaluate_crossover_threshold(
             break
 
     meets = matched_tier is not None
-    if regime["regime_id"] == "high_power_050w_plus":
+    if not regime.get("tpms_escalation_allowed", True) or not thresholds:
         status = "NO_CROSSOVER_IN_HIGH_POWER_REGIME"
     else:
         status = "CROSSOVER_THRESHOLD_MET" if meets else "BELOW_CROSSOVER_THRESHOLD"
@@ -246,10 +284,11 @@ def screen_cht_regime(
     allow_high_power_override: bool = False,
 ) -> dict[str, Any]:
     """
-    Pre-CHT regime screen to prevent futile high-power (>= 0.50 W) TPMS 3D CFD
-    runs and select the regime-matched straight-channel baseline and crossover
-    targets for the 0.03 to 0.15 W window.
+    Pre-CHT regime screen to select the regime-matched straight-channel baseline
+    (`straight_ch_20_d50`) and calibrated `turbulent_dw` crossover targets across
+    low-power (0.03 W), mid-power (0.15 W), and high-power (>= 0.50 W) regimes.
 
+    Accepts `allow_high_power_override` for backward API compatibility.
     Never launches heuristic simulation or external CHT promotion.
     """
     regime = get_cht_regime_config(target_pumping_power_w)
@@ -274,7 +313,7 @@ def screen_cht_regime(
             if _is_tpms_candidate(cid, fam):
                 tpms_candidates.append(cid)
 
-    in_high_power_block = (p >= CHT_HIGH_POWER_BLOCK_THRESHOLD_W) and (len(tpms_candidates) > 0)
+    in_high_power_block = (not regime.get("tpms_escalation_allowed", True)) and (len(tpms_candidates) > 0)
 
     if in_high_power_block and not allow_high_power_override:
         status = "BLOCKED"
@@ -283,10 +322,8 @@ def screen_cht_regime(
         blocked_candidates = list(tpms_candidates)
         reason_code = "BASEPLATE_CONDUCTION_DOMINATED_HIGH_POWER"
         reason = (
-            f"TPMS CHT escalation blocked at P_pump = {p:.3f} W (>= {CHT_HIGH_POWER_BLOCK_THRESHOLD_W:.2f} W): "
-            f"baseplate conduction dominates thermal resistance; 0 of 36 TPMS (E_f, E_Nu) combinations "
-            f"up to E_Nu = 5.0 beat {regime['default_reference_candidate']} ({regime['reference_w_unseen_k']:.2f} K). "
-            f"Pass allow_high_power_override=True to explicitly override."
+            f"TPMS CHT escalation blocked at P_pump = {p:.3f} W: "
+            f"{regime['rationale']} Pass allow_high_power_override=True to explicitly override."
         )
     elif in_high_power_block and allow_high_power_override:
         status = "ALLOWED_WITH_OVERRIDE"
@@ -295,8 +332,7 @@ def screen_cht_regime(
         blocked_candidates = []
         reason_code = "HIGH_POWER_OVERRIDE_ENABLED"
         reason = (
-            f"Explicit high-power override enabled at P_pump = {p:.3f} W (>= {CHT_HIGH_POWER_BLOCK_THRESHOLD_W:.2f} W). "
-            f"Warning: baseplate conduction dominates this regime and TPMS has no known crossover up to E_Nu = 5.0."
+            f"Explicit high-power override enabled at P_pump = {p:.3f} W."
         )
     else:
         status = "ALLOWED"
@@ -369,6 +405,7 @@ def build_matched_power_geometry(
     - `primitive_p4_t00`: 4-period Schwarz-Primitive TPMS (isovalue t=0.0)
     - `gyroid_p3_t00`: 3-period Schoen-Gyroid TPMS (isovalue t=0.0)
     - `diamond_p3_t00`: 3-period Schwarz-Diamond TPMS (isovalue t=0.0)
+    - `diamond_p4_t00`: 4-period Schwarz-Diamond TPMS (isovalue t=0.0)
     """
     lx, ly, lz = DOMAIN_SIZE_MM
     dx = lx / nx
@@ -394,7 +431,7 @@ def build_matched_power_geometry(
         volume[:, fluid_y, z_fluid_start:z_fluid_end] = 1
         hydraulic_factor = 1.0
         family = "straight_channel"
-    elif candidate_id in ("diamond_p3_t00", "gyroid_p3_t00", "primitive_p4_t00"):
+    elif candidate_id in ("diamond_p3_t00", "diamond_p4_t00", "gyroid_p3_t00", "primitive_p4_t00"):
         x = (np.arange(nx) + 0.5) * dx
         y = (np.arange(ny) + 0.5) * dy
         z = (np.arange(z_fluid_end - z_fluid_start) + 0.5) * dz
@@ -402,16 +439,17 @@ def build_matched_power_geometry(
         z_span = (z_fluid_end - z_fluid_start) * dz
         kz = 2.0 * np.pi * 1.0 / z_span
 
-        if candidate_id == "diamond_p3_t00":
-            kx = 2.0 * np.pi * 3.0 / lx
-            ky = 2.0 * np.pi * 3.0 / ly
+        if candidate_id in ("diamond_p3_t00", "diamond_p4_t00"):
+            periods = 4.0 if candidate_id == "diamond_p4_t00" else 3.0
+            kx = 2.0 * np.pi * periods / lx
+            ky = 2.0 * np.pi * periods / ly
             phi = (
                 np.sin(kx * xx) * np.sin(ky * yy) * np.sin(kz * zz)
                 + np.sin(kx * xx) * np.cos(ky * yy) * np.cos(kz * zz)
                 + np.cos(kx * xx) * np.sin(ky * yy) * np.cos(kz * zz)
                 + np.cos(kx * xx) * np.cos(ky * yy) * np.sin(kz * zz)
             )
-            hydraulic_factor = 1.85
+            hydraulic_factor = 1.95 if candidate_id == "diamond_p4_t00" else 1.85
             family = "tpms_diamond"
         elif candidate_id == "gyroid_p3_t00":
             kx = 2.0 * np.pi * 3.0 / lx
@@ -462,15 +500,33 @@ def _solve_matched_power_flow(
     geom: dict[str, Any],
     target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
     max_pressure_drop_pa: float = stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
+    friction_model: str = stage4_bc.DEFAULT_FRICTION_MODEL,
+    k_minor: float | None = None,
 ) -> dict[str, Any]:
     """
-    Solve laminar flow distribution at matched pumping power P_pump = dP * Q = target_pumping_power_w.
+    Solve flow distribution at matched pumping power P_pump = dP * Q = target_pumping_power_w.
 
-    Uses Poiseuille-Brinkman hydraulic resistance R_h scaled by voxel porosity,
-    wetted perimeter (hydraulic diameter), and tortuosity factor so that
-    dP = sqrt(P_pump * R_h) and Q = sqrt(P_pump / R_h) satisfy dP * Q = P_pump
-    to machine precision (well within the 2% tolerance).
+    Uses Poiseuille laminar hydraulic resistance R_h_lam scaled iteratively by the
+    Darcy-Weisbach turbulent friction factor ratio (`compute_friction_factor_ratio`)
+    and optional minor-loss coefficient `k_minor` matching Stage 4 `turbulent_dw`
+    physics (exact laminar Poiseuille when Re <= 2300 and k_minor == 0).
+    Preserves P_pump = dP * Q within the 2% tolerance and enforces the
+    `max_pressure_drop_pa` (30 kPa) pressure-drop ceiling.
     """
+    if friction_model not in stage4_bc.VALID_FRICTION_MODELS:
+        raise ValueError(
+            f"Unsupported friction_model: {friction_model!r}. "
+            f"Expected one of {stage4_bc.VALID_FRICTION_MODELS}."
+        )
+    if k_minor is None:
+        resolved_k_minor = (
+            stage4_bc.DEFAULT_K_MINOR if friction_model == "turbulent_dw_minor" else 0.0
+        )
+    else:
+        resolved_k_minor = float(k_minor)
+        if resolved_k_minor < 0.0:
+            raise ValueError(f"k_minor must be non-negative, got {resolved_k_minor}")
+
     lx_m, ly_m, lz_m = (s / 1000.0 for s in DOMAIN_SIZE_MM)
     volume = geom["volume"].astype(bool)
     nx, ny, nz = geom["shape"]
@@ -487,8 +543,33 @@ def _solve_matched_power_flow(
     # Hydraulic diameter D_h = 4 * V_fluid / A_wetted
     d_h_m = max(4.0 * fluid_vol_m3 / wetted_area_m2, 1e-4)
 
-    # Laminar Poiseuille hydraulic resistance R_h = 32 * mu * L * factor / (A_flow * D_h^2)
-    r_h = (32.0 * WATER_MU_PA_S * lx_m * geom["hydraulic_factor"]) / (a_flow_m2 * (d_h_m ** 2))
+    # Laminar Poiseuille hydraulic resistance R_h_lam = 32 * mu * L * factor / (A_flow * D_h^2)
+    r_h_lam = (32.0 * WATER_MU_PA_S * lx_m * geom["hydraulic_factor"]) / (a_flow_m2 * (d_h_m ** 2))
+    r_h = r_h_lam
+
+    if friction_model != "laminar_darcy" or resolved_k_minor > 0.0:
+        omega = 0.5
+        max_iter = 60
+        rel_tol = 1e-8
+        for _ in range(max_iter):
+            dp_iter = min(float(np.sqrt(target_pumping_power_w * r_h)), float(max_pressure_drop_pa))
+            q_iter = dp_iter / r_h
+            u_bulk = q_iter / a_flow_m2
+            re_bulk = (WATER_RHO_KG_M3 * u_bulk * d_h_m) / WATER_MU_PA_S
+            ratio = (
+                1.0
+                if friction_model == "laminar_darcy"
+                else float(stage4_mesh.compute_friction_factor_ratio(re_bulk))
+            )
+            if resolved_k_minor > 0.0:
+                total_ratio = ratio + (resolved_k_minor * d_h_m * re_bulk) / (64.0 * lx_m)
+            else:
+                total_ratio = ratio
+            r_h_target = r_h_lam * max(total_ratio, 1.0)
+            if abs(r_h_target - r_h) / max(r_h, 1e-30) <= rel_tol:
+                r_h = r_h_target
+                break
+            r_h = float(np.exp((1.0 - omega) * np.log(r_h) + omega * np.log(r_h_target)))
 
     # Match pumping power P_pump = dP * Q = R_h * Q^2 = dP^2 / R_h
     dp_pa = float(np.sqrt(target_pumping_power_w * r_h))
@@ -497,6 +578,15 @@ def _solve_matched_power_flow(
     q_m3_s = dp_pa / r_h
     q_lpm = q_m3_s * 60000.0
     p_pump_w = dp_pa * q_m3_s
+
+    u_bulk_final = q_m3_s / a_flow_m2
+    re_final = (WATER_RHO_KG_M3 * u_bulk_final * d_h_m) / WATER_MU_PA_S
+    f_ratio_final = (
+        1.0
+        if friction_model == "laminar_darcy"
+        else float(stage4_mesh.compute_friction_factor_ratio(re_final))
+    )
+    flow_regime = stage4_mesh.classify_flow_regime(re_final)
 
     # Local axial velocity field u_x(x, y, z) in fluid cells conserving Q at every x-slice
     u_x = np.zeros((nx, ny, nz), dtype=np.float64)
@@ -513,6 +603,11 @@ def _solve_matched_power_flow(
         "pumping_power_w": p_pump_w,
         "hydraulic_resistance_pa_s_m3": r_h,
         "hydraulic_diameter_m": d_h_m,
+        "friction_model": friction_model,
+        "k_minor": float(resolved_k_minor),
+        "reynolds_number": float(re_final),
+        "friction_factor_ratio": float(f_ratio_final),
+        "flow_regime": flow_regime,
         "u_x": u_x,
     }
 
@@ -677,6 +772,8 @@ def run_matched_power_cht_gate_benchmark(
     reference_candidate_id: str | None = None,
     min_flow_rate_lpm: float | None = None,
     allow_high_power_override: bool = False,
+    friction_model: str = stage4_bc.DEFAULT_FRICTION_MODEL,
+    k_minor: float | None = None,
     command: str | None = None,
     commit: str | None = None,
 ) -> dict[str, Any]:
@@ -741,6 +838,8 @@ def run_matched_power_cht_gate_benchmark(
             geom_fine,
             target_pumping_power_w=target_pumping_power_w,
             max_pressure_drop_pa=max_pressure_drop_pa,
+            friction_model=friction_model,
+            k_minor=k_minor,
         )
 
         geom_coarse = build_matched_power_geometry(cid, *coarse_grid)
@@ -748,6 +847,8 @@ def run_matched_power_cht_gate_benchmark(
             geom_coarse,
             target_pumping_power_w=target_pumping_power_w,
             max_pressure_drop_pa=max_pressure_drop_pa,
+            friction_model=friction_model,
+            k_minor=k_minor,
         )
 
         op_fine = _build_cht_linear_operator(geom_fine, flow_fine)

@@ -1,7 +1,6 @@
 """Unit and CLI boundary tests for candidate ID allowlist and output path containment."""
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path

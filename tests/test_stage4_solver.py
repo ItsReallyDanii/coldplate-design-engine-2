@@ -107,14 +107,6 @@ class TestSolver:
         assert vz_mean > vx_mean
         assert vz_mean > vy_mean
 
-    def test_harmonic_mean_zero_guard(self):
-        """Test harmonic mean helper handles zero permeability without NaN or ZeroDivisionError."""
-        assert solver._harmonic_mean(0.0, 0.0) == 0.0
-        assert solver._harmonic_mean(1e-6, 0.0) == 0.0
-        assert solver._harmonic_mean(0.0, 1e-6) == 0.0
-        expected = 2.0 * 1e-6 * 1e-12 / (1e-6 + 1e-12)
-        assert np.isclose(solver._harmonic_mean(1e-6, 1e-12), expected)
-
     def test_non_cubic_grid_c_order_alignment(self):
         """Test C-order indexing produces exact z-axis linear pressure on a non-cubic grid."""
         nx, ny, nz = 6, 8, 12

@@ -11,8 +11,7 @@ from . import channels3d, tpms3d
 def promote_candidate_to_3d(
     candidate: dict[str, Any],
     height_mm: float = 2.0,
-    resolution: int = 100,
-    grid_config: dict[str, Any] | None = None
+    resolution: int = 100
 ) -> tuple[np.ndarray | None, dict[str, Any] | None, str | None]:
     """Promote a Stage 2 candidate to 3D geometry.
     
@@ -20,7 +19,6 @@ def promote_candidate_to_3d(
         candidate: Candidate dict from Stage 2 with family and params
         height_mm: Height of 3D geometry in mm
         resolution: Grid resolution for 3D volume
-        grid_config: Optional grid configuration
         
     Returns:
         Tuple of (volume, metadata, error_message)
@@ -29,36 +27,33 @@ def promote_candidate_to_3d(
     family = candidate['family']
     params = candidate['params']
     
-    if grid_config is None:
-        grid_config = {'nx': 100, 'ny': 100, 'dx': 0.0001, 'dy': 0.0001}
-    
     try:
         if family == 'straight_channel':
             volume, metadata = channels3d.generate_straight_channel_3d(
-                params, grid_config, height_mm, resolution
+                params, height_mm, resolution
             )
         elif family == 'serpentine_channel':
             volume, metadata = channels3d.generate_serpentine_channel_3d(
-                params, grid_config, height_mm, resolution
+                params, height_mm, resolution
             )
         elif family == 'pin_fin':
             volume, metadata = channels3d.generate_pin_fin_3d(
-                params, grid_config, height_mm, resolution
+                params, height_mm, resolution
             )
         elif family == 'gyroid_2d':
             # Promote 2D proxy to true 3D gyroid TPMS
             volume, metadata = tpms3d.generate_gyroid_3d(
-                params, grid_config, height_mm, resolution
+                params, height_mm, resolution
             )
         elif family == 'diamond_2d':
             # Promote 2D proxy to true 3D diamond TPMS
             volume, metadata = tpms3d.generate_diamond_3d(
-                params, grid_config, height_mm, resolution
+                params, height_mm, resolution
             )
         elif family == 'primitive_2d':
             # Promote 2D proxy to true 3D primitive TPMS
             volume, metadata = tpms3d.generate_primitive_3d(
-                params, grid_config, height_mm, resolution
+                params, height_mm, resolution
             )
         else:
             return None, None, f"Unsupported family: {family}"

@@ -26,7 +26,6 @@ from common.provenance import get_git_sha
 from stage3_geometry import tpms3d
 from stage4_sim import (
     boundary_conditions,
-    provenance as prov_mod,
     runner,
 )
 
@@ -161,10 +160,8 @@ def main():
     # Step 1 - Generate 3D Gyroid volume
     # ------------------------------------------------------------------
     print("\n[1] Generating 3D Gyroid volume...")
-    grid_config = {"nx": RESOLUTION, "ny": RESOLUTION, "nz": RESOLUTION}
     volume, _ = tpms3d.generate_gyroid_3d(
         params=GYROID_PARAMS,
-        grid_config=grid_config,
         resolution=RESOLUTION,
     )
     # volume is (nz, ny, nx), values: 1=fluid, 0=solid

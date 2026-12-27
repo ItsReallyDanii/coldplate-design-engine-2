@@ -238,7 +238,7 @@ def run_structural_screening(
             
             # Compute metrics
             candidate_metrics = metrics_module.compute_all_structural_metrics(
-                candidate, struct_results, manuf_results, material, volume
+                candidate, struct_results, manuf_results, material
             )
             
             # Add provenance
