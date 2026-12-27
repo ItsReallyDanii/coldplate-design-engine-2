@@ -31,7 +31,6 @@ class TestStraightChannelFractionalPorosity:
                 "channel_width_fraction": target,
                 "orientation": orientation,
             },
-            grid_config={},
             resolution=resolution,
         )
         porosity = float(np.mean(vol))
@@ -45,34 +44,34 @@ class TestStraightChannelFractionalPorosity:
     def test_supports_both_even_and_odd_channel_voxel_widths(self):
         # N=5 at res=40, f=0.50 -> exact even width 4 voxels, porosity 0.50
         vol5, _ = generate_straight_channel_3d(
-            {"num_channels": 5, "channel_width_fraction": 0.50}, {}, resolution=40
+            {"num_channels": 5, "channel_width_fraction": 0.50}, resolution=40
         )
         assert float(np.mean(vol5)) == pytest.approx(0.50, abs=1e-12)
         assert mesh_or_grid._mean_contiguous_run_length(vol5[0, :, 0].astype(bool)) == pytest.approx(4.0)
 
         # N=10 at res=40, f=0.50 -> exact even width 2 voxels, porosity 0.50
         vol10, _ = generate_straight_channel_3d(
-            {"num_channels": 10, "channel_width_fraction": 0.50}, {}, resolution=40
+            {"num_channels": 10, "channel_width_fraction": 0.50}, resolution=40
         )
         assert float(np.mean(vol10)) == pytest.approx(0.50, abs=1e-12)
         assert mesh_or_grid._mean_contiguous_run_length(vol10[0, :, 0].astype(bool)) == pytest.approx(2.0)
 
         # N=8 at res=40, f=0.50 -> odd width 3 voxels (within 0.5 voxel of 2.5)
         vol8, _ = generate_straight_channel_3d(
-            {"num_channels": 8, "channel_width_fraction": 0.50}, {}, resolution=40
+            {"num_channels": 8, "channel_width_fraction": 0.50}, resolution=40
         )
         assert mesh_or_grid._mean_contiguous_run_length(vol8[0, :, 0].astype(bool)) == pytest.approx(3.0)
 
         # N=20 at res=40, f=0.50 -> exact odd width 1 voxel, porosity 0.50 (no banker's rounding collapse)
         vol20, _ = generate_straight_channel_3d(
-            {"num_channels": 20, "channel_width_fraction": 0.50}, {}, resolution=40
+            {"num_channels": 20, "channel_width_fraction": 0.50}, resolution=40
         )
         assert float(np.mean(vol20)) == pytest.approx(0.50, abs=1e-12)
         assert mesh_or_grid._mean_contiguous_run_length(vol20[0, :, 0].astype(bool)) == pytest.approx(1.0)
 
         # N=12 at res=40, f=0.50 -> porosity 0.50 (no longer collapsed to 0.30)
         vol12, _ = generate_straight_channel_3d(
-            {"num_channels": 12, "channel_width_fraction": 0.50}, {}, resolution=40
+            {"num_channels": 12, "channel_width_fraction": 0.50}, resolution=40
         )
         assert float(np.mean(vol12)) == pytest.approx(0.50, abs=1e-12)
 
@@ -100,7 +99,6 @@ class TestSmoothWettedAreaAndFallback:
         wavelength_px = resolution / n_cells_per_axis
         vol, _ = self.GENERATORS[family](
             {"wavelength_px": wavelength_px, "threshold": 0.0},
-            {},
             resolution=resolution,
         )
         mask = vol.astype(bool)
@@ -263,7 +261,7 @@ class TestDiamondP4T00DiagnosticsAndRunner:
 
     def test_diamond_p4_t00_at_0_03w_reports_re_p95_and_localized_transition(self):
         vol, meta = generate_diamond_3d(
-            {"wavelength_px": 10.0, "threshold": 0.0}, {}, resolution=40
+            {"wavelength_px": 10.0, "threshold": 0.0}, resolution=40
         )
         grid = mesh_or_grid.setup_simulation_grid(
             vol, voxel_size_mm=0.5, geometry_metadata=meta
@@ -309,7 +307,7 @@ class TestDiamondP4T00DiagnosticsAndRunner:
 
         # Straight-channel candidate -> voxel area + Shah-London Po(AR)
         vol_sc, meta_sc = generate_straight_channel_3d(
-            {"num_channels": 4, "channel_width_fraction": 0.50}, {}, resolution=16
+            {"num_channels": 4, "channel_width_fraction": 0.50}, resolution=16
         )
         res_sc = runner.simulate_and_save_candidate(
             candidate_id="straight_test",
@@ -335,7 +333,7 @@ class TestDiamondP4T00DiagnosticsAndRunner:
 
         # TPMS gyroid candidate -> marching_cubes area + Po=64.0
         vol_tpms, meta_tpms = generate_gyroid_3d(
-            {"wavelength_px": 8.0, "threshold": 0.0}, {}, resolution=16
+            {"wavelength_px": 8.0, "threshold": 0.0}, resolution=16
         )
         res_tpms = runner.simulate_and_save_candidate(
             candidate_id="gyroid_test",
