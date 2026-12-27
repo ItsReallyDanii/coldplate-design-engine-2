@@ -42,6 +42,7 @@ from stage4_sim import (
     solver,
     boundary_conditions,
     metrics,
+    io,
 )
 
 # Grid settings: identical to existing full-run candidates
@@ -210,6 +211,11 @@ def build_control_provenance(
                 "iterations": sim_result["iterations"],
                 "solve_time_s": sim_result["solve_time_s"],
                 "tolerance": sim_result["tolerance"],
+                "friction_model": sim_result.get("friction_model"),
+                "k_minor": sim_result.get("k_minor"),
+                "outer_iterations": sim_result.get("outer_iterations"),
+                "outer_residual": sim_result.get("outer_residual"),
+                "convergence_status": sim_result.get("convergence_status"),
             },
             "config": {"mode": "control", "geometry_type": geometry_type},
         },

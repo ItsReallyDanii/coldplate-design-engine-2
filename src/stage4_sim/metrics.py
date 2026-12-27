@@ -246,6 +246,106 @@ def compute_geometric_metrics(
     }
 
 
+def compute_reynolds_and_friction_diagnostics(
+    simulation_result: Dict[str, Any],
+    grid: Dict[str, Any],
+    boundary_conditions: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Compute or extract Reynolds number and Darcy-Weisbach friction diagnostics.
+
+    LABEL: SIMULATED
+
+    Args:
+        simulation_result: Output from run_flow_simulation
+        grid: Grid dictionary
+        boundary_conditions: BC dictionary
+
+    Returns:
+        Dictionary with ``re_mean``, ``re_max``, ``f_eff_over_f_lam``,
+        ``flow_regime``, ``friction_model``, ``outer_iterations``, and
+        ``outer_residual``.
+    """
+    from . import mesh_or_grid
+    from . import boundary_conditions as bc_module
+
+    existing = simulation_result.get('friction_diagnostics')
+    if isinstance(existing, dict) and 're_mean' in existing and 're_max' in existing:
+        return {
+            're_mean': float(existing['re_mean']),
+            're_max': float(existing['re_max']),
+            'f_eff_over_f_lam': float(existing['f_eff_over_f_lam']),
+            'flow_regime': str(existing['flow_regime']),
+            'friction_model': str(existing['friction_model']),
+            'k_minor': float(existing.get('k_minor', 0.0)),
+            'outer_iterations': int(existing['outer_iterations']),
+            'outer_residual': float(existing['outer_residual']),
+            'label': 'SIMULATED',
+            'method': 'darcy_weisbach_reynolds_diagnostics',
+        }
+
+    fluid_mask = np.asarray(grid['fluid_mask'], dtype=bool)
+    voxel_size_mm = float(grid.get('voxel_size_mm', 0.1))
+    d_h = float(
+        grid.get('hydraulic_diameter_m')
+        or mesh_or_grid.compute_hydraulic_diameter(
+            fluid_mask, voxel_size_mm=voxel_size_mm
+        )
+    )
+    rho = float(boundary_conditions.get('fluid_density_kg_m3', 1000.0))
+    mu = float(boundary_conditions.get('fluid_viscosity_pa_s', 0.001))
+    friction_model = str(
+        simulation_result.get(
+            'friction_model',
+            boundary_conditions.get('friction_model', bc_module.DEFAULT_FRICTION_MODEL),
+        )
+    )
+    k_minor = float(
+        simulation_result.get('k_minor', boundary_conditions.get('k_minor', 0.0))
+    )
+
+    if np.any(fluid_mask):
+        vel = simulation_result['velocity']
+        vx = vel['vx'][fluid_mask]
+        vy = vel['vy'][fluid_mask]
+        vz = vel['vz'][fluid_mask]
+        v_mag = np.sqrt(vx * vx + vy * vy + vz * vz)
+        re_fluid = (rho * v_mag * d_h) / mu
+        re_mean = float(np.mean(re_fluid))
+        re_max = float(np.max(re_fluid))
+        if friction_model == 'laminar_darcy':
+            f_eff_over_f_lam = 1.0
+        else:
+            channel_length_m = float(fluid_mask.shape[2]) * (voxel_size_mm / 1000.0)
+            k_lam = (d_h ** 2) / 32.0
+            k_eff = mesh_or_grid.compute_effective_turbulent_permeability(
+                k_lam=k_lam,
+                reynolds=re_fluid,
+                d_h=d_h,
+                channel_length_m=channel_length_m,
+                k_minor=k_minor,
+            )
+            f_eff_over_f_lam = float(np.mean(k_lam / np.maximum(k_eff, 1e-30)))
+    else:
+        re_mean = 0.0
+        re_max = 0.0
+        f_eff_over_f_lam = 1.0
+
+    flow_regime = mesh_or_grid.classify_flow_regime(re_mean)
+    return {
+        're_mean': re_mean,
+        're_max': re_max,
+        'f_eff_over_f_lam': f_eff_over_f_lam,
+        'flow_regime': flow_regime,
+        'friction_model': friction_model,
+        'k_minor': k_minor,
+        'outer_iterations': int(simulation_result.get('outer_iterations', 1)),
+        'outer_residual': float(simulation_result.get('outer_residual', 0.0)),
+        'label': 'SIMULATED',
+        'method': 'darcy_weisbach_reynolds_diagnostics',
+    }
+
+
 def compute_all_metrics(
     simulation_result: Dict[str, Any],
     grid: Dict[str, Any],
@@ -307,6 +407,13 @@ def compute_all_metrics(
         pressure_metrics['pressure_drop_pa'],
         flow_metrics['flow_rate_m3_s']
     )
+
+    # Reynolds and friction diagnostics (SIMULATED)
+    friction_diagnostics = compute_reynolds_and_friction_diagnostics(
+        simulation_result,
+        grid,
+        boundary_conditions
+    )
     
     # Geometric metrics (GEOMETRIC)
     geometric = compute_geometric_metrics(grid)
@@ -319,7 +426,8 @@ def compute_all_metrics(
             'velocity_statistics': velocity_stats,
             'flow_uniformity': uniformity,
             'hydraulic_resistance': resistance,
-            'pumping_power': pumping_power
+            'pumping_power': pumping_power,
+            'friction_diagnostics': friction_diagnostics
         },
         'geometric_quantities': geometric,
         'proxy_quantities': {
@@ -331,7 +439,10 @@ def compute_all_metrics(
         'solver_info': {
             'converged': simulation_result['converged'],
             'iterations': simulation_result['iterations'],
-            'solve_time_s': simulation_result['solve_time_s']
+            'solve_time_s': simulation_result['solve_time_s'],
+            'friction_model': friction_diagnostics['friction_model'],
+            'outer_iterations': friction_diagnostics['outer_iterations'],
+            'outer_residual': friction_diagnostics['outer_residual']
         }
     }
     
