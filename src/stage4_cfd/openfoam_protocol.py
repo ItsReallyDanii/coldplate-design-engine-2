@@ -29,9 +29,28 @@ MIN_CELLS_PER_FEATURE: int = 4
 MIN_REFINEMENT_RATIO: float = 1.5
 
 _STRAIGHT_CHANNEL_SPECS: Dict[str, Dict[str, Any]] = {
-    "straight_ch_10_d50": {"n_channels": 10, "duty_cycle": 0.5},
-    "straight_ch_12_d50": {"n_channels": 12, "duty_cycle": 0.5},
-    "straight_ch_20_d50": {"n_channels": 20, "duty_cycle": 0.5},
+    "straight_ch_10_d50": {"n_channels": 10, "duty_cycle": 0.5, "family": "straight_channel"},
+    "straight_ch_12_d50": {"n_channels": 12, "duty_cycle": 0.5, "family": "straight_channel"},
+    "straight_ch_16_d50": {"n_channels": 16, "duty_cycle": 0.5, "family": "straight_channel"},
+    "straight_ch_20_d50": {"n_channels": 20, "duty_cycle": 0.5, "family": "straight_channel"},
+    "straight_ch_24_d50": {"n_channels": 24, "duty_cycle": 0.5, "family": "straight_channel"},
+    "straight_ch_28_d50": {"n_channels": 28, "duty_cycle": 0.5, "family": "straight_channel"},
+    "straight_ch_32_d50": {"n_channels": 32, "duty_cycle": 0.5, "family": "straight_channel"},
+    "manifold_straight_ch_16_d50": {
+        "n_channels": 16,
+        "duty_cycle": 0.5,
+        "family": "manifold_straight_channel",
+    },
+    "manifold_straight_ch_20_d50": {
+        "n_channels": 20,
+        "duty_cycle": 0.5,
+        "family": "manifold_straight_channel",
+    },
+    "manifold_straight_ch_24_d50": {
+        "n_channels": 24,
+        "duty_cycle": 0.5,
+        "family": "manifold_straight_channel",
+    },
 }
 
 _TPMS_PERIOD_SPECS: Dict[str, Dict[str, Any]] = {
@@ -154,7 +173,7 @@ def _inspect_candidate_resolution(
             "z": float(min(cells_per_baseplate_z, cells_per_fluid_z)),
         }
         return {
-            "family": "straight_channel",
+            "family": str(spec.get("family", "straight_channel")),
             "min_fluid_channel_mm": float(min(fluid_channel_y_mm, fluid_core_z_mm)),
             "min_solid_fin_mm": float(min(solid_fin_y_mm, baseplate_mm)),
             "cells_per_fluid_channel": float(cells_per_channel_y),
@@ -260,6 +279,51 @@ def validate_grid_for_candidates(
     }
 
 
+def _round_up_multiple(value: int, step: int) -> int:
+    """Return the smallest positive multiple of ``step`` that is >= ``value``."""
+    return int(((max(1, int(value)) + int(step) - 1) // int(step)) * int(step))
+
+
+def _default_grid_for_candidate(
+    candidate_id: str,
+    grid_level: str,
+    *,
+    min_cells_per_feature: int = MIN_CELLS_PER_FEATURE,
+    min_refinement_ratio: float = MIN_REFINEMENT_RATIO,
+) -> Tuple[int, int, int]:
+    """
+    Return the default channel-aligned coarse or fine grid for ``candidate_id``.
+
+    Candidates compatible with ``DEFAULT_COARSE_CELLS`` / ``DEFAULT_FINE_CELLS``
+    (including ``straight_ch_20_d50``, ``manifold_straight_ch_20_d50``,
+    ``straight_ch_10_d50``, and all TPMS candidates) keep those exact grids.
+    Straight/manifold channel variants whose half-period count does not divide
+    the nominal ``ny`` (or requires more cells to satisfy ``min_cells_per_feature``)
+    round ``ny`` up to the smallest aligned multiple satisfying both
+    ``min_cells_per_feature`` and ``min_refinement_ratio``.
+    """
+    base_coarse = DEFAULT_COARSE_CELLS
+    base_fine = DEFAULT_FINE_CELLS
+    if candidate_id not in _STRAIGHT_CHANNEL_SPECS:
+        return base_fine if grid_level == "fine" else base_coarse
+
+    spec = _STRAIGHT_CHANNEL_SPECS[candidate_id]
+    half_periods = int(round(int(spec["n_channels"]) / float(spec["duty_cycle"])))
+    coarse_ny = _round_up_multiple(
+        max(base_coarse[1], int(min_cells_per_feature) * half_periods),
+        half_periods,
+    )
+    if grid_level == "coarse":
+        return (base_coarse[0], coarse_ny, base_coarse[2])
+
+    min_fine_ny = max(
+        base_fine[1],
+        int(math.ceil(float(min_refinement_ratio) * float(coarse_ny) - 1e-12)),
+    )
+    fine_ny = _round_up_multiple(min_fine_ny, half_periods)
+    return (base_fine[0], fine_ny, base_fine[2])
+
+
 def validate_openfoam_grid_pair(
     coarse_grid: Sequence[int],
     fine_grid: Sequence[int],
@@ -280,18 +344,12 @@ def validate_openfoam_grid_pair(
         min_cells_per_feature=min_cells_per_feature,
         domain_size_mm=domain_size_mm,
     )
-    fine_info = validate_grid_for_candidates(
-        fine_grid,
-        candidates,
-        grid_label="fine_grid",
-        min_cells_per_feature=min_cells_per_feature,
-        domain_size_mm=domain_size_mm,
-    )
+    norm_fine = _normalize_grid(fine_grid, "fine_grid")
 
     refinement_ratio_by_axis: Dict[str, float] = {}
     for idx, axis in enumerate(("x", "y", "z")):
         c_n = coarse_info["grid"][idx]
-        f_n = fine_info["grid"][idx]
+        f_n = norm_fine[idx]
         ratio = float(f_n) / float(c_n)
         if ratio + 1e-12 < min_refinement_ratio:
             raise ValueError(
@@ -301,6 +359,68 @@ def validate_openfoam_grid_pair(
                 f"(candidates={list(candidates)})."
             )
         refinement_ratio_by_axis[axis] = ratio
+
+    domain = (float(domain_size_mm[0]), float(domain_size_mm[1]), float(domain_size_mm[2]))
+    fine_spacing_mm = compute_grid_spacing_mm(norm_fine, domain)
+
+    straight_half_periods = [
+        int(round(int(_STRAIGHT_CHANNEL_SPECS[cid]["n_channels"]) / float(_STRAIGHT_CHANNEL_SPECS[cid]["duty_cycle"])))
+        for cid in candidates
+        if cid in _STRAIGHT_CHANNEL_SPECS
+    ]
+    mixed_straight_pitches = len(set(straight_half_periods)) > 1
+    primary_half_periods = straight_half_periods[0] if straight_half_periods else None
+    primary_fine_aligned = (
+        primary_half_periods is not None and (norm_fine[1] % primary_half_periods == 0)
+    )
+
+    fine_candidates: Dict[str, Dict[str, Any]] = {}
+    for cid in candidates:
+        use_grid = norm_fine
+        use_spacing = fine_spacing_mm
+        if (
+            mixed_straight_pitches
+            and primary_fine_aligned
+            and cid in _STRAIGHT_CHANNEL_SPECS
+        ):
+            spec = _STRAIGHT_CHANNEL_SPECS[cid]
+            hp = int(round(int(spec["n_channels"]) / float(spec["duty_cycle"])))
+            if norm_fine[1] % hp != 0:
+                ny_aligned = _round_up_multiple(
+                    max(
+                        norm_fine[1],
+                        int(math.ceil(float(min_refinement_ratio) * float(coarse_info["grid"][1]) - 1e-12)),
+                        int(min_cells_per_feature) * hp,
+                    ),
+                    hp,
+                )
+                use_grid = (norm_fine[0], ny_aligned, norm_fine[2])
+                use_spacing = compute_grid_spacing_mm(use_grid, domain)
+
+        res = _inspect_candidate_resolution(
+            candidate_id=cid,
+            grid=use_grid,
+            spacing_mm=use_spacing,
+            domain_size_mm=domain,
+            grid_label="fine_grid",
+            min_cells_per_feature=min_cells_per_feature,
+        )
+        if use_grid != norm_fine:
+            res["aligned_grid"] = list(use_grid)
+        fine_candidates[cid] = res
+
+    dx, dy, dz = fine_spacing_mm["x"], fine_spacing_mm["y"], fine_spacing_mm["z"]
+    is_isotropic = math.isclose(dx, dy, rel_tol=1e-9, abs_tol=1e-12) and math.isclose(
+        dx, dz, rel_tol=1e-9, abs_tol=1e-12
+    )
+    fine_voxel_mm = dx if is_isotropic else max(dx, dy, dz)
+    fine_info = {
+        "grid": list(norm_fine),
+        "cell_spacing_mm": fine_spacing_mm,
+        "voxel_mm": float(fine_voxel_mm),
+        "is_isotropic": bool(is_isotropic),
+        "candidates": fine_candidates,
+    }
 
     return {
         "coarse": coarse_info,
@@ -574,7 +694,7 @@ def generate_openfoam_case_spec(
     selected_grid = (
         grid_cells
         if grid_cells is not None
-        else (DEFAULT_FINE_CELLS if grid_level == "fine" else DEFAULT_COARSE_CELLS)
+        else _default_grid_for_candidate(candidate_id, grid_level)
     )
     grid_info = validate_grid_for_candidates(
         selected_grid,

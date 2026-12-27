@@ -2654,3 +2654,45 @@ class TestReynoldsRegimeTurbulenceSelectorAndGate:
         assert "straight_ch_20_d50" in docstring
         assert "straight_ch_10_d50" not in docstring
 
+    def test_openfoam_protocol_supports_all_cht_candidates_with_aligned_grids(self):
+        from stage4_cfd import openfoam_protocol
+
+        proto = openfoam_protocol.build_openfoam_cht_protocol()
+        fine_res = proto["mesh_independence"]["candidate_resolution"]["fine"]
+        assert fine_res["manifold_straight_ch_20_d50"]["family"] == "manifold_straight_channel"
+        assert fine_res["manifold_straight_ch_20_d50"]["cells_per_fluid_channel"] == pytest.approx(6.0)
+        assert fine_res["straight_ch_16_d50"]["aligned_grid"] == [240, 256, 48]
+        assert fine_res["straight_ch_16_d50"]["cells_per_fluid_channel"] == pytest.approx(8.0)
+        assert fine_res["manifold_straight_ch_16_d50"]["aligned_grid"] == [240, 256, 48]
+
+        for cid in cht_gate.SUPPORTED_CHT_GEOMETRIES:
+            coarse = openfoam_protocol.generate_openfoam_case_spec(
+                cid, 0.15, "unseen_downstream_strip", grid_level="coarse"
+            )
+            fine = openfoam_protocol.generate_openfoam_case_spec(
+                cid, 0.15, "unseen_downstream_strip", grid_level="fine"
+            )
+            assert coarse["feature_resolution"]["min_cells_per_feature"] >= 4.0
+            assert fine["feature_resolution"]["min_cells_per_feature"] >= 4.0
+            for idx in range(3):
+                assert fine["grid_cells"][idx] / coarse["grid_cells"][idx] >= 1.5 - 1e-12
+
+        # Explicit unaligned grids are still rejected for newly registered candidates
+        with pytest.raises(ValueError, match=r"straight_ch_16_d50.*integer channel alignment.*axis 'y'"):
+            openfoam_protocol.generate_openfoam_case_spec(
+                "straight_ch_16_d50",
+                0.15,
+                "unseen_downstream_strip",
+                grid_level="fine",
+                grid_cells=(240, 240, 48),
+            )
+        with pytest.raises(ValueError, match=r"manifold_straight_ch_20_d50.*integer channel alignment.*axis 'y'"):
+            openfoam_protocol.generate_openfoam_case_spec(
+                "manifold_straight_ch_20_d50",
+                0.15,
+                "unseen_downstream_strip",
+                grid_level="coarse",
+                grid_cells=(180, 180, 32),
+            )
+
+
