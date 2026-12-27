@@ -24,16 +24,22 @@ def verify_velocity_npz(
 ) -> tuple[int, int, int]:
     """
     Verify that a saved ``velocity_field.npz`` exists, contains ``vx``, ``vy``,
-    and ``vz`` arrays with the expected shape, and has no NaN values.
+    and ``vz`` arrays (plus optional staggered Darcy face velocity arrays
+    ``vx_f``, ``vy_f``, ``vz_f``, ``vz_in``, ``vz_out``) with the expected
+    shapes, and has no NaN values.
 
     Returns:
-        Shape tuple of the verified velocity components.
+        Shape tuple of the verified cell-centered velocity components.
     """
     velocity_path = Path(velocity_path)
     assert velocity_path.exists(), f"MISSING: {velocity_path}"
 
+    cell_keys = {"vx", "vy", "vz"}
+    face_keys = {"vx_f", "vy_f", "vz_f", "vz_in", "vz_out"}
+
     with np.load(str(velocity_path), allow_pickle=False) as vf:
-        assert set(vf.keys()) == {"vx", "vy", "vz"}, (
+        actual_keys = set(vf.keys())
+        assert actual_keys in (cell_keys, cell_keys | face_keys), (
             f"velocity_field.npz missing or unexpected keys: {list(vf.keys())}"
         )
         shape = tuple(vf["vx"].shape)
@@ -44,6 +50,22 @@ def verify_velocity_npz(
                     f"Shape mismatch for {comp}: {arr.shape} != {tuple(expected_shape)}"
                 )
             assert not np.any(np.isnan(arr)), f"NaN in {comp}"
+
+        if face_keys.issubset(actual_keys):
+            nx, ny, nz = shape
+            expected_face_shapes = {
+                "vx_f": (max(nx - 1, 0), ny, nz),
+                "vy_f": (nx, max(ny - 1, 0), nz),
+                "vz_f": (nx, ny, max(nz - 1, 0)),
+                "vz_in": (nx, ny),
+                "vz_out": (nx, ny),
+            }
+            for comp, exp_face_shape in expected_face_shapes.items():
+                arr = vf[comp]
+                assert arr.shape == exp_face_shape, (
+                    f"Shape mismatch for {comp}: {arr.shape} != {exp_face_shape}"
+                )
+                assert not np.any(np.isnan(arr)), f"NaN in {comp}"
 
     return shape
 

@@ -45,7 +45,8 @@ All compared geometries MUST hold every parameter below constant (verified by `s
    - `2100 <= Re < 4000` (transitional band, e.g. `straight_ch_20_d50` at `0.15 W`): run `kOmegaSST` with wall `y+ <= 1.0` and `transitional_sensitivity_required = true` (dual-model `laminar` vs `kOmegaSST` sensitivity check). External `laminar` records in this band are rejected by `validate_external_cht_candidate` unless a valid `transitional_sensitivity_delta` audit against `kOmegaSST` is attached.
    - `Re >= 4000` (fully turbulent, e.g. `straight_ch_10_d50` at `0.15 W`, `Re = 4,551–5,317`): `kOmegaSST` is mandatory with wall `y+ <= 1.0`; `laminar` records are unconditionally rejected.
 4. **Two-Grid Mesh Independence**:
-   - Run every candidate on a coarse mesh (`40 x 40 x 8`, `0.50 mm` base cell) and fine mesh (`50 x 50 x 10`, `0.40 mm` base cell, or equivalent `snappyHexMesh` L0/L1 refinement).
+   - Run every candidate on a channel-aligned uniform coarse mesh (`160 x 160 x 32`, `0.125 mm` uniform spacing, `4` cells per `0.50 mm` fluid channel and `0.50 mm` solid fin on `straight_ch_20_d50`) and fine mesh (`240 x 240 x 48`, `0.0833 mm` uniform spacing, `6` cells per `0.50 mm` fluid channel and solid fin, or equivalent `snappyHexMesh` refinement preserving these minimums).
+   - **Refinement & Channel-Alignment Guardrails**: Custom coarse/fine grids MUST provide at least `4` cells across the smallest fluid channel and solid fin on the coarse grid, exact integer cells per fluid channel and solid fin on all straight-channel candidates (`straight_ch_20_d50`, `straight_ch_10_d50`, `straight_ch_12_d50`) to eliminate wall aliasing, and at least a `1.5x` per-axis refinement ratio from coarse to fine on `x`, `y`, and `z`.
    - Compute `grid_independence_error_pct = max_m |DeltaT_fine(m) - DeltaT_coarse(m)| / DeltaT_fine(m) * 100%`. Every candidate must satisfy `<= 3%`.
 5. **Protocol Manifest Generation**:
    ```python
