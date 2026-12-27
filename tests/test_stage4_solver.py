@@ -383,9 +383,15 @@ class TestTurbulentDarcyWeisbach:
         assert res_turb['friction_diagnostics']['flow_regime'] == 'laminar'
         assert res_turb['friction_diagnostics']['f_eff_over_f_lam'] == pytest.approx(1.0, abs=1e-12)
 
-        # Pressure drop and flow rate match legacy laminar Darcy within 0.1%
-        np.testing.assert_allclose(res_turb['pressure'], res_lam['pressure'], rtol=1e-3)
-        np.testing.assert_allclose(res_turb['velocity']['vz'], res_lam['velocity']['vz'], rtol=1e-3)
+        # Fluid pressure and velocity match legacy laminar Darcy within 0.1%
+        # (solid voxels are filled with outlet_pressure_pa on the fluid-masked CSR path)
+        fluid_mask = grid['fluid_mask']
+        np.testing.assert_allclose(
+            res_turb['pressure'][fluid_mask], res_lam['pressure'][fluid_mask], rtol=1e-3
+        )
+        np.testing.assert_allclose(
+            res_turb['velocity']['vz'][fluid_mask], res_lam['velocity']['vz'][fluid_mask], rtol=1e-3
+        )
 
     def test_turbulent_dw_and_minor_losses_convergence(self):
         """High-Re duct converges under turbulent_dw and turbulent_dw_minor with monotonically lower flow."""
@@ -503,8 +509,9 @@ class TestWarmStartedSpdCg:
         # Confirm CG path actually ran multiple inner iterations rather than direct spsolve
         assert res_cg['iterations'] > res_direct['iterations']
 
-        p_direct = res_direct['pressure']
-        p_cg = res_cg['pressure']
+        fluid_mask = grid['fluid_mask']
+        p_direct = res_direct['pressure'][fluid_mask]
+        p_cg = res_cg['pressure'][fluid_mask]
         p_rel = np.linalg.norm(p_cg - p_direct) / np.linalg.norm(p_direct)
         assert p_rel < 1e-5
 
@@ -544,7 +551,10 @@ class TestWarmStartedSpdCg:
         assert res_cold['converged'] is True
 
         assert res_warm['iterations'] < res_cold['iterations']
-        np.testing.assert_allclose(res_warm['pressure'], res_cold['pressure'], rtol=1e-4)
+        fluid_mask = grid['fluid_mask']
+        np.testing.assert_allclose(
+            res_warm['pressure'][fluid_mask], res_cold['pressure'][fluid_mask], rtol=1e-4
+        )
 
     @pytest.mark.parametrize("failure_mode", ["nonzero_info", "nonfinite"])
     def test_cg_failure_falls_back_to_spsolve_with_exact_dirichlet(self, monkeypatch, failure_mode):
@@ -950,6 +960,172 @@ class TestReusableCsrInexactCgAndAnderson:
         np.testing.assert_allclose(res_fb['pressure'], res_ref['pressure'], rtol=1e-10, atol=1e-10)
         np.testing.assert_array_equal(res_fb['pressure'][faces['inlet_mask']], bc['inlet_pressure_pa'])
         np.testing.assert_array_equal(res_fb['pressure'][faces['outlet_mask']], bc['outlet_pressure_pa'])
+
+    def test_fluid_masked_csr_reduces_dofs_and_nnz_and_enforces_neumann_walls(self):
+        """Regression test: fluid_mask restricts _InteriorPoissonCSR to connected interior fluid DOFs."""
+        shape = (12, 12, 12)
+        vol = np.zeros(shape, dtype=np.uint8)
+        # ~50% porosity straight channels connecting inlet (z=0) to outlet (z=-1)
+        vol[:, 0:6, :] = 1
+        fluid_mask = vol.astype(bool)
+        faces = mesh_or_grid.get_inlet_outlet_faces(shape)
+        inlet_mask = faces['inlet_mask']
+        outlet_mask = faces['outlet_mask']
+        bc_3d = inlet_mask | outlet_mask
+
+        op_full = solver._InteriorPoissonCSR(shape, 0.25, inlet_mask, outlet_mask)
+        op_fluid = solver._InteriorPoissonCSR(
+            shape, 0.25, inlet_mask, outlet_mask, fluid_mask=fluid_mask
+        )
+
+        expected_n_int = int(np.sum(fluid_mask & ~bc_3d))
+        assert op_fluid.n_int == expected_n_int
+        assert op_fluid.n_int < op_full.n_int
+        assert op_fluid.A_ii.nnz < op_full.A_ii.nnz
+
+        # Solid-wall permeability must not affect A_ii, diag, or rhs_unit (zero-flux Neumann)
+        perm_a = np.full(shape, 1e-14, dtype=np.float64)
+        perm_a[fluid_mask] = 1e-8
+        perm_b = np.full(shape, 1e-2, dtype=np.float64)
+        perm_b[fluid_mask] = 1e-8
+
+        op_fluid.update(perm_a)
+        data_a = op_fluid.A_ii.data.copy()
+        diag_a = op_fluid.diag.copy()
+        rhs_a = op_fluid.rhs_unit.copy()
+
+        op_fluid.update(perm_b)
+        np.testing.assert_array_equal(op_fluid.A_ii.data, data_a)
+        np.testing.assert_array_equal(op_fluid.diag, diag_a)
+        np.testing.assert_array_equal(op_fluid.rhs_unit, rhs_a)
+
+    def test_fluid_masked_csr_handles_disconnected_fluid_pockets_without_singularity(self):
+        """Disconnected fluid pockets are excluded from A_ii, filled with outlet_p, and have zero velocity."""
+        shape = (12, 12, 12)
+        vol = np.zeros(shape, dtype=np.uint8)
+        # Main through-channel connected to inlet and outlet
+        vol[2:6, 2:6, :] = 1
+        # Isolated trapped fluid pocket disconnected from both inlet (z=0) and outlet (z=11)
+        pocket_mask = np.zeros(shape, dtype=bool)
+        pocket_mask[8:11, 8:11, 4:8] = True
+        vol[pocket_mask] = 1
+
+        fluid_mask = vol.astype(bool)
+        faces = mesh_or_grid.get_inlet_outlet_faces(shape)
+        inlet_mask = faces['inlet_mask']
+        outlet_mask = faces['outlet_mask']
+        bc_3d = inlet_mask | outlet_mask
+
+        op = solver._InteriorPoissonCSR(shape, 0.25, inlet_mask, outlet_mask, fluid_mask=fluid_mask)
+        connected_interior = (vol.astype(bool) & ~pocket_mask) & ~bc_3d
+        assert op.n_int == int(np.sum(connected_interior))
+
+        perm = np.full(shape, 1e-14, dtype=np.float64)
+        perm[fluid_mask] = 1e-8
+        op.update(perm)
+
+        inlet_p = 102325.0
+        outlet_p = 101325.0
+        res_op = op.solve(inlet_p, outlet_p, tol=1e-10, max_iter=2000, x0_pressure=None)
+        assert res_op['converged'] is True
+        assert np.all(np.isfinite(res_op['pressure']))
+        np.testing.assert_array_equal(res_op['pressure'][inlet_mask], inlet_p)
+        np.testing.assert_array_equal(res_op['pressure'][outlet_mask], outlet_p)
+        np.testing.assert_array_equal(res_op['pressure'][pocket_mask], outlet_p)
+        np.testing.assert_array_equal(res_op['pressure'][~fluid_mask & ~bc_3d], outlet_p)
+
+        # End-to-end turbulent_dw run on the same geometry with trapped pocket
+        grid = mesh_or_grid.setup_simulation_grid(vol, voxel_size_mm=0.25)
+        bc = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=1000.0, friction_model='turbulent_dw'
+        )
+        res = solver.run_flow_simulation(grid, bc, solver_params={'direct_threshold': 1000})
+        assert res['converged'] is True
+        assert np.all(np.isfinite(res['pressure']))
+        np.testing.assert_array_equal(res['pressure'][pocket_mask], bc['outlet_pressure_pa'])
+        # Interior of trapped pocket has zero pressure gradient -> zero velocity
+        np.testing.assert_allclose(res['velocity']['vx'][pocket_mask], 0.0, atol=1e-12)
+        np.testing.assert_allclose(res['velocity']['vy'][pocket_mask], 0.0, atol=1e-12)
+        np.testing.assert_allclose(res['velocity']['vz'][pocket_mask], 0.0, atol=1e-12)
+
+    def test_fluid_masked_csr_cg_failure_falls_back_to_compact_spsolve(self, monkeypatch):
+        """CG failure inside fluid-masked _InteriorPoissonCSR.solve uses spsolve(self.A_ii, rhs_i) directly."""
+        shape = (12, 12, 12)
+        vol = np.zeros(shape, dtype=np.uint8)
+        vol[2:10, 2:10, :] = 1
+        fluid_mask = vol.astype(bool)
+        faces = mesh_or_grid.get_inlet_outlet_faces(shape)
+        inlet_mask = faces['inlet_mask']
+        outlet_mask = faces['outlet_mask']
+        bc_3d = inlet_mask | outlet_mask
+
+        perm = np.full(shape, 1e-14, dtype=np.float64)
+        perm[fluid_mask] = 1e-8
+
+        op = solver._InteriorPoissonCSR(shape, 0.25, inlet_mask, outlet_mask, fluid_mask=fluid_mask)
+        op.update(perm)
+        inlet_p = 103325.0
+        outlet_p = 101325.0
+        ref = op.solve(inlet_p, outlet_p, tol=1e-12, max_iter=2000, x0_pressure=None)
+
+        def _failing_cg(A_ii, rhs_i, **kwargs):
+            return np.zeros_like(rhs_i), 1
+
+        def _forbid_full_build(*args, **kwargs):
+            raise AssertionError("build_pressure_poisson_operator must not be called on compact fallback")
+
+        monkeypatch.setattr(solver.splinalg, "cg", _failing_cg)
+        monkeypatch.setattr(solver, "build_pressure_poisson_operator", _forbid_full_build)
+
+        fb = op.solve(inlet_p, outlet_p, tol=1e-10, max_iter=2000, x0_pressure=None)
+        assert fb['converged'] is True
+        assert fb['iterations'] == 1
+        np.testing.assert_allclose(fb['pressure'], ref['pressure'], rtol=1e-10, atol=1e-10)
+        np.testing.assert_array_equal(fb['pressure'][inlet_mask], inlet_p)
+        np.testing.assert_array_equal(fb['pressure'][outlet_mask], outlet_p)
+        np.testing.assert_array_equal(fb['pressure'][~fluid_mask & ~bc_3d], outlet_p)
+
+    def test_run_flow_simulation_respects_k_solid_override_and_empty_connected_fluid(self, monkeypatch):
+        """Explicit k_solid retains full-domain CSR; disconnected-only fluid bypasses CSR."""
+        shape = (12, 12, 12)
+        vol = np.zeros(shape, dtype=np.uint8)
+        vol[2:10, 2:10, :] = 1
+        grid = mesh_or_grid.setup_simulation_grid(vol, voxel_size_mm=0.5)
+        bc = boundary_conditions.get_matched_boundary_conditions(
+            reference_pressure_drop_pa=1000.0, friction_model='turbulent_dw'
+        )
+
+        orig_cls = solver._InteriorPoissonCSR
+        recorded_fluid_masks = []
+
+        class _SpyCSR(orig_cls):
+            def __init__(self, shape, voxel_size_mm, inlet_mask, outlet_mask, fluid_mask=None):
+                recorded_fluid_masks.append(fluid_mask)
+                super().__init__(shape, voxel_size_mm, inlet_mask, outlet_mask, fluid_mask=fluid_mask)
+
+        monkeypatch.setattr(solver, "_InteriorPoissonCSR", _SpyCSR)
+
+        # Default k_solid=None passes fluid_mask
+        res_default = solver.run_flow_simulation(grid, bc, solver_params={'direct_threshold': 1000})
+        assert res_default['converged'] is True
+        assert len(recorded_fluid_masks) == 1
+        assert recorded_fluid_masks[-1] is not None
+
+        # Explicit k_solid override passes fluid_mask=None (full-domain operator)
+        res_porous = solver.run_flow_simulation(
+            grid, bc, solver_params={'direct_threshold': 1000, 'k_solid': 1e-10}
+        )
+        assert res_porous['converged'] is True
+        assert len(recorded_fluid_masks) == 2
+        assert recorded_fluid_masks[-1] is None
+
+        # Disconnected-only fluid (not touching inlet or outlet) bypasses _InteriorPoissonCSR
+        vol_disc = np.zeros(shape, dtype=np.uint8)
+        vol_disc[4:8, 4:8, 4:8] = 1
+        grid_disc = mesh_or_grid.setup_simulation_grid(vol_disc, voxel_size_mm=0.5)
+        res_disc = solver.run_flow_simulation(grid_disc, bc, solver_params={'direct_threshold': 1000})
+        assert res_disc['converged'] is True
+        assert len(recorded_fluid_masks) == 2
 
 
 if __name__ == '__main__':
