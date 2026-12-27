@@ -378,8 +378,12 @@ def compute_all_thermal_metrics(
             'thermal_solver': thermal_result.get('solver', 'unknown'),
             'flow_converged': candidate.get('solver_info', {}).get('converged', False),
             'heated_face_fluid_frac': thermal_result.get('heated_face_fluid_frac'),
+            'existing_baseplate_voxels': thermal_result.get('existing_baseplate_voxels', 0),
             'baseplate_voxels_prepended': thermal_result.get('baseplate_voxels_prepended', 0),
             'baseplate_thickness_mm': thermal_result.get('baseplate_thickness_mm', 0.0),
+            'total_baseplate_thickness_mm': thermal_result.get('total_baseplate_thickness_mm', 0.0),
+            'total_package_height_mm': thermal_result.get('total_package_height_mm'),
+            'envelope_mode': thermal_result.get('envelope_mode'),
             'allow_fluid_on_heated_face': thermal_result.get('allow_fluid_on_heated_face', False),
             'boundary_warning': thermal_result.get('boundary_warning'),
         }

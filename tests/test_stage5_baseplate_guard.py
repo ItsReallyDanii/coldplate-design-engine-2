@@ -443,3 +443,287 @@ class TestBaseplateConfigValidation:
             baseplate_voxels=2, allow_fluid_on_heated_face=True
         )
         assert s5_bc.verify_matched_thermal_conditions(bc1, bc_opt_in) is False
+
+
+class TestStage3InternalBaseplateCarving:
+    """Verify all six Stage 3 families carve solid baseplates inside the locked 4.0 mm envelope."""
+
+    @pytest.mark.parametrize(
+        'family,params',
+        [
+            ('straight_channel', {'num_channels': 3, 'channel_width_fraction': 0.4}),
+            ('serpentine_channel', {'channel_width_px': 4, 'num_passes': 3}),
+            ('pin_fin', {'pin_diameter_px': 4, 'nx_pins': 3, 'ny_pins': 3}),
+            ('gyroid_2d', {'threshold': 0.0, 'wavelength_px': 10.0}),
+            ('diamond_2d', {'threshold': 0.0, 'wavelength_px': 10.0}),
+            ('primitive_2d', {'threshold': 0.0, 'wavelength_px': 10.0}),
+        ],
+    )
+    def test_all_six_families_promoted_with_default_envelope_have_solid_heated_face_and_4mm_height(
+        self, family, params
+    ):
+        from stage3_geometry import promote as s3_promote, validate as s3_validate, config as s3_cfg
+        from stage5_thermal import load_cases as s5_load
+
+        candidate = {
+            'rank': 1,
+            'family': family,
+            'seed': 42,
+            'total_score': 100.0,
+            'params': dict(params),
+        }
+        res = s3_cfg.SMOKE_RESOLUTION
+        vol, meta, err = s3_promote.promote_candidate_to_3d(candidate, resolution=res)
+        assert err is None
+        assert vol is not None
+        assert vol.shape == (res, res, res)
+
+        # Solid heated face (axis 0 index 0) and exact 4.0 mm package height
+        assert s5_solver.compute_heated_face_fluid_fraction(vol, 'x_min') == 0.0
+        existing_bp = s5_solver.count_existing_solid_baseplate_voxels(vol, 'x_min')
+        assert existing_bp == s3_cfg.SMOKE_BASEPLATE_VOXELS
+        assert meta['baseplate_voxels'] == s3_cfg.SMOKE_BASEPLATE_VOXELS
+        assert meta['baseplate_thickness_mm'] == pytest.approx(1.0)
+        assert meta['total_package_height_mm'] == pytest.approx(4.0)
+        assert meta['height_mm'] == pytest.approx(4.0)
+        assert meta['envelope_mode'] == 'internal_carved'
+
+        # Inlet-to-outlet flow path must remain connected on coarse smoke grid
+        io_conn = s3_validate.check_inlet_outlet_connectivity(vol)
+        assert io_conn['inlet_outlet_connected'] is True
+
+        # Stage 5 metadata reconstruction must round-trip bit-for-bit
+        vol_reconstructed = s5_load.reconstruct_geometry_from_metadata(meta)
+        assert np.array_equal(vol, vol_reconstructed)
+
+    def test_optional_symmetric_top_cap_carving_preserves_4mm_height(self):
+        from stage3_geometry import promote as s3_promote
+
+        candidate = {
+            'rank': 1,
+            'family': 'gyroid_2d',
+            'seed': 7,
+            'total_score': 100.0,
+            'params': {'threshold': 0.0, 'wavelength_px': 10.0},
+        }
+        vol, meta, err = s3_promote.promote_candidate_to_3d(
+            candidate,
+            height_mm=4.0,
+            resolution=20,
+            baseplate_thickness_mm=1.0,
+            top_cap_thickness_mm=1.0,
+        )
+        assert err is None
+        assert vol.shape == (20, 20, 20)
+        assert np.all(vol[:5, :, :] == 0)
+        assert np.all(vol[-5:, :, :] == 0)
+        assert np.any(vol[5:-5, :, :] == 1)
+        assert meta['baseplate_voxels'] == 5
+        assert meta['top_cap_voxels'] == 5
+        assert meta['fluid_core_height_mm'] == pytest.approx(2.0)
+        assert meta['total_package_height_mm'] == pytest.approx(4.0)
+
+
+class TestDuplicateBaseplateGuardAndEnvelopeProvenance:
+    """Verify Stage 5 rejects duplicate padding on already-solid heated faces and records envelope metadata."""
+
+    @pytest.mark.parametrize('heated_face', ['x_min', 'x_max', 'y_min', 'y_max'])
+    def test_count_existing_solid_baseplate_voxels_all_faces(self, heated_face):
+        vol = np.ones((10, 10, 10), dtype=np.uint8)
+        assert s5_solver.count_existing_solid_baseplate_voxels(vol, heated_face) == 0
+
+        if heated_face == 'x_min':
+            vol[:3, :, :] = 0
+        elif heated_face == 'x_max':
+            vol[-3:, :, :] = 0
+        elif heated_face == 'y_min':
+            vol[:, :3, :] = 0
+        elif heated_face == 'y_max':
+            vol[:, -3:, :] = 0
+
+        assert s5_solver.count_existing_solid_baseplate_voxels(vol, heated_face) == 3
+
+    @pytest.mark.parametrize(
+        'extra_bc',
+        [
+            {'baseplate_voxels': 2},
+            {'baseplate_thickness_mm': 1.0},
+        ],
+    )
+    def test_duplicate_padding_raises_value_error_across_all_stage5_entrypoints(self, extra_bc):
+        cand = _make_straight_channel_candidate(resolution=10, voxel_size_mm=0.4, baseplate_voxels=2)
+        vol = cand['geometry']
+        vel = cand['velocity']
+        dx_mm = cand['grid_info']['voxel_size_mm']
+
+        bc = s5_bc.get_matched_thermal_boundary_conditions(heat_flux_w_m2=1e5, **extra_bc)
+        k_field = s5_coupling.prepare_thermal_conductivity_field(
+            vol, bc['k_solid_w_m_k'], bc['k_fluid_w_m_k']
+        )
+        h_field = s5_coupling.compute_convective_field(vel, vol, dx_mm, bc)
+
+        # 1. prepend_solid_baseplate
+        with pytest.raises(ValueError, match="Duplicate baseplate padding rejected"):
+            s5_solver.prepend_solid_baseplate(
+                volume=vol,
+                voxel_size_mm=dx_mm,
+                thermal_conductivity=k_field,
+                convective_coefficient=h_field,
+                velocity=vel,
+                boundary_conditions=bc,
+            )
+
+        # 2. solve_thermal_field
+        with pytest.raises(ValueError, match="Duplicate baseplate padding rejected"):
+            s5_solver.solve_thermal_field(
+                vol, k_field, dx_mm, bc, h_field, solver_params={'method': 'direct'}, velocity=vel
+            )
+
+        # 3. solve_thermal_fields_batch
+        face_shape = (vol.shape[1], vol.shape[2])
+        maps = {'uniform': np.full(face_shape, 1e5, dtype=np.float64)}
+        with pytest.raises(ValueError, match="Duplicate baseplate padding rejected"):
+            s5_solver.solve_thermal_fields_batch(
+                vol, k_field, dx_mm, bc, maps, h_field, solver_params={'method': 'direct'}, velocity=vel
+            )
+
+        # 4. run_coupled_thermal_simulation & run_hotspot_suite_evaluation
+        with pytest.raises(ValueError, match="Duplicate baseplate padding rejected"):
+            s5_coupling.run_coupled_thermal_simulation(cand, bc, {'method': 'direct'})
+        with pytest.raises(ValueError, match="Duplicate baseplate padding rejected"):
+            s5_coupling.run_hotspot_suite_evaluation(cand, bc, {'method': 'direct'}, splits=('dev',))
+
+    def test_internal_carved_and_external_prepended_envelope_metadata_in_results_and_provenance(self):
+        # Internal carved 4.0 mm package (10 voxels * 0.4 mm = 4.0 mm, 2-voxel = 0.8 mm baseplate)
+        cand_carved = _make_straight_channel_candidate(resolution=10, voxel_size_mm=0.4, baseplate_voxels=2)
+        bc_default = s5_bc.get_matched_thermal_boundary_conditions(heat_flux_w_m2=1e5)
+
+        res_carved = s5_coupling.run_coupled_thermal_simulation(cand_carved, bc_default, {'method': 'direct'})
+        assert res_carved['existing_baseplate_voxels'] == 2
+        assert res_carved['baseplate_voxels_prepended'] == 0
+        assert res_carved['total_baseplate_thickness_mm'] == pytest.approx(0.8)
+        assert res_carved['total_package_height_mm'] == pytest.approx(4.0)
+        assert res_carved['envelope_mode'] == 'internal_carved'
+
+        hs_carved = s5_coupling.run_hotspot_suite_evaluation(
+            cand_carved, bc_default, {'method': 'direct'}, splits=('dev',)
+        )
+        assert hs_carved['existing_baseplate_voxels'] == 2
+        assert hs_carved['baseplate_voxels_prepended'] == 0
+        assert hs_carved['total_baseplate_thickness_mm'] == pytest.approx(0.8)
+        assert hs_carved['total_package_height_mm'] == pytest.approx(4.0)
+        assert hs_carved['envelope_mode'] == 'internal_carved'
+
+        prov = s5_prov.create_stage5_provenance(cand_carved, bc_default, {'method': 'direct'}, res_carved, hs_carved)
+        for section in (prov['thermal_simulation'], prov['hotspot_suite']):
+            assert section['existing_baseplate_voxels'] == 2
+            assert section['baseplate_voxels_prepended'] == 0
+            assert section['total_baseplate_thickness_mm'] == pytest.approx(0.8)
+            assert section['total_package_height_mm'] == pytest.approx(4.0)
+            assert section['envelope_mode'] == 'internal_carved'
+
+        # External prepended legacy volume (0 existing, 2 prepended -> 12 * 0.4 = 4.8 mm)
+        cand_raw = _make_straight_channel_candidate(resolution=10, voxel_size_mm=0.4, baseplate_voxels=0)
+        bc_pad = s5_bc.get_matched_thermal_boundary_conditions(heat_flux_w_m2=1e5, baseplate_voxels=2)
+        res_pad = s5_coupling.run_coupled_thermal_simulation(cand_raw, bc_pad, {'method': 'direct'})
+        assert res_pad['existing_baseplate_voxels'] == 0
+        assert res_pad['baseplate_voxels_prepended'] == 2
+        assert res_pad['total_baseplate_thickness_mm'] == pytest.approx(0.8)
+        assert res_pad['total_package_height_mm'] == pytest.approx(4.8)
+        assert res_pad['envelope_mode'] == 'external_prepended'
+
+    @pytest.mark.parametrize('stage4_dir', ['results/stage4_sim_smoke', 'results/stage4_sim_full'])
+    def test_default_stage5_cli_run_succeeds_with_4mm_internal_carved_envelope(self, stage4_dir, tmp_path):
+        from stage5_thermal import cli as s5_cli
+
+        out_dir = tmp_path / os.path.basename(stage4_dir)
+        summary = s5_cli.run_thermal_validation(stage4_dir, str(out_dir))
+        assert summary['status'] == 'success'
+        assert summary['n_candidates'] >= 2
+
+        for cand_name in os.listdir(out_dir):
+            prov_path = out_dir / cand_name / 'provenance.json'
+            if not prov_path.exists():
+                continue
+            with open(prov_path, 'r') as f:
+                prov = json.load(f)
+            ts = prov['thermal_simulation']
+            assert ts['converged'] is True
+            assert ts['heated_face_fluid_frac'] == 0.0
+            assert ts['existing_baseplate_voxels'] > 0
+            assert ts['baseplate_voxels_prepended'] == 0
+            assert ts['total_package_height_mm'] == pytest.approx(4.0)
+            assert ts['envelope_mode'] == 'internal_carved'
+
+
+class TestConstantEnvelopeTPMSRankingRegression:
+    """Controlled regression test: gyroid_p4_t00 vs diamond_p4_t00 at P_pump=0.15W, dP_max=30kPa."""
+
+    def test_gyroid_vs_diamond_p4_t00_constant_envelope_w_unseen_ranking(self):
+        rankings = []
+        for res in (20, 24):
+            dx_mm = 4.0 / res
+            bp_vox = res // 4
+            wavelength_px = res / 4.0
+            w_by_name = {}
+            for name, gen_fn in (
+                ('gyroid_p4_t00', tpms3d.generate_gyroid_3d),
+                ('diamond_p4_t00', tpms3d.generate_diamond_3d),
+            ):
+                vol, meta = gen_fn(
+                    {'threshold': 0.0, 'wavelength_px': wavelength_px},
+                    height_mm=4.0,
+                    resolution=res,
+                    baseplate_voxels=bp_vox,
+                    voxel_size_mm=dx_mm,
+                )
+                grid = s4_grid.setup_simulation_grid(vol, voxel_size_mm=dx_mm, geometry_metadata=meta)
+                bc4 = s4_bc.get_equal_pumping_power_boundary_conditions(
+                    target_pumping_power_w=0.15, max_pressure_drop_pa=30000.0
+                )
+                sim4 = s4_solver.run_flow_simulation(grid, bc4)
+                assert sim4['converged'] is True
+                m4 = s4_metrics.compute_all_metrics(sim4, grid, bc4)
+
+                dp_pa = m4['simulated_quantities']['pressure_drop']['pressure_drop_pa']
+                p_pump_w = m4['simulated_quantities']['pumping_power']['pumping_power_w']
+                assert dp_pa <= 30000.0
+                assert p_pump_w == pytest.approx(0.15, rel=0.02)
+
+                cand = {
+                    'candidate_id': name,
+                    'geometry': vol,
+                    'pressure': sim4['pressure'],
+                    'velocity': sim4['velocity'],
+                    'metrics': m4,
+                    'solver_info': {'converged': sim4['converged']},
+                    'grid_info': {'shape': vol.shape, 'voxel_size_mm': dx_mm},
+                }
+                bc5 = s5_bc.get_matched_thermal_boundary_conditions(heat_flux_w_m2=1e6)
+                bc5['k_solid_w_m_k'] = 385.0
+                hs = s5_coupling.run_hotspot_suite_evaluation(
+                    cand, bc5, {'tol': 1e-6}, splits=('held_out',)
+                )
+                assert hs['heated_face_fluid_frac'] == 0.0
+                assert hs['existing_baseplate_voxels'] == bp_vox
+                assert hs['baseplate_voxels_prepended'] == 0
+                assert hs['total_package_height_mm'] == pytest.approx(4.0)
+                assert hs['envelope_mode'] == 'internal_carved'
+                assert hs['splits']['held_out']['all_converged'] is True
+                w_by_name[name] = hs['splits']['held_out']['W_c']
+
+                # Duplicate baseplate padding must raise ValueError on carved TPMS
+                bc5_dup = s5_bc.get_matched_thermal_boundary_conditions(
+                    heat_flux_w_m2=1e6, baseplate_thickness_mm=1.0
+                )
+                with pytest.raises(ValueError, match="Duplicate baseplate padding rejected"):
+                    s5_coupling.run_hotspot_suite_evaluation(
+                        cand, bc5_dup, {'tol': 1e-6}, splits=('held_out',)
+                    )
+
+            ranking = sorted(w_by_name.keys(), key=lambda k: w_by_name[k])
+            rankings.append(ranking)
+            assert w_by_name['diamond_p4_t00'] < w_by_name['gyroid_p4_t00']
+
+        assert rankings[0] == rankings[1] == ['diamond_p4_t00', 'gyroid_p4_t00']
+

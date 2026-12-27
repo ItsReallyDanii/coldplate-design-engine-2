@@ -167,11 +167,21 @@ def run_coupled_thermal_simulation(
         solver_params = {}
 
     voxel_size_mm_in = candidate['grid_info']['voxel_size_mm']
+    heated_face = (boundary_conditions or {}).get('heated_face', 'x_min')
+    existing_bp_voxels = thermal_solver.count_existing_solid_baseplate_voxels(
+        candidate['geometry'], heated_face
+    )
     bp_voxels = thermal_solver.resolve_baseplate_voxels(boundary_conditions, voxel_size_mm_in)
-    bp_thickness_mm = float(bp_voxels * float(voxel_size_mm_in))
 
     volume, velocity, voxel_size_mm, k_field, h_field = _prepare_coupled_thermal_fields(
         candidate, boundary_conditions
+    )
+    envelope_meta = thermal_solver.compute_baseplate_envelope_metadata(
+        volume_shape=volume.shape,
+        voxel_size_mm=voxel_size_mm,
+        heated_face=heated_face,
+        existing_baseplate_voxels=existing_bp_voxels,
+        baseplate_voxels_prepended=bp_voxels,
     )
 
     # Baseplate layers (if any) were already prepended by _prepare_coupled_thermal_fields
@@ -189,8 +199,7 @@ def run_coupled_thermal_simulation(
     )
 
     thermal_result['h_field'] = h_field
-    thermal_result['baseplate_voxels_prepended'] = bp_voxels
-    thermal_result['baseplate_thickness_mm'] = bp_thickness_mm
+    thermal_result.update(envelope_meta)
     if bp_voxels > 0:
         thermal_result['volume'] = volume
         thermal_result['velocity'] = velocity
@@ -229,14 +238,23 @@ def run_hotspot_suite_evaluation(
         solver_params = {}
 
     voxel_size_mm_in = candidate['grid_info']['voxel_size_mm']
+    heated_face = (boundary_conditions or {}).get('heated_face', 'x_min')
+    existing_bp_voxels = thermal_solver.count_existing_solid_baseplate_voxels(
+        candidate['geometry'], heated_face
+    )
     bp_voxels = thermal_solver.resolve_baseplate_voxels(boundary_conditions, voxel_size_mm_in)
-    bp_thickness_mm = float(bp_voxels * float(voxel_size_mm_in))
 
     # Prepare geometry, velocity, k_field, and h_field once for all maps
     volume, velocity, voxel_size_mm, k_field, h_field = _prepare_coupled_thermal_fields(
         candidate, boundary_conditions
     )
-    heated_face = (boundary_conditions or {}).get('heated_face', 'x_min')
+    envelope_meta = thermal_solver.compute_baseplate_envelope_metadata(
+        volume_shape=volume.shape,
+        voxel_size_mm=voxel_size_mm,
+        heated_face=heated_face,
+        existing_baseplate_voxels=existing_bp_voxels,
+        baseplate_voxels_prepended=bp_voxels,
+    )
     _, face_shape = thermal_solver._get_heated_face_slice(volume.shape, heated_face)
 
     heated_face_fluid_frac, allow_fluid = thermal_solver.validate_heated_face_solid(
@@ -329,8 +347,12 @@ def run_hotspot_suite_evaluation(
         'base_heat_flux_w_m2': float(base_heat_flux_w_m2),
         'inlet_temperature_c': T_inlet,
         'heated_face_fluid_frac': heated_face_fluid_frac,
-        'baseplate_voxels_prepended': bp_voxels,
-        'baseplate_thickness_mm': bp_thickness_mm,
+        'existing_baseplate_voxels': envelope_meta['existing_baseplate_voxels'],
+        'baseplate_voxels_prepended': envelope_meta['baseplate_voxels_prepended'],
+        'baseplate_thickness_mm': envelope_meta['baseplate_thickness_mm'],
+        'total_baseplate_thickness_mm': envelope_meta['total_baseplate_thickness_mm'],
+        'total_package_height_mm': envelope_meta['total_package_height_mm'],
+        'envelope_mode': envelope_meta['envelope_mode'],
         'allow_fluid_on_heated_face': allow_fluid,
         'boundary_warning': boundary_warning,
         'splits': split_summaries,
