@@ -11,6 +11,8 @@ Flow axis convention (from stage4_sim.mesh_or_grid.get_inlet_outlet_faces):
 import numpy as np
 from typing import Tuple, Dict, Any
 
+from stage3_geometry.config import MIN_FEATURE_SIZE_MM
+
 
 def generate_straight_channel_3d(
     params: Dict[str, Any],
@@ -29,10 +31,19 @@ def generate_straight_channel_3d(
     controlled orientation ablations. Setting ``baseplate_voxels > 0`` adds a solid
     conduction baseplate at axis 0 indices ``0..baseplate_voxels-1``.
 
+    Supports finer-pitch microchannels (e.g., 24 to 32 channels) with physical
+    feature-size reporting against ``MIN_FEATURE_SIZE_MM = 0.5 mm``, and optional
+    manifold-fed layouts via ``manifold_zones`` (> 1) and/or
+    ``manifold_plenum_fraction`` (> 0).
+
     Args:
         params: Parameters dict (must have 'num_channels', 'channel_width_fraction';
             optional 'orientation' in {'vertical', 'horizontal'} defaulting to
-            'vertical', and optional 'baseplate_voxels' defaulting to 0)
+            'vertical', 'baseplate_voxels' defaulting to 0, 'domain_width_mm'
+            defaulting to 20.0, 'enforce_min_feature_size' defaulting to False,
+            'allow_manufacturing_exception' defaulting to False,
+            'manifold_zones' defaulting to 1, and 'manifold_plenum_fraction'
+            defaulting to 0.0)
         height_mm: Height of extrusion in mm
         resolution: Grid resolution (nx=ny=nz=resolution)
 
@@ -44,7 +55,30 @@ def generate_straight_channel_3d(
 
     # Get parameters
     num_channels = int(params.get('num_channels', 3))
-    channel_width_fraction = params.get('channel_width_fraction', 0.3)
+    if num_channels <= 0:
+        raise ValueError(f"num_channels must be positive, got {num_channels}")
+    channel_width_fraction = float(params.get('channel_width_fraction', 0.3))
+
+    domain_width_mm = float(params.get('domain_width_mm', 20.0))
+    if domain_width_mm <= 0.0:
+        raise ValueError(f"domain_width_mm must be positive, got {domain_width_mm}")
+
+    pitch_mm = domain_width_mm / num_channels
+    channel_width_mm = pitch_mm * channel_width_fraction
+    fin_thickness_mm = pitch_mm * (1.0 - channel_width_fraction)
+    min_feature_mm = min(channel_width_mm, fin_thickness_mm)
+    meets_min_feature_size = bool(min_feature_mm >= MIN_FEATURE_SIZE_MM - 1e-9)
+
+    enforce_min_feature_size = bool(params.get('enforce_min_feature_size', False))
+    allow_manufacturing_exception = bool(params.get('allow_manufacturing_exception', False))
+    if enforce_min_feature_size and not allow_manufacturing_exception and not meets_min_feature_size:
+        raise ValueError(
+            f"Straight-channel feature size ({min_feature_mm:.3f} mm; "
+            f"channel={channel_width_mm:.3f} mm, fin={fin_thickness_mm:.3f} mm for "
+            f"{num_channels} channels across {domain_width_mm:.1f} mm) violates "
+            f"MIN_FEATURE_SIZE_MM ({MIN_FEATURE_SIZE_MM:.2f} mm). "
+            "Pass allow_manufacturing_exception=True only with an approved tolerance exception."
+        )
 
     orientation_raw = params.get('orientation', 'vertical')
     orientation = 'vertical' if orientation_raw is None else str(orientation_raw).strip().lower()
@@ -58,6 +92,18 @@ def generate_straight_channel_3d(
     if baseplate_voxels < 0 or baseplate_voxels >= nz:
         raise ValueError(
             f"Invalid baseplate_voxels={baseplate_voxels}; must satisfy 0 <= baseplate_voxels < {nz}."
+        )
+
+    manifold_zones_raw = params.get('manifold_zones', 1)
+    manifold_zones = 1 if manifold_zones_raw is None else int(manifold_zones_raw)
+    if manifold_zones < 1:
+        raise ValueError(f"Invalid manifold_zones={manifold_zones}; must be >= 1.")
+
+    manifold_plenum_raw = params.get('manifold_plenum_fraction', 0.0)
+    manifold_plenum_fraction = 0.0 if manifold_plenum_raw is None else float(manifold_plenum_raw)
+    if not (0.0 <= manifold_plenum_fraction < 0.4):
+        raise ValueError(
+            f"Invalid manifold_plenum_fraction={manifold_plenum_fraction}; must be in [0.0, 0.4)."
         )
 
     # Create 3D volume
@@ -120,14 +166,40 @@ def generate_straight_channel_3d(
         for z_start, z_end in _allocate_channel_bounds(nz):
             volume[z_start:z_end, :, :] = 1
 
+    # Optional manifold distribution plenums and inter-zone headers along flow axis 2 (x)
+    # Opens transverse distribution headers in the upper fluid core while preserving baseplate
+    is_manifold = manifold_zones > 1 or manifold_plenum_fraction > 0.0
+    if is_manifold:
+        header_z_start = baseplate_voxels
+        plenum_vx = max(1, int(round(nx * manifold_plenum_fraction))) if manifold_plenum_fraction > 0.0 else 0
+        if plenum_vx > 0 and 2 * plenum_vx < nx:
+            volume[header_z_start:, :, :plenum_vx] = 1
+            volume[header_z_start:, :, nx - plenum_vx:] = 1
+        if manifold_zones > 1:
+            header_width = max(1, nx // (manifold_zones * 8))
+            for z_idx in range(1, manifold_zones):
+                x_center = int(round(z_idx * nx / manifold_zones))
+                x_lo = max(0, x_center - header_width // 2)
+                x_hi = min(nx, x_lo + header_width)
+                volume[header_z_start:, :, x_lo:x_hi] = 1
+
     # Optional solid conduction baseplate at x=0 (axis 0 indices 0..baseplate_voxels-1)
     if baseplate_voxels > 0:
         volume[:baseplate_voxels, :, :] = 0
 
     metadata = {
-        'type': '3d_straight_channel',
+        'type': '3d_manifold_straight_channel' if is_manifold else '3d_straight_channel',
         'num_channels': num_channels,
         'channel_width_fraction': channel_width_fraction,
+        'domain_width_mm': domain_width_mm,
+        'channel_width_mm': round(channel_width_mm, 6),
+        'fin_thickness_mm': round(fin_thickness_mm, 6),
+        'min_feature_mm': round(min_feature_mm, 6),
+        'min_feature_limit_mm': MIN_FEATURE_SIZE_MM,
+        'meets_min_feature_size': meets_min_feature_size,
+        'manufacturing_exception_applied': bool(allow_manufacturing_exception and not meets_min_feature_size),
+        'manifold_zones': manifold_zones,
+        'manifold_plenum_fraction': manifold_plenum_fraction,
         'orientation': orientation,
         'baseplate_voxels': baseplate_voxels,
         'heated_face_normal_axis': 0,
@@ -137,6 +209,26 @@ def generate_straight_channel_3d(
     }
 
     return volume, metadata
+
+
+def generate_manifold_straight_channel_3d(
+    params: Dict[str, Any],
+    height_mm: float = 2.0,
+    resolution: int = 100,
+) -> Tuple[np.ndarray, Dict[str, Any]]:
+    """Generate a manifold-fed 3D straight microchannel geometry.
+
+    Wraps ``generate_straight_channel_3d`` with manifold distribution defaults
+    (``manifold_zones=2``, ``manifold_plenum_fraction=0.10``) so parallel
+    microchannels are fed via transverse distribution plenums and split-flow
+    headers while preserving vertical fins and optional solid baseplate.
+    """
+    merged = dict(params)
+    merged.setdefault('num_channels', 20)
+    merged.setdefault('channel_width_fraction', 0.5)
+    merged.setdefault('manifold_zones', 2)
+    merged.setdefault('manifold_plenum_fraction', 0.10)
+    return generate_straight_channel_3d(merged, height_mm=height_mm, resolution=resolution)
 
 
 def generate_serpentine_channel_3d(

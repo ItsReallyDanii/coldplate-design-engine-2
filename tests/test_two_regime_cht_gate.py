@@ -612,6 +612,7 @@ class TestExploratoryHeuristicIsolationAndTemperatureRise:
             candidates=candidates,
             coarse_grid=(12, 24, 4),
             fine_grid=(16, 24, 8),
+            allow_high_drag_tpms_override=True,
         )
 
         # 2 candidates x 2 grids (fine + coarse) = 4 factorizations (not 24)
@@ -974,10 +975,17 @@ class TestTwoRegimeExternalCHTFalsification:
             "diamond_p3_t00": ("tpms_diamond", 2500.00, 3.6000, 13.94),
         }
 
+        legacy_tpms_comparison_candidates = (
+            "straight_ch_20_d50",
+            "straight_ch_10_d50",
+            "primitive_p4_t00",
+            "gyroid_p3_t00",
+            "diamond_p3_t00",
+        )
         from stage4_cfd import openfoam_protocol
 
         records = []
-        for cid in cht_gate.CHT_FALSIFICATION_CANDIDATES:
+        for cid in legacy_tpms_comparison_candidates:
             fam, dp_015, q_015, area_cm2 = hydraulics_015[cid]
             dp_pa = round(dp_015 * scale * power_scale_err, 4)
             q_lpm = round(q_015 * scale, 4)
@@ -1381,7 +1389,7 @@ class TestCrossoverRegimeCHTGate:
     def test_pre_cht_regime_screen_allows_tpms_at_or_above_050w_with_crossover_check(self, power_w):
         screen = cht_gate.screen_cht_regime(
             target_pumping_power_w=power_w,
-            candidates=("straight_ch_20_d50", "diamond_p4_t00", "primitive_p4_t00"),
+            candidates=("straight_ch_20_d50", "primitive_p4_t00"),
         )
         assert screen["status"] == "ALLOWED"
         assert screen["allowed"] is True
@@ -1399,7 +1407,7 @@ class TestCrossoverRegimeCHTGate:
     def test_high_power_override_flag_remains_backward_compatible(self):
         screen = cht_gate.screen_cht_regime(
             target_pumping_power_w=0.50,
-            candidates=("straight_ch_20_d50", "diamond_p4_t00"),
+            candidates=("straight_ch_20_d50", "primitive_p4_t00"),
             allow_high_power_override=True,
         )
         assert screen["status"] == "ALLOWED"
@@ -1474,7 +1482,7 @@ class TestCrossoverRegimeCHTGate:
 
         s015 = cht_gate.screen_cht_regime(
             target_pumping_power_w=0.15,
-            candidates=("straight_ch_20_d50", "gyroid_p3_t00"),
+            candidates=("straight_ch_20_d50", "primitive_p4_t00"),
         )
         assert s015["status"] == "ALLOWED"
         assert s015["allowed"] is True
@@ -1663,7 +1671,7 @@ class TestCrossoverRegimeCHTGate:
         assert res["decision"]["reference_candidate_id"] == "straight_ch_20_d50"
         assert {c["candidate_id"] for c in res["candidates"]} == {
             "straight_ch_20_d50",
-            "diamond_p4_t00",
+            "manifold_straight_ch_20_d50",
         }
         assert res["pumping_power_check"]["matched"] is True
         for f in res["decision"]["surviving_finalists"]:
@@ -2145,11 +2153,14 @@ class TestConsolidatedChtChecks:
         assert stage4_cfd.SUPPORTED_CHT_CANDIDATES is cht_gate.SUPPORTED_CHT_CANDIDATES
         assert "SUPPORTED_CHT_CANDIDATES" in stage4_cfd.__all__
         assert "SUPPORTED_CHT_GEOMETRIES" in stage4_cfd.__all__
-        assert len(cht_gate.SUPPORTED_CHT_CANDIDATES) == 7
+        assert len(cht_gate.SUPPORTED_CHT_CANDIDATES) == 14
         assert set(cht_gate.CHT_FALSIFICATION_CANDIDATES).issubset(
             set(cht_gate.SUPPORTED_CHT_CANDIDATES)
         )
         assert len(cht_gate.CHT_FALSIFICATION_CANDIDATES) == 5
+        assert "diamond_p3_t00" not in cht_gate.CHT_FALSIFICATION_CANDIDATES
+        assert "straight_ch_20_d50" in cht_gate.CHT_FALSIFICATION_CANDIDATES
+        assert "manifold_straight_ch_20_d50" in cht_gate.CHT_FALSIFICATION_CANDIDATES
 
     def test_low_and_mid_power_regimes_share_crossover_thresholds_tuple(self):
         low_cfg = cht_gate.CHT_REGIME_CONFIGS["low_power_003w"]
@@ -2225,6 +2236,169 @@ class TestConsolidatedChtChecks:
         ]
 
 
+class TestStraightChannelPivotAndTpmsDragGate:
+    """Verify straight-channel baseline pivot, E_f <= 3.0 pre-CHT TPMS drag gate, and fresh maps."""
+
+    @pytest.mark.parametrize("power_w", [0.03, 0.15, 0.50])
+    def test_screen_cht_regime_blocks_diamond_p3_t00_citing_ef_drag_gate(self, power_w):
+        screen = cht_gate.screen_cht_regime(
+            target_pumping_power_w=power_w,
+            candidates=("straight_ch_20_d50", "diamond_p3_t00"),
+        )
+        assert screen["status"] == "BLOCKED"
+        assert screen["allowed"] is False
+        assert screen["override_applied"] is False
+        assert screen["drag_screen_verdict"] == "BLOCKED"
+        assert screen["reason_code"] == "HIGH_DRAG_TPMS_EXCEEDS_EF_LIMIT"
+        assert "E_f <= 3.0" in screen["reason"]
+        assert screen["blocked_candidates"] == ["diamond_p3_t00"]
+        assert screen["drag_screen_details"]["diamond_p3_t00"]["E_f"] == pytest.approx(9.61)
+        assert screen["drag_screen_details"]["diamond_p3_t00"]["verdict"] == "BLOCKED_HIGH_DRAG_TPMS"
+
+    @pytest.mark.parametrize("power_w", [0.03, 0.15])
+    def test_screen_cht_regime_allows_diamond_p3_t00_with_explicit_override(self, power_w):
+        screen = cht_gate.screen_cht_regime(
+            target_pumping_power_w=power_w,
+            candidates=("straight_ch_20_d50", "diamond_p3_t00"),
+            allow_high_drag_tpms_override=True,
+        )
+        assert screen["status"] == "ALLOWED_WITH_OVERRIDE"
+        assert screen["allowed"] is True
+        assert screen["override_applied"] is True
+        assert screen["drag_screen_verdict"] == "ALLOWED_WITH_OVERRIDE"
+        assert screen["blocked_candidates"] == []
+        assert screen["drag_screen_details"]["diamond_p3_t00"]["verdict"] == "OVERRIDDEN_HIGH_DRAG_TPMS"
+
+    def test_screen_cht_regime_defaults_to_finned_straight_channels(self):
+        for power_w in (0.03, 0.15, 0.50):
+            screen = cht_gate.screen_cht_regime(target_pumping_power_w=power_w)
+            assert screen["status"] == "ALLOWED"
+            assert screen["allowed"] is True
+            assert screen["reference_candidate_id"] == "straight_ch_20_d50"
+            assert screen["candidates"] == ["straight_ch_20_d50", "manifold_straight_ch_20_d50"]
+            assert screen["tpms_candidates"] == []
+            assert screen["drag_screen_verdict"] == "PASS"
+
+    @pytest.mark.parametrize(
+        "candidate_id,expected_family,expected_meets_min_feature",
+        [
+            ("straight_ch_16_d50", "straight_channel", True),
+            ("straight_ch_20_d50", "straight_channel", True),
+            ("straight_ch_24_d50", "straight_channel", False),
+            ("straight_ch_28_d50", "straight_channel", False),
+            ("straight_ch_32_d50", "straight_channel", False),
+            ("manifold_straight_ch_16_d50", "manifold_straight_channel", True),
+            ("manifold_straight_ch_20_d50", "manifold_straight_channel", True),
+            ("manifold_straight_ch_24_d50", "manifold_straight_channel", False),
+        ],
+    )
+    def test_new_straight_and_manifold_geometries_build_and_solve_matched_power(
+        self, candidate_id, expected_family, expected_meets_min_feature
+    ):
+        geom = cht_gate.build_matched_power_geometry(candidate_id, nx=20, ny=64, nz=8)
+        assert geom["family"] == expected_family
+        assert geom["meets_min_feature_size"] is expected_meets_min_feature
+        assert geom["manufacturing_exception_required"] is (not expected_meets_min_feature)
+        assert 0.1 < geom["porosity"] < 0.9
+        assert geom["wetted_area_cm2"] > 0.0
+
+        flow = cht_gate._solve_matched_power_flow(geom, target_pumping_power_w=0.15)
+        assert flow["pumping_power_w"] == pytest.approx(0.15, rel=0.02)
+        assert flow["pressure_drop_pa"] <= 30000.0
+
+        if not expected_meets_min_feature:
+            with pytest.raises(ValueError, match="MIN_FEATURE_SIZE_MM"):
+                cht_gate.build_matched_power_geometry(
+                    candidate_id, nx=20, ny=64, nz=8, enforce_min_feature_size=True
+                )
+            geom_exc = cht_gate.build_matched_power_geometry(
+                candidate_id,
+                nx=20,
+                ny=64,
+                nz=8,
+                enforce_min_feature_size=True,
+                allow_manufacturing_exception=True,
+            )
+            assert geom_exc["candidate_id"] == candidate_id
+
+    def test_openfoam_protocol_generates_two_grid_specs_for_straight_variants_and_fresh_maps(self):
+        from stage4_cfd import openfoam_protocol
+
+        proto = openfoam_protocol.build_openfoam_cht_protocol()
+        assert proto["candidates"] == list(cht_gate.CHT_PRIMARY_CANDIDATES)
+        assert "diamond_p3_t00" not in proto["candidates"]
+        assert proto["tpms_drag_gate"]["max_E_f"] == pytest.approx(3.0)
+        assert proto["fresh_confirmation_heat_maps"] == [
+            "fresh_outlet_edge_bot",
+            "fresh_center_sharp",
+        ]
+        assert "drag_screen_verdict" in proto["required_report_fields"]
+
+        for cid in ("straight_ch_20_d50", "manifold_straight_ch_20_d50", "straight_ch_24_d50"):
+            for grid_level in ("coarse", "fine"):
+                for map_name in ("unseen_downstream_strip", "fresh_outlet_edge_bot", "fresh_center_sharp"):
+                    spec = openfoam_protocol.generate_openfoam_case_spec(
+                        cid, 0.15, map_name, grid_level=grid_level
+                    )
+                    assert spec["candidate_id"] == cid
+                    assert spec["heat_map_name"] == map_name
+                    assert spec["grid_level"] == grid_level
+                    assert spec["reference_candidate_id"] == "straight_ch_20_d50"
+
+        # Verify fresh confirmation heat maps integrate to exactly 100 W on 20x20 mm
+        for fresh_map in load_cases.FRESH_CONFIRMATION_HEAT_MAP_NAMES:
+            q = load_cases.generate_unseen_heat_map_flux(fresh_map, nx=20, ny=20, total_heat_load_w=100.0)
+            cell_area_m2 = (0.02 / 20) * (0.02 / 20)
+            assert float(np.sum(q) * cell_area_m2) == pytest.approx(100.0, rel=1e-9)
+
+    def test_evaluate_external_cht_results_blocks_high_drag_tpms_and_records_drag_and_fresh_summary(self):
+        # High-drag TPMS (E_f = 9.61) blocked without override
+        high_drag_payload = _make_regime_external_payload(
+            target_pumping_power_w=0.15,
+            ref_id="straight_ch_20_d50",
+            ref_w_k=27.444,
+            tpms_id="diamond_p3_t00",
+            tpms_family="tpms_diamond",
+            tpms_w_k=44.010,
+            tpms_e_nu=0.60,
+            tpms_e_f=9.61,
+        )
+        blocked = cht_gate.evaluate_external_cht_results(
+            high_drag_payload, target_pumping_power_w=0.15
+        )
+        assert blocked["status"] == "BLOCKED"
+        assert blocked["evidence_tier"] is None
+        assert blocked["drag_screen_summary"]["drag_screen_verdict"] == "BLOCKED"
+        assert blocked["drag_screen_summary"]["blocked_candidates"] == ["diamond_p3_t00"]
+
+        # With explicit override and fresh maps, external CHT records E_f verdict, drag ratio, and W_fresh
+        high_drag_payload[0]["fresh_map_temperatures_k"] = {
+            "fresh_outlet_edge_bot": 33.913,
+            "fresh_center_sharp": 31.200,
+        }
+        high_drag_payload[1]["fresh_map_temperatures_k"] = {
+            "fresh_outlet_edge_bot": 51.908,
+            "fresh_center_sharp": 48.500,
+        }
+        overridden = cht_gate.evaluate_external_cht_results(
+            high_drag_payload,
+            target_pumping_power_w=0.15,
+            allow_high_drag_tpms_override=True,
+        )
+        assert overridden["status"] == "COMPLETED"
+        assert overridden["evidence_tier"] == stage5_compare.EVIDENCE_TIER_CHT
+        assert overridden["drag_screen_summary"]["drag_screen_verdict"] == "ALLOWED_WITH_OVERRIDE"
+        assert overridden["drag_screen_summary"]["override_applied"] is True
+        by_cid = {c["candidate_id"]: c for c in overridden["drag_screen_summary"]["candidates"]}
+        assert by_cid["diamond_p3_t00"]["E_f"] == pytest.approx(9.61)
+        assert by_cid["diamond_p3_t00"]["drag_screen_verdict"] == "OVERRIDDEN_HIGH_DRAG_TPMS"
+        assert by_cid["diamond_p3_t00"]["W_reference_minus_candidate_k"] == pytest.approx(-16.566, abs=1e-2)
+        assert overridden["fresh_confirmation_summary"]["reference_W_fresh_k"] == pytest.approx(33.913)
+        fresh_by_cid = {c["candidate_id"]: c for c in overridden["fresh_confirmation_summary"]["candidates"]}
+        assert fresh_by_cid["diamond_p3_t00"]["W_fresh_k"] == pytest.approx(51.908)
+        assert fresh_by_cid["diamond_p3_t00"]["W_fresh_reference_minus_candidate_k"] == pytest.approx(-17.995, abs=1e-2)
+
+
 class TestReynoldsRegimeTurbulenceSelectorAndGate:
     """Verify Reynolds-regime turbulence selection, y+ enforcement, transitional audit, and docs alignment."""
 
@@ -2263,7 +2437,13 @@ class TestReynoldsRegimeTurbulenceSelectorAndGate:
     def test_protocol_and_case_spec_assign_turbulence_metadata_and_replace_placeholder(self):
         from stage4_cfd import openfoam_protocol
 
-        proto = openfoam_protocol.build_openfoam_cht_protocol(include_high_power_0p50w=True)
+        default_proto = openfoam_protocol.build_openfoam_cht_protocol(include_high_power_0p50w=True)
+        assert default_proto["regions"]["fluid"]["turbulence_model"] == "reynolds_regime_selected"
+
+        proto = openfoam_protocol.build_openfoam_cht_protocol(
+            include_high_power_0p50w=True,
+            candidates=("straight_ch_20_d50", "straight_ch_10_d50", "diamond_p3_t00"),
+        )
         fluid_cfg = proto["regions"]["fluid"]
         assert fluid_cfg["turbulence_model"] != "laminar_or_kOmegaSST_lowRe"
         assert fluid_cfg["turbulence_model"] == "reynolds_regime_selected"
@@ -2473,5 +2653,4 @@ class TestReynoldsRegimeTurbulenceSelectorAndGate:
         docstring = cht_gate._resolve_reference_candidate_id.__doc__ or ""
         assert "straight_ch_20_d50" in docstring
         assert "straight_ch_10_d50" not in docstring
-
 

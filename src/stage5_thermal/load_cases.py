@@ -87,6 +87,45 @@ UNSEEN_SHIFTING_HEAT_MAP_NAMES: Tuple[str, ...] = (
     "unseen_dual_diagonal",
 )
 
+# Two sequestered fresh confirmation heat maps for independent CHT confirmation
+FRESH_CONFIRMATION_HEAT_MAP_NAMES: Tuple[str, ...] = (
+    "fresh_outlet_edge_bot",
+    "fresh_center_sharp",
+)
+
+ALL_LOCKED_HEAT_MAP_NAMES: Tuple[str, ...] = (
+    UNSEEN_SHIFTING_HEAT_MAP_NAMES + FRESH_CONFIRMATION_HEAT_MAP_NAMES
+)
+
+
+def get_fresh_confirmation_heat_maps() -> Dict[str, Dict[str, Any]]:
+    """
+    Return the two sequestered fresh confirmation heat-map specifications
+    (``fresh_outlet_edge_bot`` and ``fresh_center_sharp``).
+
+    Both maps hold the locked domain footprint (20 mm x 20 mm) and total heat
+    load (100 W) constant.
+    """
+    total_heat_load_w = LOCKED_BENCHMARK_CONDITIONS["total_heat_load_w"]
+    return {
+        "fresh_outlet_edge_bot": {
+            "name": "fresh_outlet_edge_bot",
+            "regime": "fresh_confirmation_outlet_edge",
+            "description": "Sequestered confirmation hotspot near outlet bottom edge (x=16.5 mm, y=2.5 mm).",
+            "hotspots": [{"cx_mm": 16.5, "cy_mm": 2.5, "sx_mm": 2.4, "sy_mm": 2.0, "weight": 0.75}],
+            "background_fraction": 0.25,
+            "total_heat_load_w": total_heat_load_w,
+        },
+        "fresh_center_sharp": {
+            "name": "fresh_center_sharp",
+            "regime": "fresh_confirmation_center_sharp",
+            "description": "Sequestered confirmation sharp central hotspot (x=10.0 mm, y=10.0 mm).",
+            "hotspots": [{"cx_mm": 10.0, "cy_mm": 10.0, "sx_mm": 1.8, "sy_mm": 1.8, "weight": 0.75}],
+            "background_fraction": 0.25,
+            "total_heat_load_w": total_heat_load_w,
+        },
+    }
+
 
 def get_unseen_shifting_heat_maps() -> Dict[str, Dict[str, Any]]:
     """
@@ -178,7 +217,7 @@ def generate_unseen_heat_map_flux(
     Returns:
         2D numpy array of shape (nx, ny) with heat flux in W/m^2
     """
-    specs = get_unseen_shifting_heat_maps()
+    specs = {**get_unseen_shifting_heat_maps(), **get_fresh_confirmation_heat_maps()}
     if map_name not in specs:
         raise ValueError(
             f"Unknown unseen heat map '{map_name}'. Expected one of {list(specs.keys())}"

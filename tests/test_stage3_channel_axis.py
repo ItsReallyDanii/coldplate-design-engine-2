@@ -227,6 +227,56 @@ class TestStraightChannelAxis:
                 resolution=16,
             )
 
+    @pytest.mark.parametrize("num_channels,expected_meets", [(20, True), (24, False), (28, False), (32, False)])
+    def test_finer_pitch_channels_report_and_enforce_min_feature_size(self, num_channels, expected_meets):
+        vol, meta = generate_straight_channel_3d(
+            params={"num_channels": num_channels, "channel_width_fraction": 0.5, "domain_width_mm": 20.0},
+            resolution=64,
+        )
+        assert meta["meets_min_feature_size"] is expected_meets
+        assert meta["min_feature_mm"] == pytest.approx(10.0 / num_channels, rel=1e-4)
+        _check_inlet_outlet(vol, f"straight_ch_{num_channels}")
+        _check_flow_connectivity(vol, f"straight_ch_{num_channels}")
+
+        if not expected_meets:
+            with pytest.raises(ValueError, match="MIN_FEATURE_SIZE_MM"):
+                generate_straight_channel_3d(
+                    params={
+                        "num_channels": num_channels,
+                        "channel_width_fraction": 0.5,
+                        "domain_width_mm": 20.0,
+                        "enforce_min_feature_size": True,
+                    },
+                    resolution=64,
+                )
+            vol_exc, meta_exc = generate_straight_channel_3d(
+                params={
+                    "num_channels": num_channels,
+                    "channel_width_fraction": 0.5,
+                    "domain_width_mm": 20.0,
+                    "enforce_min_feature_size": True,
+                    "allow_manufacturing_exception": True,
+                },
+                resolution=64,
+            )
+            assert meta_exc["manufacturing_exception_applied"] is True
+            _check_flow_connectivity(vol_exc, f"straight_ch_{num_channels}_exc")
+
+    def test_manifold_straight_channel_preserves_baseplate_and_connectivity(self):
+        from stage3_geometry.channels3d import generate_manifold_straight_channel_3d
+
+        vol, meta = generate_manifold_straight_channel_3d(
+            params={"num_channels": 20, "channel_width_fraction": 0.5, "baseplate_voxels": 4},
+            resolution=40,
+        )
+        assert meta["type"] == "3d_manifold_straight_channel"
+        assert meta["manifold_zones"] == 2
+        assert meta["meets_min_feature_size"] is True
+        assert meta["min_feature_mm"] == pytest.approx(0.5, abs=1e-6)
+        assert np.all(vol[:4, :, :] == 0)
+        _check_inlet_outlet(vol, "manifold_straight_ch_20")
+        _check_flow_connectivity(vol, "manifold_straight_ch_20")
+
 
 # ---------------------------------------------------------------------------
 # Serpentine channel tests (axis alignment -- no bug, but verify)

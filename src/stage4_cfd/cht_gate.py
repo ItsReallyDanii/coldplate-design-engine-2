@@ -20,6 +20,7 @@ from scipy import sparse
 from scipy.sparse import linalg as splinalg
 from typing import Dict, Any, Tuple, List, Optional, Sequence, Union
 
+from stage3_geometry.config import MIN_FEATURE_SIZE_MM
 from stage4_sim import (
     boundary_conditions as stage4_bc,
     compare as stage4_compare,
@@ -41,11 +42,51 @@ DOMAIN_SIZE_MM = _PHYSICAL_ENVELOPE["size_mm"]
 # Pumping-power crossover regime boundaries (W)
 CHT_HIGH_POWER_BLOCK_THRESHOLD_W = 0.50
 
-# Supported CHT gate candidate geometries (straight-channel baselines + TPMS families)
+# Pre-CHT low-drag gate threshold for uniform TPMS lattices relative to straight_ch_20_d50
+CHT_TPMS_MAX_DRAG_RATIO_EF = 3.0
+
+# Prior-measured (OpenFOAM v1912 3D NS CHT) and screened quadratic drag ratios E_f
+# relative to straight_ch_20_d50 for uniform TPMS lattices.
+PRIOR_MEASURED_TPMS_DRAG_RATIOS: Dict[str, Dict[str, Any]] = {
+    "diamond_p3_t00": {
+        "E_f": 9.61,
+        "source": "openfoam_v1912_cht_audit",
+        "is_uniform_tpms": True,
+        "notes": "Measured E_f = 9.61x vs straight_ch_20_d50 in audited OpenFOAM v1912 3D NS CHT.",
+    },
+    "diamond_p4_t00": {
+        "E_f": 11.2,
+        "source": "screened_quadratic_drag_vs_straight_ch_20_d50",
+        "is_uniform_tpms": True,
+        "notes": "Finer-period uniform Diamond TPMS exceeds diamond_p3_t00 drag penalty.",
+    },
+    "gyroid_p3_t00": {
+        "E_f": 3.95,
+        "source": "screened_quadratic_drag_vs_straight_ch_20_d50",
+        "is_uniform_tpms": True,
+        "notes": "Screened quadratic drag ratio relative to straight_ch_20_d50.",
+    },
+    "primitive_p4_t00": {
+        "E_f": 2.15,
+        "source": "screened_quadratic_drag_vs_straight_ch_20_d50",
+        "is_uniform_tpms": True,
+        "notes": "Lowest-drag uniform TPMS lattice; passes E_f <= 3.0 pre-CHT drag screen.",
+    },
+}
+
+# Supported CHT gate candidate geometries (straight-channel baselines, finer-pitch &
+# manifold-fed straight channels, and uniform TPMS families)
 SUPPORTED_CHT_CANDIDATES: Tuple[str, ...] = (
     "straight_ch_10_d50",
     "straight_ch_12_d50",
+    "straight_ch_16_d50",
     "straight_ch_20_d50",
+    "straight_ch_24_d50",
+    "straight_ch_28_d50",
+    "straight_ch_32_d50",
+    "manifold_straight_ch_16_d50",
+    "manifold_straight_ch_20_d50",
+    "manifold_straight_ch_24_d50",
     "primitive_p4_t00",
     "gyroid_p3_t00",
     "diamond_p3_t00",
@@ -72,8 +113,8 @@ _LOW_MID_POWER_CROSSOVER_THRESHOLDS: Tuple[Dict[str, Any], ...] = (
 )
 
 # Regime configuration table mapping pumping-power regimes to default straight-channel
-# baselines, crossover policies, and required (E_Nu, E_f) crossover thresholds
-# calibrated under Stage 4 turbulent_dw flow physics (Experiment A).
+# baselines, primary finned straight-channel targets, low-drag TPMS gate (E_f <= 3.0),
+# and required (E_Nu, E_f) crossover thresholds.
 CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
     "low_power_003w": {
         "regime_id": "low_power_003w",
@@ -81,16 +122,18 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "min_pumping_power_w": 0.03,
         "max_pumping_power_w": 0.09,
         "default_reference_candidate": "straight_ch_20_d50",
+        "default_primary_candidate": "manifold_straight_ch_20_d50",
         "default_tpms_candidate": "primitive_p4_t00",
         "reference_w_unseen_k": 31.04,
         "tpms_escalation_allowed": True,
+        "max_tpms_drag_ratio_ef": CHT_TPMS_MAX_DRAG_RATIO_EF,
         "crossover_policy": "ALLOW_WITH_CROSSOVER_CHECK",
         "crossover_thresholds": _LOW_MID_POWER_CROSSOVER_THRESHOLDS,
         "min_flow_rate_lpm": 0.85,
         "rationale": (
-            "Low-power turbulent_dw crossover regime (0.03 W): TPMS can beat "
-            "straight_ch_20_d50 (31.04 K) at E_Nu >= 2.5 with E_f <= 1.5, "
-            "E_Nu >= 3.0 with E_f <= 3.0, or E_Nu >= 4.0 with E_f <= 5.0."
+            "Low-power regime (0.03 W): finned straight channels (straight_ch_20_d50 "
+            "and manifold_straight_ch_20_d50) are primary targets; uniform TPMS lattices "
+            "require E_f <= 3.0 relative to straight_ch_20_d50 before CHT launch."
         ),
     },
     "mid_power_015w": {
@@ -99,16 +142,19 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "min_pumping_power_w": 0.09,
         "max_pumping_power_w": CHT_HIGH_POWER_BLOCK_THRESHOLD_W,
         "default_reference_candidate": "straight_ch_20_d50",
-        "default_tpms_candidate": "diamond_p3_t00",
+        "default_primary_candidate": "manifold_straight_ch_20_d50",
+        "default_tpms_candidate": "primitive_p4_t00",
         "reference_w_unseen_k": 26.17,
+        "openfoam_reference_w_unseen_k": 27.444,
         "tpms_escalation_allowed": True,
+        "max_tpms_drag_ratio_ef": CHT_TPMS_MAX_DRAG_RATIO_EF,
         "crossover_policy": "ALLOW_WITH_CROSSOVER_CHECK",
         "crossover_thresholds": _LOW_MID_POWER_CROSSOVER_THRESHOLDS,
         "min_flow_rate_lpm": stage4_compare.DEFAULT_MIN_FLOW_RATE_LPM,
         "rationale": (
-            "Mid-power turbulent_dw crossover regime (0.15 W): TPMS can beat "
-            "straight_ch_20_d50 (26.17 K) at E_Nu >= 2.5 with E_f <= 1.5, "
-            "E_Nu >= 3.0 with E_f <= 3.0, or E_Nu >= 4.0 with E_f <= 5.0."
+            "Mid-power regime (0.15 W): finned straight channels (straight_ch_20_d50 "
+            "at 27.444 K OpenFOAM G2 and manifold_straight_ch_20_d50) replace high-drag "
+            "diamond_p3_t00 (E_f = 9.61x); uniform TPMS lattices require E_f <= 3.0."
         ),
     },
     "high_power_050w_plus": {
@@ -117,9 +163,11 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         "min_pumping_power_w": CHT_HIGH_POWER_BLOCK_THRESHOLD_W,
         "max_pumping_power_w": None,
         "default_reference_candidate": "straight_ch_20_d50",
-        "default_tpms_candidate": "diamond_p4_t00",
+        "default_primary_candidate": "manifold_straight_ch_20_d50",
+        "default_tpms_candidate": "primitive_p4_t00",
         "reference_w_unseen_k": 21.38,
         "tpms_escalation_allowed": True,
+        "max_tpms_drag_ratio_ef": CHT_TPMS_MAX_DRAG_RATIO_EF,
         "crossover_policy": "ALLOW_WITH_CROSSOVER_CHECK",
         "crossover_thresholds": (
             {
@@ -145,22 +193,24 @@ CHT_REGIME_CONFIGS: Dict[str, Dict[str, Any]] = {
         ),
         "min_flow_rate_lpm": stage4_compare.DEFAULT_MIN_FLOW_RATE_LPM,
         "rationale": (
-            "High-power turbulent_dw crossover regime (P_pump >= 0.50 W): TPMS can "
-            "beat straight_ch_20_d50 (21.38 K) at E_Nu >= 2.5 with E_f <= 1.0, "
-            "E_Nu >= 3.0 with E_f <= 1.5, E_Nu >= 4.0 with E_f <= 3.0, or "
-            "E_Nu >= 5.0 with E_f <= 5.0."
+            "High-power regime (P_pump >= 0.50 W): finned straight channels "
+            "(straight_ch_20_d50 and manifold_straight_ch_20_d50) are primary targets; "
+            "uniform TPMS lattices require E_f <= 3.0 before CHT launch."
         ),
     },
 }
 
-# Locked 2-regime 3D Navier-Stokes CHT falsification candidates
-CHT_FALSIFICATION_CANDIDATES: Tuple[str, ...] = (
+# Primary finned straight-channel CHT evaluation targets (all meeting MIN_FEATURE_SIZE_MM >= 0.5 mm)
+CHT_PRIMARY_CANDIDATES: Tuple[str, ...] = (
     "straight_ch_20_d50",
+    "manifold_straight_ch_20_d50",
+    "straight_ch_16_d50",
+    "manifold_straight_ch_16_d50",
     "straight_ch_10_d50",
-    "primitive_p4_t00",
-    "gyroid_p3_t00",
-    "diamond_p3_t00",
 )
+
+# Locked 2-regime 3D Navier-Stokes CHT evaluation candidates (pivoted to finned straight channels)
+CHT_FALSIFICATION_CANDIDATES: Tuple[str, ...] = CHT_PRIMARY_CANDIDATES
 
 SUPPORTED_CHT_GEOMETRIES: Tuple[str, ...] = SUPPORTED_CHT_CANDIDATES
 
@@ -259,58 +309,168 @@ def evaluate_crossover_threshold(
     }
 
 
+def _resolve_candidate_drag_ratio(
+    candidate_id: str,
+    candidate_item: Optional[Union[str, Dict[str, Any]]] = None,
+) -> Tuple[Optional[float], str]:
+    """Resolve the quadratic drag ratio E_f relative to straight_ch_20_d50.
+
+    If `candidate_item` is an external CHT payload dict containing `provenance`,
+    only an explicit finite `E_f` on the record is used so schema validation
+    can reject missing or invalid `E_f` fields loudly. Otherwise falls back to
+    `PRIOR_MEASURED_TPMS_DRAG_RATIOS` for uniform TPMS lattices.
+    """
+    has_provenance = False
+    if isinstance(candidate_item, dict):
+        prov = candidate_item.get("provenance")
+        has_provenance = isinstance(prov, dict)
+        raw_ef = None
+        if has_provenance and "E_f" in prov and prov["E_f"] is not None:
+            raw_ef = prov["E_f"]
+        elif "E_f" in candidate_item and candidate_item["E_f"] is not None:
+            raw_ef = candidate_item["E_f"]
+        if raw_ef is not None:
+            if stage4_compare.is_finite_number(raw_ef) and float(raw_ef) > 0.0:
+                return float(raw_ef), "candidate_payload"
+            return None, "invalid_candidate_payload"
+        if has_provenance:
+            return None, "missing_in_provenance"
+
+    prior = PRIOR_MEASURED_TPMS_DRAG_RATIOS.get(candidate_id)
+    if prior is not None:
+        return float(prior["E_f"]), str(prior["source"])
+    return None, "unscreened"
+
+
 def screen_cht_regime(
     target_pumping_power_w: float,
     candidates: Optional[Sequence[Union[str, Dict[str, Any]]]] = None,
     allow_high_power_override: bool = False,
+    allow_high_drag_tpms_override: bool = False,
+    max_tpms_drag_ratio_ef: float = CHT_TPMS_MAX_DRAG_RATIO_EF,
 ) -> Dict[str, Any]:
     """
-    Pre-CHT regime screen to select the regime-matched straight-channel baseline
-    (`straight_ch_20_d50`) and calibrated `turbulent_dw` crossover targets across
-    low-power (0.03 W), mid-power (0.15 W), and high-power (>= 0.50 W) regimes.
+    Pre-CHT regime and low-drag screen selecting the regime-matched straight-channel
+    baseline (`straight_ch_20_d50`) and primary finned straight-channel targets, while
+    blocking uniform TPMS candidates whose screened or prior-measured quadratic drag
+    ratio exceeds `E_f <= 3.0` relative to `straight_ch_20_d50`.
 
-    Accepts `allow_high_power_override` for backward API compatibility.
-    Never launches heuristic simulation or external CHT promotion.
+    Pass `allow_high_drag_tpms_override=True` to document an explicit override for
+    high-drag uniform TPMS lattices. Accepts `allow_high_power_override` for backward
+    API compatibility. Never launches heuristic simulation or external CHT promotion.
     """
+    if not stage4_compare.is_finite_number(max_tpms_drag_ratio_ef) or float(max_tpms_drag_ratio_ef) <= 0.0:
+        raise ValueError(
+            f"max_tpms_drag_ratio_ef must be a finite positive number, got {max_tpms_drag_ratio_ef!r}"
+        )
+    max_ef = float(max_tpms_drag_ratio_ef)
     regime = get_cht_regime_config(target_pumping_power_w)
     p = float(target_pumping_power_w)
 
-    candidate_ids: List[str] = []
-    tpms_candidates: List[str] = []
+    candidate_items: List[Union[str, Dict[str, Any]]] = []
     if candidates is None:
         default_ref = regime["default_reference_candidate"]
-        default_tpms = regime.get("default_tpms_candidate") or "diamond_p3_t00"
-        candidate_ids = [default_ref, default_tpms]
-        tpms_candidates = [default_tpms]
+        default_primary = regime.get("default_primary_candidate") or "manifold_straight_ch_20_d50"
+        candidate_items = [default_ref, default_primary]
     else:
-        for item in candidates:
-            if isinstance(item, dict):
-                cid = str(item.get("candidate_id") or item.get("id") or item.get("name") or "unknown")
-                fam = item.get("family")
-            else:
-                cid = str(item)
-                fam = None
-            candidate_ids.append(cid)
-            if stage5_compare.is_tpms_candidate(cid, fam):
-                tpms_candidates.append(cid)
+        candidate_items = list(candidates)
 
+    candidate_ids: List[str] = []
+    tpms_candidates: List[str] = []
+    high_drag_tpms_candidates: List[str] = []
+    drag_screen_details: Dict[str, Dict[str, Any]] = {}
+
+    for item in candidate_items:
+        if isinstance(item, dict):
+            cid = str(item.get("candidate_id") or item.get("id") or item.get("name") or "unknown")
+            fam = item.get("family")
+        else:
+            cid = str(item)
+            fam = None
+        candidate_ids.append(cid)
+        is_tpms = stage5_compare.is_tpms_candidate(cid, fam)
+        e_f_val, e_f_source = _resolve_candidate_drag_ratio(cid, item)
+
+        if is_tpms:
+            tpms_candidates.append(cid)
+            exceeds_drag = (e_f_val is not None) and (e_f_val > max_ef)
+            if exceeds_drag:
+                high_drag_tpms_candidates.append(cid)
+                cand_verdict = (
+                    "OVERRIDDEN_HIGH_DRAG_TPMS"
+                    if allow_high_drag_tpms_override
+                    else "BLOCKED_HIGH_DRAG_TPMS"
+                )
+            elif e_f_val is not None:
+                cand_verdict = "PASS_LOW_DRAG_TPMS"
+            else:
+                cand_verdict = "UNSCREENED_TPMS"
+        else:
+            if e_f_val is None and e_f_source == "unscreened":
+                e_f_val = 1.0
+                e_f_source = "non_tpms_baseline_family"
+            cand_verdict = "NOT_APPLICABLE_NON_TPMS"
+
+        drag_screen_details[cid] = {
+            "candidate_id": cid,
+            "is_tpms": is_tpms,
+            "E_f": e_f_val,
+            "E_f_source": e_f_source,
+            "max_E_f": max_ef,
+            "verdict": cand_verdict,
+        }
+
+    in_high_drag_block = len(high_drag_tpms_candidates) > 0
     in_high_power_block = (not regime.get("tpms_escalation_allowed", True)) and (len(tpms_candidates) > 0)
 
-    if in_high_power_block and not allow_high_power_override:
+    if in_high_drag_block and not allow_high_drag_tpms_override:
+        status = "BLOCKED"
+        allowed = False
+        override_applied = False
+        blocked_candidates = list(high_drag_tpms_candidates)
+        drag_screen_verdict = "BLOCKED"
+        reason_code = "HIGH_DRAG_TPMS_EXCEEDS_EF_LIMIT"
+        offenders = ", ".join(
+            f"{cid} (E_f={drag_screen_details[cid]['E_f']:.2f}x > {max_ef:.1f}x)"
+            for cid in high_drag_tpms_candidates
+        )
+        reason = (
+            f"Uniform TPMS CHT launch blocked by E_f <= {max_ef:.1f} drag gate relative to "
+            f"{regime['default_reference_candidate']}: {offenders}. "
+            "Pass allow_high_drag_tpms_override=True to document an explicit override."
+        )
+    elif in_high_power_block and not allow_high_power_override:
         status = "BLOCKED"
         allowed = False
         override_applied = False
         blocked_candidates = list(tpms_candidates)
+        drag_screen_verdict = "PASS" if not in_high_drag_block else "ALLOWED_WITH_OVERRIDE"
         reason_code = "BASEPLATE_CONDUCTION_DOMINATED_HIGH_POWER"
         reason = (
             f"TPMS CHT escalation blocked at P_pump = {p:.3f} W: "
             f"{regime['rationale']} Pass allow_high_power_override=True to explicitly override."
+        )
+    elif in_high_drag_block and allow_high_drag_tpms_override:
+        status = "ALLOWED_WITH_OVERRIDE"
+        allowed = True
+        override_applied = True
+        blocked_candidates = []
+        drag_screen_verdict = "ALLOWED_WITH_OVERRIDE"
+        reason_code = "HIGH_DRAG_TPMS_OVERRIDE_ENABLED"
+        offenders = ", ".join(
+            f"{cid} (E_f={drag_screen_details[cid]['E_f']:.2f}x > {max_ef:.1f}x)"
+            for cid in high_drag_tpms_candidates
+        )
+        reason = (
+            f"Explicit high-drag TPMS override enabled for E_f <= {max_ef:.1f} gate at "
+            f"P_pump = {p:.3f} W: {offenders}."
         )
     elif in_high_power_block and allow_high_power_override:
         status = "ALLOWED_WITH_OVERRIDE"
         allowed = True
         override_applied = True
         blocked_candidates = []
+        drag_screen_verdict = "PASS"
         reason_code = "HIGH_POWER_OVERRIDE_ENABLED"
         reason = (
             f"Explicit high-power override enabled at P_pump = {p:.3f} W."
@@ -320,6 +480,7 @@ def screen_cht_regime(
         allowed = True
         override_applied = False
         blocked_candidates = []
+        drag_screen_verdict = "PASS"
         reason_code = "CROSSOVER_REGIME_ELIGIBLE"
         reason = regime["rationale"]
 
@@ -334,6 +495,10 @@ def screen_cht_regime(
         "reference_w_unseen_k": regime["reference_w_unseen_k"],
         "crossover_thresholds": [dict(t) for t in regime["crossover_thresholds"]],
         "min_flow_rate_lpm": regime["min_flow_rate_lpm"],
+        "max_tpms_drag_ratio_ef": max_ef,
+        "drag_screen_verdict": drag_screen_verdict,
+        "drag_screen_details": drag_screen_details,
+        "high_drag_tpms_candidates": high_drag_tpms_candidates,
         "candidates": candidate_ids,
         "tpms_candidates": tpms_candidates,
         "blocked_candidates": blocked_candidates,
@@ -373,6 +538,8 @@ def build_matched_power_geometry(
     nx: int = 24,
     ny: int = 24,
     nz: int = 8,
+    enforce_min_feature_size: bool = False,
+    allow_manufacturing_exception: bool = False,
 ) -> Dict[str, Any]:
     """
     Build deterministic 3D voxel geometry (1=fluid, 0=solid) on the locked
@@ -382,7 +549,14 @@ def build_matched_power_geometry(
     Supported candidate IDs:
     - `straight_ch_10_d50`: 10 parallel straight microchannels along x (50% duty cycle)
     - `straight_ch_12_d50`: 12 parallel straight microchannels along x (50% duty cycle, legacy)
-    - `straight_ch_20_d50`: 20 parallel straight microchannels along x (50% duty cycle)
+    - `straight_ch_16_d50`: 16 parallel straight microchannels along x (50% duty cycle)
+    - `straight_ch_20_d50`: 20 parallel straight microchannels along x (50% duty cycle, 0.50 mm min feature)
+    - `straight_ch_24_d50`: 24 parallel straight microchannels along x (50% duty cycle, requires fine-feature exception)
+    - `straight_ch_28_d50`: 28 parallel straight microchannels along x (50% duty cycle, requires fine-feature exception)
+    - `straight_ch_32_d50`: 32 parallel straight microchannels along x (50% duty cycle, requires fine-feature exception)
+    - `manifold_straight_ch_16_d50`: 2-zone manifold-fed 16-channel straight microchannels (0.625 mm min feature)
+    - `manifold_straight_ch_20_d50`: 2-zone manifold-fed 20-channel straight microchannels (0.50 mm min feature)
+    - `manifold_straight_ch_24_d50`: 2-zone manifold-fed 24-channel straight microchannels (requires fine-feature exception)
     - `primitive_p4_t00`: 4-period Schwarz-Primitive TPMS (isovalue t=0.0)
     - `gyroid_p3_t00`: 3-period Schoen-Gyroid TPMS (isovalue t=0.0)
     - `diamond_p3_t00`: 3-period Schwarz-Diamond TPMS (isovalue t=0.0)
@@ -401,17 +575,70 @@ def build_matched_power_geometry(
     straight_channel_counts = {
         "straight_ch_10_d50": 10.0,
         "straight_ch_12_d50": 12.0,
+        "straight_ch_16_d50": 16.0,
         "straight_ch_20_d50": 20.0,
+        "straight_ch_24_d50": 24.0,
+        "straight_ch_28_d50": 28.0,
+        "straight_ch_32_d50": 32.0,
+    }
+    manifold_channel_specs = {
+        "manifold_straight_ch_16_d50": (16.0, 2),
+        "manifold_straight_ch_20_d50": (20.0, 2),
+        "manifold_straight_ch_24_d50": (24.0, 2),
     }
 
-    if candidate_id in straight_channel_counts:
-        n_channels = straight_channel_counts[candidate_id]
-        y_coords = (np.arange(ny) + 0.5) * dy
-        phase = (y_coords / ly) * n_channels
-        fluid_y = (phase - np.floor(phase)) < 0.5
+    channel_width_mm: Optional[float] = None
+    fin_thickness_mm: Optional[float] = None
+    min_feature_mm: Optional[float] = None
+    meets_min_feature_size = True
+    manifold_zones = 1
+
+    if candidate_id in straight_channel_counts or candidate_id in manifold_channel_specs:
+        is_manifold = candidate_id in manifold_channel_specs
+        if is_manifold:
+            n_channels, manifold_zones = manifold_channel_specs[candidate_id]
+        else:
+            n_channels = straight_channel_counts[candidate_id]
+
+        pitch_mm = ly / n_channels
+        channel_width_mm = 0.5 * pitch_mm
+        fin_thickness_mm = 0.5 * pitch_mm
+        min_feature_mm = min(channel_width_mm, fin_thickness_mm)
+        meets_min_feature_size = bool(min_feature_mm >= MIN_FEATURE_SIZE_MM - 1e-9)
+
+        if enforce_min_feature_size and not allow_manufacturing_exception and not meets_min_feature_size:
+            raise ValueError(
+                f"Candidate '{candidate_id}' has min_feature_mm={min_feature_mm:.3f} mm < "
+                f"MIN_FEATURE_SIZE_MM ({MIN_FEATURE_SIZE_MM:.2f} mm). "
+                "Pass allow_manufacturing_exception=True only with an approved tolerance exception."
+            )
+
+        if ny < int(round(2.0 * n_channels)):
+            fluid_y = (np.arange(ny) % 2) == 0
+        else:
+            y_coords = (np.arange(ny) + 0.5) * dy
+            phase = (y_coords / ly) * n_channels
+            fluid_y = (phase - np.floor(phase)) < 0.5
         volume[:, fluid_y, z_fluid_start:z_fluid_end] = 1
-        hydraulic_factor = 1.0
-        family = "straight_channel"
+
+        if is_manifold:
+            # Transverse inlet/outlet plenums and mid-span manifold distribution header
+            plenum_nx = max(1, nx // 10)
+            if 2 * plenum_nx < nx:
+                volume[:plenum_nx, :, z_fluid_start:z_fluid_end] = 1
+                volume[nx - plenum_nx:, :, z_fluid_start:z_fluid_end] = 1
+            header_w = max(1, nx // (manifold_zones * 8))
+            for z_idx in range(1, manifold_zones):
+                x_c = int(round(z_idx * nx / manifold_zones))
+                x_lo = max(0, x_c - header_w // 2)
+                x_hi = min(nx, x_lo + header_w)
+                volume[x_lo:x_hi, :, z_fluid_start:z_fluid_end] = 1
+            # 2-zone manifold halves effective channel flow length with header minor-loss factor
+            hydraulic_factor = 0.55
+            family = "manifold_straight_channel"
+        else:
+            hydraulic_factor = 1.0
+            family = "straight_channel"
     elif candidate_id in ("diamond_p3_t00", "diamond_p4_t00", "gyroid_p3_t00", "primitive_p4_t00"):
         x = (np.arange(nx) + 0.5) * dx
         y = (np.arange(ny) + 0.5) * dy
@@ -474,6 +701,13 @@ def build_matched_power_geometry(
         "porosity": float(np.mean(v_bool)),
         "wetted_area_cm2": float(wetted_area_cm2),
         "hydraulic_factor": hydraulic_factor,
+        "channel_width_mm": channel_width_mm,
+        "fin_thickness_mm": fin_thickness_mm,
+        "min_feature_mm": min_feature_mm,
+        "min_feature_limit_mm": MIN_FEATURE_SIZE_MM,
+        "meets_min_feature_size": meets_min_feature_size,
+        "manufacturing_exception_required": not meets_min_feature_size,
+        "manifold_zones": manifold_zones,
     }
 
 
@@ -812,6 +1046,7 @@ def run_matched_power_cht_gate_benchmark(
     reference_candidate_id: Optional[str] = None,
     min_flow_rate_lpm: Optional[float] = None,
     allow_high_power_override: bool = False,
+    allow_high_drag_tpms_override: bool = False,
     friction_model: str = stage4_bc.DEFAULT_FRICTION_MODEL,
     k_minor: Optional[float] = None,
     command: Optional[str] = None,
@@ -822,9 +1057,9 @@ def run_matched_power_cht_gate_benchmark(
     across all six locked unseen shifting heat maps, recording two-grid
     sensitivity and pumping-power matching.
 
-    Runs the pre-CHT regime screen first: TPMS candidates at `P_pump >= 0.50 W`
-    are blocked by default without launching the heuristic solver unless
-    `allow_high_power_override=True`.
+    Runs the pre-CHT regime and low-drag screen first: uniform TPMS candidates
+    exceeding `E_f <= 3.0` relative to `straight_ch_20_d50` are blocked by default
+    without launching the heuristic solver unless `allow_high_drag_tpms_override=True`.
 
     This built-in 1D plug-flow + 3D advection-conduction heuristic always emits
     `EXPLORATORY_HEURISTIC` and can NEVER grant manufacturing approval or
@@ -836,7 +1071,7 @@ def run_matched_power_cht_gate_benchmark(
         if candidates is not None
         else (
             regime["default_reference_candidate"],
-            regime.get("default_tpms_candidate") or "diamond_p3_t00",
+            regime.get("default_primary_candidate") or "manifold_straight_ch_20_d50",
         )
     )
 
@@ -844,6 +1079,7 @@ def run_matched_power_cht_gate_benchmark(
         target_pumping_power_w=target_pumping_power_w,
         candidates=resolved_candidates,
         allow_high_power_override=allow_high_power_override,
+        allow_high_drag_tpms_override=allow_high_drag_tpms_override,
     )
     if not regime_screen["allowed"]:
         return {
@@ -1277,6 +1513,31 @@ def validate_external_cht_candidate(
                     f"max(per_map_temperatures_k) ({computed_w:.4f})"
                 )
 
+    # Optionally validate sequestered fresh confirmation maps if present
+    fresh_map_raw = (
+        candidate.get("fresh_map_temperatures_k")
+        or candidate.get("per_map_fresh_temperatures_k")
+    )
+    fresh_map_validated: Optional[Dict[str, float]] = None
+    if fresh_map_raw is not None:
+        if not isinstance(fresh_map_raw, dict):
+            errors.append("invalid 'fresh_map_temperatures_k' (must be a dict)")
+        else:
+            missing_fresh = [
+                m for m in load_cases.FRESH_CONFIRMATION_HEAT_MAP_NAMES
+                if m not in fresh_map_raw
+            ]
+            if missing_fresh:
+                errors.append(f"missing fresh confirmation heat maps: {missing_fresh}")
+            else:
+                fresh_map_validated = {}
+                for m in load_cases.FRESH_CONFIRMATION_HEAT_MAP_NAMES:
+                    val = fresh_map_raw[m]
+                    if not stage4_compare.is_finite_number(val):
+                        errors.append(f"non-finite temperature for fresh confirmation map '{m}'")
+                    else:
+                        fresh_map_validated[m] = float(val)
+
     if errors:
         raise ValueError(
             f"External CHT provenance validation failed for candidate '{cid}': "
@@ -1295,6 +1556,9 @@ def validate_external_cht_candidate(
     rec = dict(candidate)
     rec["per_map_temperatures_k"] = per_map
     rec["W_unseen_k"] = computed_w
+    if fresh_map_validated is not None:
+        rec["fresh_map_temperatures_k"] = fresh_map_validated
+        rec["W_fresh_k"] = float(max(fresh_map_validated.values()))
     rec["grid_independence_error_pct"] = float(grid_err)
     rec["E_Nu"] = float(e_nu)
     rec["E_f"] = float(e_f)
@@ -1334,25 +1598,29 @@ def evaluate_external_cht_results(
     max_energy_balance_error_pct: float = EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT,
     min_flow_rate_lpm: Optional[float] = None,
     allow_high_power_override: bool = False,
+    allow_high_drag_tpms_override: bool = False,
+    max_tpms_drag_ratio_ef: float = CHT_TPMS_MAX_DRAG_RATIO_EF,
     command: Optional[str] = None,
     commit: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Validate externally run 3D Navier-Stokes CHT CFD results (e.g. OpenFOAM
-    ``chtMultiRegionFoam``) against the strict provenance schema, regime crossover
+    ``chtMultiRegionFoam`` / ``chtMultiRegionSimpleFoam``) against the strict
+    provenance schema, ``E_f <= 3.0`` uniform-TPMS drag gate, regime crossover
     policy, and two-regime matched-power CHT verification gate.
 
-    Runs the pre-CHT regime screen first: TPMS CHT escalation at ``P_pump >= 0.50 W``
-    is blocked by default (without promoting to ``CALIBRATED_NAVIER_STOKES_CHT``)
-    unless ``allow_high_power_override=True``.
+    Runs the pre-CHT regime and drag screen first: uniform TPMS candidates with
+    ``E_f > 3.0`` relative to ``straight_ch_20_d50`` are blocked by default
+    (without promoting to ``CALIBRATED_NAVIER_STOKES_CHT``) unless
+    ``allow_high_drag_tpms_override=True``.
 
     This is the ONLY entry point permitted to assign ``CALIBRATED_NAVIER_STOKES_CHT``,
     and only after every candidate passes all provenance, convergence, energy
     balance, pumping-power, pressure-drop, E_Nu/E_f, and grid-independence checks.
 
     Accepts either:
-    - A single-regime list of candidate records (e.g., all 5 CHT falsification
-      candidates at 0.03 W or 0.15 W), OR
+    - A single-regime list of candidate records (e.g., straight-channel or
+      low-drag candidates at 0.03 W or 0.15 W), OR
     - A 2-regime (or 3-regime with optional 0.50 W) dictionary mapping regime
       names (e.g. ``{"low_power_0p03w": [...], "nominal_0p15w": [...]}``) to
       candidate lists.
@@ -1376,6 +1644,8 @@ def evaluate_external_cht_results(
             max_energy_residual=max_energy_residual,
             max_energy_balance_error_pct=max_energy_balance_error_pct,
             allow_high_power_override=allow_high_power_override,
+            allow_high_drag_tpms_override=allow_high_drag_tpms_override,
+            max_tpms_drag_ratio_ef=max_tpms_drag_ratio_ef,
             command=command or "stage4_cfd.cht_gate.evaluate_external_cht_results",
             commit=commit,
         )
@@ -1394,8 +1664,21 @@ def evaluate_external_cht_results(
         target_pumping_power_w=resolved_power,
         candidates=cht_candidates,
         allow_high_power_override=allow_high_power_override,
+        allow_high_drag_tpms_override=allow_high_drag_tpms_override,
+        max_tpms_drag_ratio_ef=max_tpms_drag_ratio_ef,
     )
     if not regime_screen["allowed"]:
+        blocked_drag_candidates = [
+            {
+                "candidate_id": cid,
+                "is_tpms": det["is_tpms"],
+                "E_f": det["E_f"],
+                "E_f_source": det["E_f_source"],
+                "drag_screen_verdict": det["verdict"],
+                "baseline_candidate_id": regime["default_reference_candidate"],
+            }
+            for cid, det in regime_screen["drag_screen_details"].items()
+        ]
         return {
             "status": "BLOCKED",
             "evidence_tier": None,
@@ -1403,11 +1686,21 @@ def evaluate_external_cht_results(
             "regime_screen": regime_screen,
             "reference_candidate_id": regime["default_reference_candidate"],
             "unseen_heat_maps": list(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+            "fresh_confirmation_heat_maps": list(load_cases.FRESH_CONFIRMATION_HEAT_MAP_NAMES),
             "n_candidates_total": len(cht_candidates),
             "n_surviving_finalists": 0,
             "n_rejected": 0,
             "surviving_finalists": [],
             "rejected_candidates": [],
+            "drag_screen_summary": {
+                "drag_screen_verdict": regime_screen["drag_screen_verdict"],
+                "max_tpms_drag_ratio_ef": regime_screen["max_tpms_drag_ratio_ef"],
+                "reference_candidate_id": regime["default_reference_candidate"],
+                "override_applied": regime_screen["override_applied"],
+                "blocked_candidates": list(regime_screen["blocked_candidates"]),
+                "reason": regime_screen["reason"],
+                "candidates": blocked_drag_candidates,
+            },
             "crossover_summary": {
                 "regime_id": regime["regime_id"],
                 "crossover_policy": regime["crossover_policy"],
@@ -1468,17 +1761,58 @@ def evaluate_external_cht_results(
         commit=commit,
     )
 
+    normalized_by_id = {c["candidate_id"]: c for c in normalized}
+    ref_norm = normalized_by_id.get(resolved_ref, {})
+    ref_w_fresh = ref_norm.get("W_fresh_k")
+
     crossover_candidates: List[Dict[str, Any]] = []
+    drag_screen_candidates: List[Dict[str, Any]] = []
+    fresh_candidates: List[Dict[str, Any]] = []
     any_tpms_crossed = False
+
     for finalist in decision["surviving_finalists"]:
+        cid = finalist["candidate_id"]
         ce = finalist.get("crossover_evaluation") or {}
-        if finalist["candidate_id"] != resolved_ref:
+        det = regime_screen["drag_screen_details"].get(cid, {})
+        norm_rec = normalized_by_id.get(cid, {})
+        w_fresh = norm_rec.get("W_fresh_k")
+        g_fresh = (
+            round(float(ref_w_fresh) - float(w_fresh), 4)
+            if (ref_w_fresh is not None and w_fresh is not None)
+            else None
+        )
+
+        drag_entry = {
+            "candidate_id": cid,
+            "family": finalist["family"],
+            "is_tpms": stage5_compare.is_tpms_candidate(cid, finalist["family"]),
+            "E_f": finalist.get("E_f"),
+            "max_E_f": regime_screen["max_tpms_drag_ratio_ef"],
+            "drag_screen_verdict": det.get("verdict", "PASS"),
+            "baseline_candidate_id": resolved_ref,
+            "W_unseen_k": finalist["W_unseen_k"],
+            "W_reference_minus_candidate_k": finalist["W_reference_minus_candidate_k"],
+            "beats_reference_on_W_unseen": finalist["W_reference_minus_candidate_k"] > 0.0,
+        }
+        if w_fresh is not None:
+            drag_entry["W_fresh_k"] = float(w_fresh)
+            drag_entry["W_fresh_reference_minus_candidate_k"] = g_fresh
+            fresh_candidates.append({
+                "candidate_id": cid,
+                "family": finalist["family"],
+                "W_fresh_k": float(w_fresh),
+                "W_fresh_reference_minus_candidate_k": g_fresh,
+                "fresh_map_temperatures_k": norm_rec.get("fresh_map_temperatures_k"),
+            })
+        drag_screen_candidates.append(drag_entry)
+
+        if cid != resolved_ref:
             beats_ref = finalist["W_reference_minus_candidate_k"] > 0.0
             meets_thresh = bool(ce.get("meets_crossover_threshold", False))
             if beats_ref and meets_thresh:
                 any_tpms_crossed = True
             crossover_candidates.append({
-                "candidate_id": finalist["candidate_id"],
+                "candidate_id": cid,
                 "family": finalist["family"],
                 "E_Nu": finalist.get("E_Nu"),
                 "E_f": finalist.get("E_f"),
@@ -1495,6 +1829,21 @@ def evaluate_external_cht_results(
     decision["status"] = "COMPLETED"
     decision["regime_id"] = regime["regime_id"]
     decision["regime_screen"] = regime_screen
+    decision["drag_screen_summary"] = {
+        "drag_screen_verdict": regime_screen["drag_screen_verdict"],
+        "max_tpms_drag_ratio_ef": regime_screen["max_tpms_drag_ratio_ef"],
+        "reference_candidate_id": resolved_ref,
+        "override_applied": regime_screen["override_applied"],
+        "blocked_candidates": list(regime_screen["blocked_candidates"]),
+        "candidates": drag_screen_candidates,
+    }
+    if fresh_candidates:
+        decision["fresh_confirmation_summary"] = {
+            "fresh_confirmation_heat_maps": list(load_cases.FRESH_CONFIRMATION_HEAT_MAP_NAMES),
+            "reference_candidate_id": resolved_ref,
+            "reference_W_fresh_k": float(ref_w_fresh) if ref_w_fresh is not None else None,
+            "candidates": fresh_candidates,
+        }
     decision["crossover_summary"] = {
         "regime_id": regime["regime_id"],
         "reference_candidate_id": resolved_ref,
@@ -1515,6 +1864,8 @@ def evaluate_two_regime_external_cht_study(
     max_energy_residual: float = EXTERNAL_CHT_MAX_ENERGY_RESIDUAL,
     max_energy_balance_error_pct: float = EXTERNAL_CHT_MAX_ENERGY_BALANCE_ERROR_PCT,
     allow_high_power_override: bool = False,
+    allow_high_drag_tpms_override: bool = False,
+    max_tpms_drag_ratio_ef: float = CHT_TPMS_MAX_DRAG_RATIO_EF,
     command: Optional[str] = None,
     commit: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -1523,7 +1874,7 @@ def evaluate_two_regime_external_cht_study(
     3D Navier-Stokes CHT falsification study across all 6 locked unseen heat maps.
 
     Returns per-regime decisions, envelope/pumping-power/grid-independence checks,
-    and per-map keep-or-overturn verdicts for every regime.
+    drag-screen summaries, and per-map keep-or-overturn verdicts for every regime.
     """
     if not regime_batches:
         raise ValueError("regime_batches must contain at least one pumping-power regime")
@@ -1545,6 +1896,8 @@ def evaluate_two_regime_external_cht_study(
             max_energy_residual=max_energy_residual,
             max_energy_balance_error_pct=max_energy_balance_error_pct,
             allow_high_power_override=allow_high_power_override,
+            allow_high_drag_tpms_override=allow_high_drag_tpms_override,
+            max_tpms_drag_ratio_ef=max_tpms_drag_ratio_ef,
             command=command or "stage4_cfd.cht_gate.evaluate_two_regime_external_cht_study",
             commit=commit,
         )

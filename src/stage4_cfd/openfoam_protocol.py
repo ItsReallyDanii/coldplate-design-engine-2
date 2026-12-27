@@ -323,7 +323,14 @@ MAX_WALL_Y_PLUS_TURBULENT = cht_gate.EXTERNAL_CHT_MAX_WALL_Y_PLUS  # 1.0
 _REFERENCE_RE_AT_0P15W: Dict[str, float] = {
     "straight_ch_10_d50": 4713.0,
     "straight_ch_12_d50": 3800.0,
+    "straight_ch_16_d50": 2800.0,
     "straight_ch_20_d50": 2197.0,
+    "straight_ch_24_d50": 1780.0,
+    "straight_ch_28_d50": 1490.0,
+    "straight_ch_32_d50": 1280.0,
+    "manifold_straight_ch_16_d50": 3300.0,
+    "manifold_straight_ch_20_d50": 2600.0,
+    "manifold_straight_ch_24_d50": 2150.0,
     "primitive_p4_t00": 1480.0,
     "gyroid_p3_t00": 1250.0,
     "diamond_p3_t00": 1047.0,
@@ -442,8 +449,10 @@ def build_openfoam_cht_protocol(
             "candidates": list(candidates),
             "candidate_turbulence_specs": candidate_turbulence_specs,
             "unseen_heat_maps": list(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+            "fresh_confirmation_heat_maps": list(load_cases.FRESH_CONFIRMATION_HEAT_MAP_NAMES),
             "n_simulations_per_grid": len(candidates) * len(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
             "n_simulations_two_grid": 2 * len(candidates) * len(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+            "n_simulations_with_fresh_two_grid": 2 * len(candidates) * len(load_cases.ALL_LOCKED_HEAT_MAP_NAMES),
         }
 
     return {
@@ -465,6 +474,11 @@ def build_openfoam_cht_protocol(
             "max_pressure_drop_pa": stage4_compare.DEFAULT_MAX_PRESSURE_DROP_PA,
             "pumping_power_tolerance": stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
             "max_grid_independence_error_pct": stage5_compare.DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT,
+        },
+        "tpms_drag_gate": {
+            "max_E_f": cht_gate.CHT_TPMS_MAX_DRAG_RATIO_EF,
+            "reference_candidate_id": stage5_compare.DEFAULT_REFERENCE_CANDIDATE,
+            "policy": "BLOCK_UNIFORM_TPMS_ABOVE_MAX_EF",
         },
         "regions": {
             "fluid": {
@@ -521,10 +535,14 @@ def build_openfoam_cht_protocol(
         },
         "candidates": list(candidates),
         "unseen_heat_maps": list(load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES),
+        "fresh_confirmation_heat_maps": list(load_cases.FRESH_CONFIRMATION_HEAT_MAP_NAMES),
         "regimes": regimes,
         "required_report_fields": [
             "per_map_peak_temp_rise_k",
             "W_reference_minus_candidate_k",
+            "W_fresh_k",
+            "E_f",
+            "drag_screen_verdict",
             "pumping_power_error_pct",
             "grid_independence_error_pct",
             "turbulence_model",
@@ -547,8 +565,8 @@ def generate_openfoam_case_spec(
     """Generate a single-case OpenFOAM ``chtMultiRegionFoam`` run specification."""
     if candidate_id not in cht_gate.SUPPORTED_CHT_GEOMETRIES:
         raise ValueError(f"Unsupported candidate '{candidate_id}'")
-    if heat_map_name not in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES:
-        raise ValueError(f"Unsupported unseen heat map '{heat_map_name}'")
+    if heat_map_name not in load_cases.ALL_LOCKED_HEAT_MAP_NAMES:
+        raise ValueError(f"Unsupported heat map '{heat_map_name}'")
     if grid_level not in ("coarse", "fine"):
         raise ValueError(f"grid_level must be 'coarse' or 'fine', got '{grid_level}'")
 
