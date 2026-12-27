@@ -9,6 +9,8 @@ from typing import Any, Dict, List
 
 import numpy as np
 
+from common.path_safety import safe_child_dir
+
 
 def save_candidate_results(
     result: Dict[str, Any], output_dir: Path, candidate_id: str
@@ -25,7 +27,7 @@ def save_candidate_results(
         Dictionary with paths to saved files
     """
     # Create candidate directory
-    candidate_dir = output_dir / candidate_id
+    candidate_dir = safe_child_dir(output_dir, candidate_id)
     candidate_dir.mkdir(parents=True, exist_ok=True)
 
     # Save metrics as JSON

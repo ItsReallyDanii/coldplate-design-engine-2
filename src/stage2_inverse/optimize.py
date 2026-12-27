@@ -140,7 +140,7 @@ class GeneticOptimizer:
                 "timestamp": eval_result.timestamp,
             }
 
-        except (ValueError, RuntimeError, KeyError, TypeError) as e:
+        except (ValueError, RuntimeError, OSError, KeyError, TypeError) as e:
             individual["score"] = float("-inf")
             individual["is_valid"] = False
             individual["evaluated"] = True

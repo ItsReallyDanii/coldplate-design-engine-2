@@ -1,6 +1,6 @@
 """Configuration loading and validation."""
 
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 import yaml
 
@@ -63,39 +63,3 @@ def parse_config(config_dict: Dict[str, Any]) -> SweepConfig:
         seed_start=seed_start,
         num_samples_per_config=num_samples,
     )
-
-
-def get_default_param_ranges() -> Dict[str, List[Any]]:
-    """Get default parameter ranges for baseline families.
-
-    Returns:
-        Dictionary of parameter ranges
-    """
-    return {
-        "straight_channel": {
-            "num_channels": [2, 4, 8, 16],
-            "channel_width_fraction": [0.4, 0.5, 0.6],
-        },
-        "serpentine_channel": {
-            "channel_width_px": [5, 10, 15],
-            "turn_radius_px": [10, 20],
-            "num_passes": [3, 5, 7],
-        },
-        "pin_fin": {
-            "pin_diameter_px": [5, 10, 15],
-            "pin_spacing_px": [20, 30, 40],
-            "offset_rows": [True, False],
-        },
-        "gyroid_2d": {
-            "wavelength_px": [20, 30, 40],
-            "threshold": [-0.1, 0.0, 0.1],
-        },
-        "diamond_2d": {
-            "wavelength_px": [20, 30, 40],
-            "threshold": [-0.1, 0.0, 0.1],
-        },
-        "primitive_2d": {
-            "wavelength_px": [20, 30, 40],
-            "threshold": [-0.1, 0.0, 0.1],
-        },
-    }

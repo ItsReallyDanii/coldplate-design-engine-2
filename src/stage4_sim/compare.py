@@ -17,7 +17,9 @@ DEFAULT_MIN_FLOW_RATE_LPM = 2.0  # Rejects flow-starved serpentines (1.67 / 1.28
 DEFAULT_MIN_WETTED_AREA_CM2 = 8.75  # Rejects sparse pin-fins (<= 8.75 cm^2)
 
 EVIDENCE_TIER_DARCY = "EXPLORATORY_DARCY"
+EVIDENCE_TIER_HEURISTIC = "EXPLORATORY_HEURISTIC"
 EVIDENCE_TIER_CHT = "CALIBRATED_NAVIER_STOKES_CHT"
+EVIDENCE_TIER_SYNTHETIC_FIXTURE = "SYNTHETIC_TEST_FIXTURE"
 
 LOCKED_PHYSICAL_ENVELOPE: Dict[str, Any] = {
     "size_mm": (20.0, 20.0, 4.0),
@@ -451,44 +453,6 @@ def verify_matched_conditions(
         ],
         "pumping_power_max_rel_diff": max_rel_diff,
     }
-
-
-def rank_candidates_by_metric(
-    results: List[Dict[str, Any]], metric_path: str, lower_is_better: bool = True
-) -> List[Dict[str, Any]]:
-    """
-    Rank candidates by a specific metric.
-
-    Args:
-        results: List of simulation result dictionaries
-        metric_path: Dot-separated path to metric (e.g., 'metrics.simulated_quantities.pressure_drop.pressure_drop_pa')
-        lower_is_better: Whether lower values are better (True for pressure drop, False for flow rate)
-
-    Returns:
-        List of results sorted by metric, best first
-    """
-
-    def get_nested_value(d, path):
-        keys = path.split(".")
-        val = d
-        for key in keys:
-            val = val[key]
-        return val
-
-    # Extract metric values
-    ranked = []
-    for r in results:
-        try:
-            metric_val = get_nested_value(r, metric_path)
-            ranked.append((r, metric_val))
-        except (KeyError, TypeError):
-            # Metric not available, put at end
-            ranked.append((r, float("inf") if lower_is_better else float("-inf")))
-
-    # Sort
-    ranked.sort(key=lambda x: x[1], reverse=not lower_is_better)
-
-    return [r[0] for r in ranked]
 
 
 def compute_comparison_metrics(results: List[Dict[str, Any]]) -> Dict[str, Any]:

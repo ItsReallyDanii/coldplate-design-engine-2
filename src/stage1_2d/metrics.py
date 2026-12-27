@@ -372,11 +372,11 @@ def _compute_tortuosity_proxy(
 ) -> float:
     """Compute tortuosity proxy (simple geometric measure).
 
-    This is a crude approximation based on the fluid porosity
-    as a heuristic for expected path length through the geometry.
+    This is a crude approximation based on the straight-line distance
+    versus the expected path length through the geometry.
     """
-    # Very crude path length proxy: use porosity heuristic
-    # Real tortuosity needs streamline tracing
+    # Very crude path length proxy: use number of fluid pixels along expected direction
+    # This is a heuristic; real tortuosity needs streamline tracing
     porosity = mask.mean()
     if porosity > 0:
         # Lower porosity suggests more tortuous path

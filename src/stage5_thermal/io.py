@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
+from common.path_safety import safe_child_dir
+
 
 def _to_json_safe(obj: Any) -> Any:
     """Recursively convert numpy arrays/scalars to JSON-serializable Python types."""
@@ -37,9 +39,9 @@ def create_output_directory(base_dir: str, candidate_id: str) -> str:
     Returns:
         Path to candidate output directory
     """
-    cand_dir = os.path.join(base_dir, candidate_id)
-    os.makedirs(cand_dir, exist_ok=True)
-    return cand_dir
+    cand_dir = safe_child_dir(base_dir, candidate_id)
+    cand_dir.mkdir(parents=True, exist_ok=True)
+    return str(cand_dir)
 
 
 def save_candidate_results(

@@ -316,7 +316,7 @@ def run_flow_simulation(
 
     Args:
         grid: Grid dictionary from setup_simulation_grid
-        boundary_conditions: BC dictionary from apply_pressure_boundary_conditions
+        boundary_conditions: BC dictionary from get_matched_boundary_conditions
         solver_params: Optional solver parameters (tol, max_iter)
 
     Returns:

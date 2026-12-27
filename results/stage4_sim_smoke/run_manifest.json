@@ -1,7 +1,7 @@
 {
-  "timestamp": "2026-03-06T13:04:38.407501Z",
+  "timestamp": "2026-12-26T19:33:06.968785Z",
   "stage": "stage4_sim",
-  "git_sha": "unknown",
+  "git_sha": "d2d72783ae337a17ff4fea70616195168ba219a5",
   "config": {
     "mode": "smoke",
     "top_k": 2

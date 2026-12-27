@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
+from common.path_safety import validate_candidate_id
+
 
 def load_stage3_summary(stage3_dir: Path) -> Dict[str, Any]:
     """
@@ -139,7 +141,8 @@ def get_candidate_identifier(candidate: Dict[str, Any]) -> str:
     family = stage2_src["family"]
     seed = stage2_src["seed"]
 
-    return f"candidate_{rank:02d}_{family}_s{seed}"
+    candidate_id = f"candidate_{rank:02d}_{family}_s{seed}"
+    return validate_candidate_id(candidate_id)
 
 
 def get_candidate_score(candidate: Dict[str, Any]) -> float:

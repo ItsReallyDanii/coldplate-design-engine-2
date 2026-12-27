@@ -93,7 +93,7 @@ class RandomSearchSampler:
             mask, metadata = generate_baseline_mask(
                 family, self.search_space.grid, params, sample_seed
             )
-        except (ValueError, RuntimeError, KeyError, TypeError) as e:
+        except (ValueError, RuntimeError, OSError, KeyError, TypeError) as e:
             result = {
                 "family": family.value,
                 "params": params,

@@ -1,12 +1,12 @@
 {
-  "timestamp": "2026-03-11T06:07:40.975623+00:00",
+  "timestamp": "2026-12-26T19:33:06.132466+00:00",
   "stage": "stage4_sim",
   "schema_version": "1.0",
   "candidate_id": "candidate_gyroid_3d_s0000",
-  "git_sha": "658854528e2ebdd0606442a2976d20ea1fe7f7c9",
+  "git_sha": "d2d72783ae337a17ff4fea70616195168ba219a5",
   "stage3_source": {
     "provenance": {
-      "timestamp": "2026-03-11T06:07:40.975623+00:00",
+      "timestamp": "2026-12-26T19:33:06.132466+00:00",
       "stage": "stage3_geometry",
       "schema_version": "1.0",
       "stage2_source": {
@@ -36,7 +36,11 @@
           },
           "candidate_rank": null,
           "candidate_seed": 0,
-          "candidate_family": "gyroid_2d"
+          "candidate_family": "gyroid_2d",
+          "stage2_params": {
+            "threshold": -0.24,
+            "wavelength_px": 15.513267309547823
+          }
         },
         "success": true,
         "errors": []
@@ -62,7 +66,11 @@
       },
       "candidate_rank": null,
       "candidate_seed": 0,
-      "candidate_family": "gyroid_2d"
+      "candidate_family": "gyroid_2d",
+      "stage2_params": {
+        "threshold": -0.24,
+        "wavelength_px": 15.513267309547823
+      }
     }
   },
   "simulation": {
@@ -78,7 +86,9 @@
         5.0,
         5.0
       ],
-      "porosity": 0.579544
+      "porosity": 0.579544,
+      "hydraulic_diameter_m": 0.0007524395627223391,
+      "k_fluid_m2": 1.769266548593078e-08
     },
     "boundary_conditions": {
       "inlet_pressure_pa": 102325.0,
@@ -93,8 +103,8 @@
       "type": "pressure_poisson",
       "method": "finite_difference",
       "converged": true,
-      "iterations": 1,
-      "solve_time_s": 168.94705200195312,
+      "iterations": 158,
+      "solve_time_s": 9.448834657669067,
       "tolerance": 1e-06
     },
     "config": {
@@ -109,7 +119,7 @@
       0.453
     ],
     "porosity_gate_pass": true,
-    "transverse_max_ratio_z25": 2.315069198402567,
+    "transverse_max_ratio_z25": 2.1617307320454766,
     "transverse_gate_pass": true
   },
   "metrics": {
@@ -122,28 +132,28 @@
         "method": "pressure_poisson_solver"
       },
       "flow_rate": {
-        "flow_rate_m3_s": 0.001886069340495934,
-        "flow_rate_lpm": 113.16416042975604,
+        "flow_rate_m3_s": 3.2789334394861235e-05,
+        "flow_rate_lpm": 1.9673600636916742,
         "label": "SIMULATED",
         "method": "velocity_integration"
       },
       "velocity_statistics": {
-        "v_mean_m_s": 159.62274295149382,
-        "v_max_m_s": 478.8874837736634,
-        "v_min_m_s": 12.840181240608217,
-        "v_std_m_s": 55.37282609104128,
-        "vz_mean_m_s": 142.77124624370546,
+        "v_mean_m_s": 2.575850494514415,
+        "v_max_m_s": 7.618776167741611,
+        "v_min_m_s": 9.594467755415247e-07,
+        "v_std_m_s": 1.0571652237116997,
+        "vz_mean_m_s": 2.2632440801563627,
         "label": "SIMULATED",
         "method": "velocity_field_statistics"
       },
       "flow_uniformity": {
-        "coefficient_of_variation": 0.36573884546741914,
-        "maldistribution_factor": 2.9951460932078935,
+        "coefficient_of_variation": 0.47305826078489677,
+        "maldistribution_factor": 3.3584665009717876,
         "label": "SIMULATED",
         "method": "velocity_distribution_analysis"
       },
       "hydraulic_resistance": {
-        "hydraulic_resistance_pa_s_m3": 530203.2001310483,
+        "hydraulic_resistance_pa_s_m3": 30497721.84935601,
         "label": "SIMULATED",
         "method": "resistance_from_dp_and_q"
       }
@@ -161,8 +171,8 @@
     },
     "solver_info": {
       "converged": true,
-      "iterations": 1,
-      "solve_time_s": 168.94705200195312
+      "iterations": 158,
+      "solve_time_s": 9.448834657669067
     }
   }
 }

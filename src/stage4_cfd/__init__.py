@@ -12,11 +12,13 @@ from .cht_gate import (
     evaluate_external_cht_results,
     run_matched_power_cht_gate_benchmark,
     solve_matched_power_cht_case,
+    validate_external_cht_candidate,
 )
 
 __all__ = [
     "build_matched_power_geometry",
     "solve_matched_power_cht_case",
     "run_matched_power_cht_gate_benchmark",
+    "validate_external_cht_candidate",
     "evaluate_external_cht_results",
 ]
