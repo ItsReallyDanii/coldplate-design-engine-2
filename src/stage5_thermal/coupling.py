@@ -5,7 +5,7 @@ Couples Stage 4 flow field with thermal solver through convective heat transfer.
 """
 
 import numpy as np
-from typing import Dict, Any, Optional
+from typing import Any
 from . import boundary_conditions as bc_module
 
 
@@ -32,10 +32,10 @@ def prepare_thermal_conductivity_field(
 
 
 def compute_convective_field(
-    velocity: Dict[str, np.ndarray],
+    velocity: dict[str, np.ndarray],
     volume: np.ndarray,
     voxel_size_mm: float,
-    boundary_conditions: Dict[str, Any]
+    boundary_conditions: dict[str, Any]
 ) -> np.ndarray:
     """
     Compute convective heat transfer coefficient field from velocity.
@@ -96,10 +96,10 @@ def compute_convective_field(
 
 
 def run_coupled_thermal_simulation(
-    candidate: Dict[str, Any],
-    boundary_conditions: Dict[str, Any],
-    solver_params: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]:
+    candidate: dict[str, Any],
+    boundary_conditions: dict[str, Any],
+    solver_params: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """
     Run coupled flow-thermal simulation for a candidate.
     
@@ -154,12 +154,12 @@ def run_coupled_thermal_simulation(
 
 
 def run_hotspot_suite_evaluation(
-    candidate: Dict[str, Any],
-    boundary_conditions: Dict[str, Any],
-    solver_params: Optional[Dict[str, Any]] = None,
+    candidate: dict[str, Any],
+    boundary_conditions: dict[str, Any],
+    solver_params: dict[str, Any] | None = None,
     splits: tuple = ('dev', 'held_out'),
-    base_heat_flux_w_m2: Optional[float] = None
-) -> Dict[str, Any]:
+    base_heat_flux_w_m2: float | None = None
+) -> dict[str, Any]:
     """
     Evaluate a candidate across the locked shifting-hotspot benchmark suite.
 
@@ -213,7 +213,7 @@ def run_hotspot_suite_evaluation(
         )
 
     # Collect all requested maps to solve in a single factorized batch
-    all_maps: Dict[str, np.ndarray] = {}
+    all_maps: dict[str, np.ndarray] = {}
     for split_name in splits:
         if split_name not in suite['splits']:
             raise ValueError(f"Requested split {split_name!r} not available in suite")
@@ -231,7 +231,7 @@ def run_hotspot_suite_evaluation(
         velocity=velocity,
     )
 
-    split_summaries: Dict[str, Any] = {}
+    split_summaries: dict[str, Any] = {}
     for split_name in splits:
         per_map = {}
         worst_W = float('-inf')

@@ -5,22 +5,22 @@ under equal evaluation budget.
 """
 
 import numpy as np
-from typing import List, Dict, Any
+from typing import Any
 from dataclasses import dataclass
 
 
 @dataclass
 class ComparisonResult:
     """Results from comparing two methods."""
-    method_names: List[str]
-    budgets: List[int]
-    best_scores: List[float]
-    top_k_scores: List[List[float]]
-    valid_counts: List[int]
-    invalid_counts: List[int]
-    family_distributions: List[Dict[str, int]]
+    method_names: list[str]
+    budgets: list[int]
+    best_scores: list[float]
+    top_k_scores: list[list[float]]
+    valid_counts: list[int]
+    invalid_counts: list[int]
+    family_distributions: list[dict[str, int]]
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "method_names": self.method_names,
@@ -113,8 +113,8 @@ class ComparisonResult:
 
 
 def compare_methods(
-    method_results: List[Dict[str, Any]],
-    method_names: List[str],
+    method_results: list[dict[str, Any]],
+    method_names: list[str],
     top_k: int = 10
 ) -> ComparisonResult:
     """Compare results from multiple methods.

@@ -6,16 +6,16 @@ with HONEST labeling.
 """
 
 import numpy as np
-from typing import Dict, Any
+from typing import Any
 
 
 def compute_all_structural_metrics(
-    candidate_data: Dict[str, Any],
-    structural_results: Dict[str, Any],
-    manufacturability_results: Dict[str, Any],
-    material: Dict[str, Any],
+    candidate_data: dict[str, Any],
+    structural_results: dict[str, Any],
+    manufacturability_results: dict[str, Any],
+    material: dict[str, Any],
     volume: np.ndarray
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Compute all structural metrics for a candidate.
     
@@ -120,7 +120,7 @@ def compute_all_structural_metrics(
     }
 
 
-def extract_summary_metrics(metrics: Dict[str, Any]) -> Dict[str, Any]:
+def extract_summary_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
     """
     Extract key summary metrics for comparison table.
     

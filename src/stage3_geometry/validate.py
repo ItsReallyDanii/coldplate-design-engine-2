@@ -4,11 +4,11 @@ Performs sanity checks on 3D geometry to assess mesh readiness.
 """
 
 import numpy as np
-from typing import Dict, Any, List, Tuple
+from typing import Any
 from scipy import ndimage
 
 
-def check_connectivity(volume: np.ndarray) -> Dict[str, Any]:
+def check_connectivity(volume: np.ndarray) -> dict[str, Any]:
     """Check connectivity of fluid regions.
     
     Args:
@@ -37,7 +37,7 @@ def check_connectivity(volume: np.ndarray) -> Dict[str, Any]:
     }
 
 
-def check_solid_connectivity(volume: np.ndarray) -> Dict[str, Any]:
+def check_solid_connectivity(volume: np.ndarray) -> dict[str, Any]:
     """Check connectivity of solid regions.
     
     Args:
@@ -69,7 +69,7 @@ def check_solid_connectivity(volume: np.ndarray) -> Dict[str, Any]:
     }
 
 
-def estimate_minimum_feature_size(volume: np.ndarray, voxel_size: float = 0.25) -> Dict[str, Any]:
+def estimate_minimum_feature_size(volume: np.ndarray, voxel_size: float = 0.25) -> dict[str, Any]:
     """Estimate minimum feature size using distance transform.
     
     Args:
@@ -107,7 +107,7 @@ def estimate_minimum_feature_size(volume: np.ndarray, voxel_size: float = 0.25) 
     }
 
 
-def check_bounding_box(volume: np.ndarray, voxel_size: float = 0.25) -> Dict[str, Any]:
+def check_bounding_box(volume: np.ndarray, voxel_size: float = 0.25) -> dict[str, Any]:
     """Check bounding box dimensions.
     
     Args:
@@ -130,7 +130,7 @@ def check_bounding_box(volume: np.ndarray, voxel_size: float = 0.25) -> Dict[str
     }
 
 
-def check_inlet_outlet_connectivity(volume: np.ndarray) -> Dict[str, Any]:
+def check_inlet_outlet_connectivity(volume: np.ndarray) -> dict[str, Any]:
     """Verify that inlet (axis-2 index 0) and outlet (axis-2 index -1) faces
     are connected through a continuous fluid path.
 
@@ -173,7 +173,7 @@ def validate_geometry(
     min_feature_size_mm: float = 0.5,  # REMEDIATION v1: was 0.1, now matches Stage 6 requirement
     require_connected: bool = True,
     require_inlet_outlet_connected: bool = False
-) -> Tuple[bool, Dict[str, Any], List[str]]:
+) -> tuple[bool, dict[str, Any], list[str]]:
     """Validate 3D geometry for mesh readiness.
     
     Args:
@@ -244,7 +244,7 @@ def validate_geometry(
     return is_valid, results, errors
 
 
-def check_stl_export_feasible(volume: np.ndarray, max_triangles: int = 1000000) -> Tuple[bool, str]:
+def check_stl_export_feasible(volume: np.ndarray, max_triangles: int = 1000000) -> tuple[bool, str]:
     """Check if STL export is feasible given volume size.
     
     Args:

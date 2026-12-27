@@ -7,14 +7,14 @@ estimates to identify obvious mechanical failures.
 """
 
 import numpy as np
-from typing import Dict, Any
+from typing import Any
 
 
 def estimate_pressure_stress(
     pressure_pa: float,
-    geometry_info: Dict[str, Any],
-    material: Dict[str, Any]
-) -> Dict[str, Any]:
+    geometry_info: dict[str, Any],
+    material: dict[str, Any]
+) -> dict[str, Any]:
     """
     Estimate stress from internal pressure loading.
     
@@ -81,9 +81,9 @@ def estimate_pressure_stress(
 
 def estimate_thermal_stress(
     delta_T_c: float,
-    geometry_info: Dict[str, Any],
-    material: Dict[str, Any]
-) -> Dict[str, Any]:
+    geometry_info: dict[str, Any],
+    material: dict[str, Any]
+) -> dict[str, Any]:
     """
     Estimate stress from thermal expansion.
     
@@ -145,9 +145,9 @@ def estimate_thermal_stress(
 
 def estimate_deflection(
     pressure_pa: float,
-    geometry_info: Dict[str, Any],
-    material: Dict[str, Any]
-) -> Dict[str, Any]:
+    geometry_info: dict[str, Any],
+    material: dict[str, Any]
+) -> dict[str, Any]:
     """
     Estimate deflection from pressure loading.
     
@@ -207,11 +207,11 @@ def estimate_deflection(
 
 
 def run_structural_screening(
-    pressure_load: Dict[str, Any],
-    thermal_load: Dict[str, Any],
-    geometry_info: Dict[str, Any],
-    material: Dict[str, Any]
-) -> Dict[str, Any]:
+    pressure_load: dict[str, Any],
+    thermal_load: dict[str, Any],
+    geometry_info: dict[str, Any],
+    material: dict[str, Any]
+) -> dict[str, Any]:
     """
     Run complete structural screening analysis.
     

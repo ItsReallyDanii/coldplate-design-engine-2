@@ -8,14 +8,14 @@ All metrics are HONESTLY LABELED as:
 """
 
 import numpy as np
-from typing import Dict, Any
+from typing import Any
 
 
 def compute_pressure_drop(
     pressure: np.ndarray,
     inlet_mask: np.ndarray,
     outlet_mask: np.ndarray
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Compute pressure drop from simulated pressure field.
     
@@ -46,11 +46,11 @@ def compute_pressure_drop(
 
 
 def compute_flow_rate(
-    velocity: Dict[str, np.ndarray],
+    velocity: dict[str, np.ndarray],
     fluid_mask: np.ndarray,
     outlet_mask: np.ndarray,
     voxel_size_mm: float
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Compute volumetric flow rate from velocity field.
     
@@ -90,9 +90,9 @@ def compute_flow_rate(
 
 
 def compute_velocity_statistics(
-    velocity: Dict[str, np.ndarray],
+    velocity: dict[str, np.ndarray],
     fluid_mask: np.ndarray
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Compute velocity field statistics.
     
@@ -124,9 +124,9 @@ def compute_velocity_statistics(
 
 
 def compute_flow_uniformity(
-    velocity: Dict[str, np.ndarray],
+    velocity: dict[str, np.ndarray],
     fluid_mask: np.ndarray
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Compute flow uniformity metrics.
     
@@ -168,7 +168,7 @@ def compute_flow_uniformity(
 def compute_hydraulic_resistance(
     pressure_drop_pa: float,
     flow_rate_m3_s: float
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Compute hydraulic resistance from pressure drop and flow rate.
     
@@ -198,7 +198,7 @@ def compute_hydraulic_resistance(
 def compute_pumping_power(
     pressure_drop_pa: float,
     flow_rate_m3_s: float
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Compute hydraulic pumping power from pressure drop and volumetric flow rate.
 
@@ -224,8 +224,8 @@ def compute_pumping_power(
 
 
 def compute_geometric_metrics(
-    grid: Dict[str, Any]
-) -> Dict[str, Any]:
+    grid: dict[str, Any]
+) -> dict[str, Any]:
     """
     Compute geometric metrics from grid.
     
@@ -247,10 +247,10 @@ def compute_geometric_metrics(
 
 
 def compute_all_metrics(
-    simulation_result: Dict[str, Any],
-    grid: Dict[str, Any],
-    boundary_conditions: Dict[str, Any]
-) -> Dict[str, Any]:
+    simulation_result: dict[str, Any],
+    grid: dict[str, Any],
+    boundary_conditions: dict[str, Any]
+) -> dict[str, Any]:
     """
     Compute all metrics from simulation results.
     

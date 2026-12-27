@@ -5,10 +5,10 @@ Provides simplified material property definitions for aluminum alloys
 commonly used in cold plate fabrication.
 """
 
-from typing import Dict, Any
+from typing import Any
 
 
-def get_aluminum_6061_properties() -> Dict[str, Any]:
+def get_aluminum_6061_properties() -> dict[str, Any]:
     """
     Get material properties for Aluminum 6061-T6.
     
@@ -47,7 +47,7 @@ def get_aluminum_6061_properties() -> Dict[str, Any]:
     }
 
 
-def get_material_properties(material_name: str = 'aluminum_6061') -> Dict[str, Any]:
+def get_material_properties(material_name: str = 'aluminum_6061') -> dict[str, Any]:
     """
     Get material properties by name.
     
@@ -67,7 +67,7 @@ def get_material_properties(material_name: str = 'aluminum_6061') -> Dict[str, A
     return materials[material_name]()
 
 
-def compute_thermal_stress_coefficient(material: Dict[str, Any]) -> float:
+def compute_thermal_stress_coefficient(material: dict[str, Any]) -> float:
     """
     Compute thermal stress coefficient for constrained thermal expansion.
     

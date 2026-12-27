@@ -5,7 +5,8 @@ Proxy metrics are clearly labeled and limitations documented.
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Any, Callable
+from typing import Any
+from collections.abc import Callable
 import numpy as np
 import sys
 import os
@@ -39,7 +40,7 @@ class ObjectiveTerm:
         else:
             raise ValueError(f"Invalid goal: {self.goal}")
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "name": self.name,
@@ -105,7 +106,7 @@ class Constraint:
         
         return self.penalty_weight * abs(violation)
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "name": self.name,
@@ -122,12 +123,12 @@ class Constraint:
 @dataclass
 class ObjectiveFunction:
     """Complete objective function with terms and constraints."""
-    objective_terms: List[ObjectiveTerm]
-    constraints: List[Constraint] = field(default_factory=list)
+    objective_terms: list[ObjectiveTerm]
+    constraints: list[Constraint] = field(default_factory=list)
     name: str = "stage2_objective"
     description: str = ""
     
-    def evaluate(self, metrics: Dict[str, MetricResult]) -> Dict[str, Any]:
+    def evaluate(self, metrics: dict[str, MetricResult]) -> dict[str, Any]:
         """Evaluate objective function on metrics.
         
         Args:
@@ -195,7 +196,7 @@ class ObjectiveFunction:
             "is_valid": is_valid,
         }
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "name": self.name,

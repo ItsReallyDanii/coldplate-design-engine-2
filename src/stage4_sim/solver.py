@@ -20,7 +20,7 @@ This is NOT:
 import numpy as np
 from scipy import sparse
 from scipy.sparse import linalg as splinalg
-from typing import Dict, Any, Tuple, Optional
+from typing import Any
 import time
 
 
@@ -30,7 +30,7 @@ def build_pressure_poisson_operator(
     voxel_size_mm: float,
     inlet_mask: np.ndarray,
     outlet_mask: np.ndarray
-) -> Tuple[sparse.csr_matrix, np.ndarray]:
+) -> tuple[sparse.csr_matrix, np.ndarray]:
     """
     Build sparse linear operator for pressure Poisson equation.
     
@@ -142,10 +142,10 @@ def solve_pressure_field(
     outlet_mask: np.ndarray,
     inlet_pressure_pa: float,
     outlet_pressure_pa: float,
-    shape: Tuple[int, int, int],
+    shape: tuple[int, int, int],
     tol: float = 1e-6,
     max_iter: int = 10000
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Solve pressure field using direct solver for small grids or preconditioned
     BiCGSTAB/CG for larger 3D grids.
@@ -235,7 +235,7 @@ def compute_velocity_field(
     permeability: np.ndarray,
     voxel_size_mm: float,
     fluid_viscosity_pa_s: float
-) -> Dict[str, np.ndarray]:
+) -> dict[str, np.ndarray]:
     """
     Compute velocity field from pressure gradient using Darcy's law.
     
@@ -296,10 +296,10 @@ def compute_velocity_field(
 
 
 def run_flow_simulation(
-    grid: Dict[str, Any],
-    boundary_conditions: Dict[str, Any],
-    solver_params: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]:
+    grid: dict[str, Any],
+    boundary_conditions: dict[str, Any],
+    solver_params: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """
     Run complete flow simulation on a grid.
     

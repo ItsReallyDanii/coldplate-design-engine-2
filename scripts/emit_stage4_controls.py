@@ -29,7 +29,7 @@ import sys
 import json
 import time
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 import numpy as np
@@ -50,7 +50,7 @@ from stage4_sim import (
 GRID_SHAPE = (50, 50, 50)        # nx, ny, nz
 VOXEL_SIZE_MM = 0.1              # matches existing full-run artifacts
 OUTPUT_DIR = Path("results/stage4_sim_full")
-TIMESTAMP = datetime.now(timezone.utc).isoformat()
+TIMESTAMP = datetime.now(UTC).isoformat()
 
 
 def get_git_sha():

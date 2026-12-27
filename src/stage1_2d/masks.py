@@ -9,7 +9,6 @@ Validates binary masks for:
 
 import numpy as np
 from scipy import ndimage
-from typing import Tuple, List
 from .schemas import GridConfig
 
 
@@ -46,7 +45,7 @@ def enforce_binary(mask: np.ndarray, threshold: float = 0.5) -> np.ndarray:
 def check_connectivity(
     mask: np.ndarray,
     connectivity: int = 2
-) -> Tuple[bool, int, np.ndarray]:
+) -> tuple[bool, int, np.ndarray]:
     """Check if fluid region is connected.
     
     Args:
@@ -177,7 +176,7 @@ def compute_wetted_perimeter_proxy(mask: np.ndarray) -> float:
     return interface.sum()
 
 
-def check_solid_continuity(mask: np.ndarray) -> Tuple[bool, int]:
+def check_solid_continuity(mask: np.ndarray) -> tuple[bool, int]:
     """Check if solid region is continuous.
     
     Args:
@@ -205,7 +204,7 @@ def validate_inlet_outlet_convention(
     inlet_side: str = "left",
     outlet_side: str = "right",
     min_open_fraction: float = 0.1
-) -> Tuple[bool, List[str]]:
+) -> tuple[bool, list[str]]:
     """Validate inlet/outlet convention.
     
     Args:
@@ -267,7 +266,7 @@ def load_and_validate_mask(
     check_connectivity_flag: bool = True,
     inlet_side: str = "left",
     outlet_side: str = "right"
-) -> Tuple[np.ndarray, List[str]]:
+) -> tuple[np.ndarray, list[str]]:
     """Load and validate a mask with all checks.
     
     Args:

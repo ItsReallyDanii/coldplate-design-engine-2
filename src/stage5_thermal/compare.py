@@ -6,7 +6,7 @@ Compares candidates under matched thermal boundary conditions.
 
 import subprocess
 import numpy as np
-from typing import Dict, List, Any, Optional, Tuple
+from typing import Any
 
 from stage4_sim import compare as stage4_compare
 from . import load_cases
@@ -24,7 +24,7 @@ DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT = 3.0
 DOWNSTREAM_STRIP_MAP = "unseen_downstream_strip"
 
 
-def _extract_target_pumping_power(result: Dict[str, Any]) -> Optional[float]:
+def _extract_target_pumping_power(result: dict[str, Any]) -> float | None:
     """Extract target hydraulic pumping power (W) from a Stage 5 result."""
     if result.get('target_pumping_power_w') is not None:
         return float(result['target_pumping_power_w'])
@@ -45,7 +45,7 @@ def _extract_target_pumping_power(result: Dict[str, Any]) -> Optional[float]:
     return None
 
 
-def _extract_measured_pumping_power(result: Dict[str, Any]) -> Optional[float]:
+def _extract_measured_pumping_power(result: dict[str, Any]) -> float | None:
     """Extract simulated Stage 4 pumping power (W) carried into Stage 5."""
     flow_q = result.get('metrics', {}).get('flow_simulated_quantities', {})
     pp = flow_q.get('pumping_power')
@@ -58,7 +58,7 @@ def _extract_measured_pumping_power(result: Dict[str, Any]) -> Optional[float]:
     return None
 
 
-def _extract_heatmap_suite_signature(result: Dict[str, Any]) -> Optional[Tuple[Any, ...]]:
+def _extract_heatmap_suite_signature(result: dict[str, Any]) -> tuple[Any, ...] | None:
     """Extract canonical heat map suite signature (suite_id, suite_hash, splits)."""
     hs = result.get('hotspot_evaluation')
     if isinstance(hs, dict):
@@ -78,9 +78,9 @@ def _extract_heatmap_suite_signature(result: Dict[str, Any]) -> Optional[Tuple[A
 
 
 def verify_comparison_preconditions(
-    results: List[Dict[str, Any]],
+    results: list[dict[str, Any]],
     pumping_power_rel_tol: float = 0.005
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Verify all Stage 5 comparison preconditions (fail-closed guard).
 
     Checks:
@@ -98,7 +98,7 @@ def verify_comparison_preconditions(
 
     from . import boundary_conditions
 
-    errors: List[str] = []
+    errors: list[str] = []
 
     # 1. Thermal boundary conditions match
     bc_ref = results[0].get('boundary_conditions', {})
@@ -176,16 +176,16 @@ def _get_git_commit() -> str:
 
 
 def verify_constant_benchmark_envelope(
-    results: List[Dict[str, Any]],
-    expected_conditions: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    results: list[dict[str, Any]],
+    expected_conditions: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """
     Verify that every candidate holds physical size (20 mm x 20 mm x 4 mm),
     materials (k_solid = 385 W/m-K, water at T_inlet = 25 C), total heat load
     (100 W), and pumping power (0.15 W) constant across families.
     """
     expected = dict(expected_conditions or load_cases.LOCKED_BENCHMARK_CONDITIONS)
-    mismatches: List[str] = []
+    mismatches: list[str] = []
 
     for r in results:
         cid = r.get("candidate_id", "unknown")
@@ -217,7 +217,7 @@ def verify_constant_benchmark_envelope(
 
 
 def evaluate_two_regime_selection(
-    results: List[Dict[str, Any]],
+    results: list[dict[str, Any]],
     reference_candidate_id: str = DEFAULT_REFERENCE_CANDIDATE,
     target_pumping_power_w: float = stage4_compare.DEFAULT_TARGET_PUMPING_POWER_W,
     pumping_power_tolerance: float = stage4_compare.DEFAULT_PUMPING_POWER_TOLERANCE,
@@ -226,10 +226,10 @@ def evaluate_two_regime_selection(
     min_wetted_area_cm2: float = stage4_compare.DEFAULT_MIN_WETTED_AREA_CM2,
     min_darcy_margin_k: float = DEFAULT_DARCY_CHT_GATE_MARGIN_K,
     max_cht_grid_error_pct: float = DEFAULT_MAX_CHT_GRID_INDEPENDENCE_ERR_PCT,
-    required_maps: Tuple[str, ...] = load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES,
-    command: Optional[str] = None,
-    commit: Optional[str] = None,
-) -> Dict[str, Any]:
+    required_maps: tuple[str, ...] = load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES,
+    command: str | None = None,
+    commit: str | None = None,
+) -> dict[str, Any]:
     """
     Evaluate fixed cold plate candidates using the two-regime wetted-area and
     flow-capacity screening rule with a mandatory matched-power CHT CFD gate.
@@ -308,9 +308,9 @@ def evaluate_two_regime_selection(
     ref_per_map = load_cases.extract_per_map_temperatures(ref_raw, required_maps=required_maps)
     ref_w_unseen = float(ref_raw.get("W_unseen_k", max(ref_per_map.values())))
 
-    finalist_comparisons: List[Dict[str, Any]] = []
+    finalist_comparisons: list[dict[str, Any]] = []
     global_worst_regression_k = 0.0
-    global_worst_counterexample: Dict[str, Any] = {
+    global_worst_counterexample: dict[str, Any] = {
         "candidate_id": reference_candidate_id,
         "map_name": None,
         "delta_k": 0.0,
@@ -350,7 +350,7 @@ def evaluate_two_regime_selection(
         )
 
         # CHT CFD gate & manufacturing approval logic
-        gate_reasons: List[str] = []
+        gate_reasons: list[str] = []
         grid_err_pct = raw.get("grid_independence_error_pct")
         p_err_pct = (
             abs(hyd["pumping_power_w"] - target_pumping_power_w) / target_pumping_power_w * 100.0
@@ -506,9 +506,9 @@ def evaluate_two_regime_selection(
     }
 
 
-def _render_tier_section(decision: Dict[str, Any], section_title: str) -> List[str]:
+def _render_tier_section(decision: dict[str, Any], section_title: str) -> list[str]:
     """Render a single evidence-tier section cleanly without mixing tiers."""
-    lines: List[str] = [f"## {section_title}", ""]
+    lines: list[str] = [f"## {section_title}", ""]
     lines.append(f"- **Evidence Tier:** `{decision['evidence_tier']}`")
     lines.append(f"- **Verdict:** `{decision['two_regime_verdict']}`")
     lines.append(f"- **Reference Baseline:** `{decision['reference_candidate_id']}`")
@@ -597,10 +597,10 @@ def _render_tier_section(decision: Dict[str, Any], section_title: str) -> List[s
 
 
 def generate_two_regime_decision_report(
-    darcy_decision: Optional[Dict[str, Any]] = None,
-    cht_decision: Optional[Dict[str, Any]] = None,
-    command: Optional[str] = None,
-    commit: Optional[str] = None,
+    darcy_decision: dict[str, Any] | None = None,
+    cht_decision: dict[str, Any] | None = None,
+    command: str | None = None,
+    commit: str | None = None,
 ) -> str:
     """
     Generate the two-regime cold plate selection decision report in Markdown.
@@ -634,7 +634,7 @@ def generate_two_regime_decision_report(
     if cht_decision is not None:
         tiers_present.append(cht_decision["evidence_tier"])
 
-    lines: List[str] = [
+    lines: list[str] = [
         "# Two-Regime Fixed Cold Plate Selection Decision Report",
         "",
         "## Provenance & Governance Verdict",
@@ -688,7 +688,7 @@ def generate_two_regime_decision_report(
 
 
 def verify_matched_thermal_conditions(
-    results: List[Dict[str, Any]],
+    results: list[dict[str, Any]],
     pumping_power_rel_tol: float = 0.005
 ) -> bool:
     """
@@ -708,7 +708,7 @@ def verify_matched_thermal_conditions(
     return check['passed']
 
 
-def _get_split_W(result: Dict[str, Any], split: str) -> float:
+def _get_split_W(result: dict[str, Any], split: str) -> float:
     """Extract W = max_m (T_peak(m) - T_inlet) for a given split."""
     hs = result.get('hotspot_evaluation', {})
     split_data = hs.get('splits', {}).get(split, {})
@@ -720,9 +720,9 @@ def _get_split_W(result: Dict[str, Any], split: str) -> float:
 
 
 def rank_candidates_by_thermal_performance(
-    results: List[Dict[str, Any]],
-    split: Optional[str] = None
-) -> List[Dict[str, Any]]:
+    results: list[dict[str, Any]],
+    split: str | None = None
+) -> list[dict[str, Any]]:
     """
     Rank candidates by thermal performance.
 
@@ -787,11 +787,11 @@ def rank_candidates_by_thermal_performance(
 
 
 def rank_candidates_by_split(
-    results: List[Dict[str, Any]],
-    splits: Tuple[str, ...] = ('dev', 'held_out')
-) -> Dict[str, List[Dict[str, Any]]]:
+    results: list[dict[str, Any]],
+    splits: tuple[str, ...] = ('dev', 'held_out')
+) -> dict[str, list[dict[str, Any]]]:
     """Rank candidates separately for each requested hotspot split by W."""
-    rankings: Dict[str, List[Dict[str, Any]]] = {}
+    rankings: dict[str, list[dict[str, Any]]] = {}
     for split_name in splits:
         if all(
             isinstance(r.get('hotspot_evaluation'), dict)
@@ -805,10 +805,10 @@ def rank_candidates_by_split(
 
 
 def compute_comparison_metrics(
-    results: List[Dict[str, Any]],
+    results: list[dict[str, Any]],
     fail_closed: bool = True,
     pumping_power_rel_tol: float = 0.005
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Compute comparison metrics across candidates.
 
@@ -856,7 +856,7 @@ def compute_comparison_metrics(
     T_max_arr = np.array(T_max_list)
     
     # Compute statistics
-    comparison: Dict[str, Any] = {
+    comparison: dict[str, Any] = {
         'n_candidates': len(results),
         'candidate_ids': candidate_ids,
         'preconditions_verified': preconditions['passed'],
@@ -884,7 +884,7 @@ def compute_comparison_metrics(
     if all(isinstance(r.get('hotspot_evaluation'), dict) for r in results):
         hs_ref = results[0]['hotspot_evaluation']
         split_names = list(hs_ref.get('splits', {}).keys())
-        hotspot_splits: Dict[str, Any] = {}
+        hotspot_splits: dict[str, Any] = {}
         for split_name in split_names:
             W_vals = [_get_split_W(r, split_name) for r in results]
             W_arr = np.array(W_vals, dtype=float)
@@ -912,8 +912,8 @@ def compute_comparison_metrics(
 
 
 def generate_comparison_summary(
-    results: List[Dict[str, Any]],
-    comparison: Dict[str, Any],
+    results: list[dict[str, Any]],
+    comparison: dict[str, Any],
     fail_closed: bool = True,
     pumping_power_rel_tol: float = 0.005
 ) -> str:

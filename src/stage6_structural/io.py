@@ -4,13 +4,13 @@ I/O functions for Stage 6 structural screening.
 
 import os
 import json
-from typing import Dict, Any
+from typing import Any
 
 
 def save_candidate_metrics(
     output_dir: str,
     candidate_id: str,
-    metrics: Dict[str, Any]
+    metrics: dict[str, Any]
 ) -> None:
     """
     Save candidate metrics to JSON file.
@@ -31,7 +31,7 @@ def save_candidate_metrics(
 
 def save_comparison_summary(
     output_dir: str,
-    comparison: Dict[str, Any]
+    comparison: dict[str, Any]
 ) -> None:
     """
     Save comparison summary to JSON file.
@@ -65,7 +65,7 @@ def save_comparison_markdown(
 
 def save_stage6_summary(
     output_dir: str,
-    summary: Dict[str, Any]
+    summary: dict[str, Any]
 ) -> None:
     """
     Save Stage 6 overall summary.
@@ -82,7 +82,7 @@ def save_stage6_summary(
 
 def save_run_manifest(
     output_dir: str,
-    manifest: Dict[str, Any]
+    manifest: dict[str, Any]
 ) -> None:
     """
     Save run manifest with execution metadata.

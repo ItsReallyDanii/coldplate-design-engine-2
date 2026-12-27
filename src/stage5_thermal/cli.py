@@ -6,7 +6,7 @@ import os
 import sys
 import json
 import argparse
-from typing import Optional, Dict, Any
+from typing import Any
 
 # Add src to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -26,12 +26,12 @@ from stage5_thermal import (
 def run_thermal_validation(
     stage4_dir: str,
     output_dir: str,
-    top_k: Optional[int] = None,
-    family_filter: Optional[str] = None,
+    top_k: int | None = None,
+    family_filter: str | None = None,
     mode: str = 'full',
     heat_flux_mode: str = 'uniform',
     heat_flux_w_m2: float = 1e6
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Run thermal validation on Stage 4 candidates.
     
@@ -231,11 +231,11 @@ def smoke_test():
 
 
 def run_two_regime_cli(
-    benchmark_path: Optional[str] = None,
+    benchmark_path: str | None = None,
     output_dir: str = 'results/stage5_two_regime',
     run_cht_gate: bool = False,
-    external_cht_json: Optional[str] = None,
-) -> Dict[str, Any]:
+    external_cht_json: str | None = None,
+) -> dict[str, Any]:
     """
     Run the two-regime fixed cold plate selection rule on a solver-generated
     shifting-hotspot benchmark, optionally run the built-in exploratory

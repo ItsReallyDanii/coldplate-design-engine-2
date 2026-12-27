@@ -6,8 +6,8 @@ Records full traceability from Stage 2 candidates through 3D geometry.
 import json
 import os
 import numpy as np
-from typing import Dict, Any, List
-from datetime import datetime, timezone
+from typing import Any
+from datetime import datetime, UTC
 
 
 class NumpyEncoder(json.JSONEncoder):
@@ -23,10 +23,10 @@ class NumpyEncoder(json.JSONEncoder):
 
 
 def create_promotion_manifest(
-    candidates: List[Dict[str, Any]],
-    config: Dict[str, Any],
+    candidates: list[dict[str, Any]],
+    config: dict[str, Any],
     git_sha: str = None
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Create manifest for Stage 3 promotion run.
     
     Args:
@@ -38,7 +38,7 @@ def create_promotion_manifest(
         Manifest dictionary
     """
     manifest = {
-        'timestamp': datetime.now(timezone.utc).isoformat(),
+        'timestamp': datetime.now(UTC).isoformat(),
         'git_sha': git_sha or 'unknown',
         'stage': 'stage3_geometry',
         'schema_version': '1.0',
@@ -52,12 +52,12 @@ def create_promotion_manifest(
 
 
 def create_candidate_provenance(
-    candidate: Dict[str, Any],
-    volume_metadata: Dict[str, Any],
-    validation_results: Dict[str, Any],
-    export_paths: Dict[str, str],
-    errors: List[str] = None
-) -> Dict[str, Any]:
+    candidate: dict[str, Any],
+    volume_metadata: dict[str, Any],
+    validation_results: dict[str, Any],
+    export_paths: dict[str, str],
+    errors: list[str] = None
+) -> dict[str, Any]:
     """Create provenance record for a single promoted candidate.
     
     Args:
@@ -71,7 +71,7 @@ def create_candidate_provenance(
         Provenance dictionary
     """
     provenance = {
-        'timestamp': datetime.now(timezone.utc).isoformat(),
+        'timestamp': datetime.now(UTC).isoformat(),
         'stage': 'stage3_geometry',
         'schema_version': '1.0',
         
@@ -104,7 +104,7 @@ def create_candidate_provenance(
     return provenance
 
 
-def save_provenance(provenance: Dict[str, Any], filepath: str):
+def save_provenance(provenance: dict[str, Any], filepath: str):
     """Save provenance record to JSON file.
     
     Args:
@@ -120,8 +120,8 @@ def save_provenance(provenance: Dict[str, Any], filepath: str):
 
 
 def create_summary_report(
-    manifest: Dict[str, Any],
-    provenance_records: List[Dict[str, Any]]
+    manifest: dict[str, Any],
+    provenance_records: list[dict[str, Any]]
 ) -> str:
     """Create human-readable summary report.
     

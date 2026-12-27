@@ -5,7 +5,7 @@ Exports 3D volumes to mesh-ready file formats (STL, VTK).
 
 import numpy as np
 import os
-from typing import Dict, Any, Optional
+from typing import Any
 
 
 def export_stl_from_volume(
@@ -73,7 +73,7 @@ def export_stl_from_volume(
 def export_raw_volume(
     volume: np.ndarray,
     filepath: str,
-    metadata: Optional[Dict[str, Any]] = None
+    metadata: dict[str, Any] | None = None
 ) -> bool:
     """Export raw volume data as numpy array.
     
@@ -106,7 +106,7 @@ def export_raw_volume(
         return False
 
 
-def get_volume_info(volume: np.ndarray) -> Dict[str, Any]:
+def get_volume_info(volume: np.ndarray) -> dict[str, Any]:
     """Get basic information about a 3D volume.
     
     Args:

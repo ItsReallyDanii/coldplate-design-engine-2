@@ -7,7 +7,7 @@ import sys
 import json
 import argparse
 import numpy as np
-from typing import Optional, Dict, Any
+from typing import Any
 
 # Add src to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -24,7 +24,7 @@ from stage6_structural import (
 )
 
 
-def reconstruct_volume_from_stage3(stage3_metadata: Dict[str, Any]) -> np.ndarray:
+def reconstruct_volume_from_stage3(stage3_metadata: dict[str, Any]) -> np.ndarray:
     """
     Load actual volume array from Stage 3 geometry.
     
@@ -73,11 +73,11 @@ def reconstruct_volume_from_stage3(stage3_metadata: Dict[str, Any]) -> np.ndarra
 def run_structural_screening(
     stage5_dir: str,
     output_dir: str,
-    top_k: Optional[int] = None,
-    family_filter: Optional[str] = None,
+    top_k: int | None = None,
+    family_filter: str | None = None,
     material_name: str = 'aluminum_6061',
     mode: str = 'full'
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Run structural screening on Stage 5 candidates.
     

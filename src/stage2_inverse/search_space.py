@@ -4,7 +4,7 @@ Defines parameter bounds and families for optimization.
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Any, Tuple
+from typing import Any
 from enum import Enum
 import sys
 import os
@@ -24,7 +24,7 @@ class ParameterBound:
         """Clip value to bounds."""
         return max(self.min_val, min(self.max_val, value))
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "name": self.name,
@@ -38,9 +38,9 @@ class ParameterBound:
 class FamilySearchSpace:
     """Search space for a single baseline family."""
     family: BaselineFamily
-    parameter_bounds: List[ParameterBound]
+    parameter_bounds: list[ParameterBound]
     
-    def sample_random_params(self, rng) -> Dict[str, Any]:
+    def sample_random_params(self, rng) -> dict[str, Any]:
         """Sample random parameters within bounds.
         
         Args:
@@ -60,7 +60,7 @@ class FamilySearchSpace:
                 params[bound.name] = rng.uniform(bound.min_val, bound.max_val)
         return params
     
-    def validate_params(self, params: Dict[str, Any]) -> Tuple[bool, List[str]]:
+    def validate_params(self, params: dict[str, Any]) -> tuple[bool, list[str]]:
         """Validate parameters against bounds.
         
         Returns:
@@ -78,7 +78,7 @@ class FamilySearchSpace:
                 )
         return len(violations) == 0, violations
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "family": self.family.value,
@@ -90,8 +90,8 @@ class FamilySearchSpace:
 class Stage2SearchSpace:
     """Complete search space for Stage 2 optimization."""
     grid: GridConfig
-    family_spaces: List[FamilySearchSpace]
-    allowed_families: List[BaselineFamily] = field(default_factory=list)
+    family_spaces: list[FamilySearchSpace]
+    allowed_families: list[BaselineFamily] = field(default_factory=list)
     
     def __post_init__(self):
         """Set allowed families if not specified."""
@@ -105,7 +105,7 @@ class Stage2SearchSpace:
                 return fs
         raise ValueError(f"Family {family} not in search space")
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
         return {
             "grid": {

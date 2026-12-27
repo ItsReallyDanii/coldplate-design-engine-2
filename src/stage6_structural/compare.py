@@ -5,11 +5,11 @@ Compares candidates under matched structural assumptions and
 identifies best candidates by combined thermal-structural performance.
 """
 
-from typing import List, Dict, Any
+from typing import Any
 import numpy as np
 
 
-def verify_matched_conditions(candidates_metrics: List[Dict[str, Any]]) -> Dict[str, Any]:
+def verify_matched_conditions(candidates_metrics: list[dict[str, Any]]) -> dict[str, Any]:
     """
     Verify that candidates are compared under matched conditions.
     
@@ -53,8 +53,8 @@ def verify_matched_conditions(candidates_metrics: List[Dict[str, Any]]) -> Dict[
 
 
 def rank_candidates_by_combined_performance(
-    candidates_metrics: List[Dict[str, Any]]
-) -> List[Dict[str, Any]]:
+    candidates_metrics: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
     """
     Rank candidates by combined thermal-structural performance.
     
@@ -122,9 +122,9 @@ def rank_candidates_by_combined_performance(
 
 
 def generate_comparison_summary(
-    candidates_metrics: List[Dict[str, Any]],
-    ranked_candidates: List[Dict[str, Any]]
-) -> Dict[str, Any]:
+    candidates_metrics: list[dict[str, Any]],
+    ranked_candidates: list[dict[str, Any]]
+) -> dict[str, Any]:
     """
     Generate comparison summary across all candidates.
     
@@ -180,7 +180,7 @@ def generate_comparison_summary(
     }
 
 
-def format_comparison_table_markdown(comparison_summary: Dict[str, Any]) -> str:
+def format_comparison_table_markdown(comparison_summary: dict[str, Any]) -> str:
     """
     Format comparison results as Markdown table.
     

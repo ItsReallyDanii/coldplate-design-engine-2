@@ -2,7 +2,7 @@
 
 import yaml
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Any
 from .schemas import SweepConfig, GridConfig, BaselineFamily
 
 
@@ -24,7 +24,7 @@ def load_config(config_path: str) -> SweepConfig:
     return parse_config(config_dict)
 
 
-def parse_config(config_dict: Dict[str, Any]) -> SweepConfig:
+def parse_config(config_dict: dict[str, Any]) -> SweepConfig:
     """Parse configuration dictionary into SweepConfig.
     
     Args:
@@ -67,7 +67,7 @@ def parse_config(config_dict: Dict[str, Any]) -> SweepConfig:
     )
 
 
-def get_default_param_ranges() -> Dict[str, List[Any]]:
+def get_default_param_ranges() -> dict[str, list[Any]]:
     """Get default parameter ranges for baseline families.
     
     Returns:

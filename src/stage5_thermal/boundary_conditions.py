@@ -5,7 +5,7 @@ Defines matched thermal boundary conditions for fair candidate comparison.
 """
 
 import math
-from typing import Dict, Any, Optional, Tuple, Union
+from typing import Any
 import numpy as np
 
 H_MIN_W_M2_K = 10.0
@@ -13,8 +13,8 @@ H_MAX_W_M2_K = 50000.0
 
 
 def resolve_bottom_heat_flux(
-    boundary_conditions: Optional[Dict[str, Any]],
-    shape_2d: Tuple[int, int]
+    boundary_conditions: dict[str, Any] | None,
+    shape_2d: tuple[int, int]
 ) -> np.ndarray:
     """Resolve bottom boundary heat flux into a 2D array of shape ``shape_2d`` (W/m^2).
 
@@ -58,13 +58,13 @@ def resolve_bottom_heat_flux(
 
 
 def get_matched_thermal_boundary_conditions(
-    heat_flux_w_m2: Union[float, np.ndarray] = 1e6,
-    heat_flux_map_w_m2: Optional[np.ndarray] = None,
+    heat_flux_w_m2: float | np.ndarray = 1e6,
+    heat_flux_map_w_m2: np.ndarray | None = None,
     inlet_temperature_c: float = 25.0,
-    heatmap_suite_id: Optional[str] = None,
-    heatmap_suite_hash: Optional[str] = None,
+    heatmap_suite_id: str | None = None,
+    heatmap_suite_hash: str | None = None,
     heated_face: str = 'x_min',
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Get standard matched thermal boundary conditions for fair comparison.
     
@@ -88,7 +88,7 @@ def get_matched_thermal_boundary_conditions(
     Returns:
         Dictionary with thermal BC parameters
     """
-    bc: Dict[str, Any] = {
+    bc: dict[str, Any] = {
         'heat_flux_w_m2': heat_flux_w_m2,  # 1 MW/m² typical for high-performance chips
         'heated_face': heated_face,  # Heated chip face parallel to z-flow axis
         'inlet_temperature_c': float(inlet_temperature_c),  # 25°C coolant inlet
@@ -156,9 +156,9 @@ def _nusselt_turbulent_gnielinski(Re: np.ndarray, Pr: float) -> np.ndarray:
 
 def estimate_convective_coefficient_array(
     velocity_magnitude: np.ndarray,
-    fluid_props: Dict[str, float],
+    fluid_props: dict[str, float],
     length_scale_m: float,
-    channel_length_m: Optional[float] = None
+    channel_length_m: float | None = None
 ) -> np.ndarray:
     """
     Vectorized convective heat transfer coefficient estimation across laminar,
@@ -214,9 +214,9 @@ def estimate_convective_coefficient_array(
 
 def estimate_convective_coefficient(
     velocity_magnitude: float,
-    fluid_props: Dict[str, float],
+    fluid_props: dict[str, float],
     length_scale_m: float,
-    channel_length_m: Optional[float] = None
+    channel_length_m: float | None = None
 ) -> float:
     """
     Estimate convective heat transfer coefficient from velocity using a
@@ -240,7 +240,7 @@ def estimate_convective_coefficient(
     return float(h_arr[0])
 
 
-def verify_matched_thermal_conditions(bc1: Dict[str, Any], bc2: Dict[str, Any]) -> bool:
+def verify_matched_thermal_conditions(bc1: dict[str, Any], bc2: dict[str, Any]) -> bool:
     """
     Verify that two candidates use matched thermal boundary conditions.
     

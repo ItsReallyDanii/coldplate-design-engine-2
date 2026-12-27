@@ -5,10 +5,10 @@ Load Stage 3 geometry outputs for Stage 4 simulation.
 import json
 import numpy as np
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import Any
 
 
-def load_stage3_summary(stage3_dir: Path) -> Dict[str, Any]:
+def load_stage3_summary(stage3_dir: Path) -> dict[str, Any]:
     """
     Load Stage 3 summary.json file.
     
@@ -31,7 +31,7 @@ def load_stage3_summary(stage3_dir: Path) -> Dict[str, Any]:
     return summary
 
 
-def load_candidate_geometry(candidate_dir: Path) -> Dict[str, Any]:
+def load_candidate_geometry(candidate_dir: Path) -> dict[str, Any]:
     """
     Load a single candidate's geometry and metadata.
     
@@ -69,7 +69,7 @@ def load_candidate_geometry(candidate_dir: Path) -> Dict[str, Any]:
     }
 
 
-def select_top_k_candidates(summary: Dict[str, Any], k: int) -> List[Dict[str, Any]]:
+def select_top_k_candidates(summary: dict[str, Any], k: int) -> list[dict[str, Any]]:
     """
     Select top k candidates from Stage 3 summary.
     
@@ -91,8 +91,8 @@ def select_top_k_candidates(summary: Dict[str, Any], k: int) -> List[Dict[str, A
 
 def load_candidates_for_simulation(
     stage3_dir: Path,
-    top_k: Optional[int] = None
-) -> List[Dict[str, Any]]:
+    top_k: int | None = None
+) -> list[dict[str, Any]]:
     """
     Load Stage 3 candidates for Stage 4 simulation.
     
@@ -126,7 +126,7 @@ def load_candidates_for_simulation(
     return candidates
 
 
-def get_candidate_identifier(candidate: Dict[str, Any]) -> str:
+def get_candidate_identifier(candidate: dict[str, Any]) -> str:
     """
     Get human-readable identifier for a candidate.
     
@@ -146,7 +146,7 @@ def get_candidate_identifier(candidate: Dict[str, Any]) -> str:
     return f"candidate_{rank:02d}_{family}_s{seed}"
 
 
-def get_candidate_score(candidate: Dict[str, Any]) -> float:
+def get_candidate_score(candidate: dict[str, Any]) -> float:
     """
     Get Stage 2 score for a candidate.
     

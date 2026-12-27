@@ -3,14 +3,14 @@ Boundary conditions for Stage 4 flow simulation.
 """
 
 import numpy as np
-from typing import Dict, Any, Tuple, Optional
+from typing import Any
 
 
 def apply_pressure_boundary_conditions(
-    shape: Tuple[int, int, int],
+    shape: tuple[int, int, int],
     inlet_pressure_pa: float = 101325.0 + 1000.0,  # 1 kPa above ambient
     outlet_pressure_pa: float = 101325.0  # Ambient
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Setup pressure boundary conditions for flow simulation.
     
@@ -38,10 +38,10 @@ def apply_pressure_boundary_conditions(
 
 def get_matched_boundary_conditions(
     mode: str = 'fixed_pressure_drop',
-    target_pumping_power_w: Optional[float] = None,
+    target_pumping_power_w: float | None = None,
     reference_pressure_drop_pa: float = 1000.0,
     outlet_pressure_pa: float = 101325.0
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Get matched boundary conditions for fair comparison across candidates.
 
@@ -73,7 +73,7 @@ def get_matched_boundary_conditions(
             f"reference_pressure_drop_pa must be positive, got {reference_pressure_drop_pa}"
         )
 
-    bc: Dict[str, Any] = {
+    bc: dict[str, Any] = {
         'inlet_pressure_pa': outlet_pressure_pa + reference_pressure_drop_pa,
         'outlet_pressure_pa': outlet_pressure_pa,
         'pressure_drop_pa': float(reference_pressure_drop_pa),
@@ -100,7 +100,7 @@ def get_equal_pumping_power_boundary_conditions(
     target_pumping_power_w: float = 1.0,
     reference_pressure_drop_pa: float = 1000.0,
     outlet_pressure_pa: float = 101325.0
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Convenience helper for equal-pumping-power matched boundary conditions."""
     return get_matched_boundary_conditions(
         mode='equal_pumping_power',

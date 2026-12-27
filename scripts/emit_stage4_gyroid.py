@@ -19,7 +19,7 @@ import sys
 import json
 import time
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 import numpy as np
@@ -42,7 +42,7 @@ VOXEL_SIZE   = 0.1            # mm
 RESOLUTION   = 50
 OUTPUT_ROOT  = Path("results/stage4_sim_full")
 CANDIDATE_ID = "candidate_gyroid_3d_s0000"
-TIMESTAMP    = datetime.now(timezone.utc).isoformat()
+TIMESTAMP    = datetime.now(UTC).isoformat()
 
 # === Gyroid parameters (tuned to hit porosity gate) ===
 # threshold=0.0 on 50x50x50, wavelength_px=15.5 → solid fraction ≈ 0.44 at 3D level

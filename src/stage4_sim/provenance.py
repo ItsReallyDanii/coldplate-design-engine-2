@@ -6,7 +6,7 @@ import json
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Any
 
 
 def get_git_sha() -> str:
@@ -32,13 +32,13 @@ def get_git_sha() -> str:
 
 def create_provenance_record(
     candidate_id: str,
-    candidate_data: Dict[str, Any],
-    simulation_result: Dict[str, Any],
-    metrics: Dict[str, Any],
-    boundary_conditions: Dict[str, Any],
-    grid: Dict[str, Any],
-    config: Dict[str, Any]
-) -> Dict[str, Any]:
+    candidate_data: dict[str, Any],
+    simulation_result: dict[str, Any],
+    metrics: dict[str, Any],
+    boundary_conditions: dict[str, Any],
+    grid: dict[str, Any],
+    config: dict[str, Any]
+) -> dict[str, Any]:
     """
     Create comprehensive provenance record for Stage 4 simulation.
     
@@ -95,7 +95,7 @@ def create_provenance_record(
 
 
 def save_provenance(
-    provenance_record: Dict[str, Any],
+    provenance_record: dict[str, Any],
     output_path: Path
 ) -> None:
     """

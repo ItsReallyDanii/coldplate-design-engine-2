@@ -12,7 +12,6 @@ All generators produce binary masks where:
 """
 
 import numpy as np
-from typing import Tuple
 from .schemas import BaselineFamily, GridConfig
 
 
@@ -21,7 +20,7 @@ def generate_straight_channel(
     num_channels: int,
     channel_width_fraction: float,
     seed: int
-) -> Tuple[np.ndarray, dict]:
+) -> tuple[np.ndarray, dict]:
     """Generate straight parallel channels.
     
     Args:
@@ -65,7 +64,7 @@ def generate_serpentine_channel(
     turn_radius_px: int,
     num_passes: int,
     seed: int
-) -> Tuple[np.ndarray, dict]:
+) -> tuple[np.ndarray, dict]:
     """Generate serpentine (meandering) channel.
     
     Args:
@@ -129,7 +128,7 @@ def generate_pin_fin(
     pin_spacing_px: int,
     offset_rows: bool,
     seed: int
-) -> Tuple[np.ndarray, dict]:
+) -> tuple[np.ndarray, dict]:
     """Generate pin-fin or obstacle array pattern.
     
     Args:
@@ -177,7 +176,7 @@ def generate_gyroid_2d_proxy(
     wavelength_px: float,
     threshold: float,
     seed: int
-) -> Tuple[np.ndarray, dict]:
+) -> tuple[np.ndarray, dict]:
     """Generate 2D gyroid-like pattern (HONEST PROXY).
     
     This is a 2D approximation using an implicit function that mimics
@@ -226,7 +225,7 @@ def generate_diamond_2d_proxy(
     wavelength_px: float,
     threshold: float,
     seed: int
-) -> Tuple[np.ndarray, dict]:
+) -> tuple[np.ndarray, dict]:
     """Generate 2D diamond-like pattern (HONEST PROXY).
     
     This is a 2D approximation using an implicit function that mimics
@@ -274,7 +273,7 @@ def generate_primitive_2d_proxy(
     wavelength_px: float,
     threshold: float,
     seed: int
-) -> Tuple[np.ndarray, dict]:
+) -> tuple[np.ndarray, dict]:
     """Generate 2D primitive-like pattern (HONEST PROXY).
     
     This is a 2D approximation using an implicit function that mimics
@@ -320,7 +319,7 @@ def generate_baseline_mask(
     grid: GridConfig,
     params: dict,
     seed: int
-) -> Tuple[np.ndarray, dict]:
+) -> tuple[np.ndarray, dict]:
     """Generate baseline mask for given family and parameters.
     
     Args:

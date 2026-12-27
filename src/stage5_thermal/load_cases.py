@@ -13,7 +13,7 @@ import json
 import numpy as np
 import sys
 from pathlib import Path
-from typing import Dict, List, Any, Tuple, Optional
+from typing import Any
 
 # Import Stage 3 geometry generation for reconstruction
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -21,7 +21,7 @@ from stage3_geometry import tpms3d, channels3d
 
 
 # Locked physical & operating conditions for equal-power shifting-hotspot evaluation
-LOCKED_BENCHMARK_CONDITIONS: Dict[str, Any] = {
+LOCKED_BENCHMARK_CONDITIONS: dict[str, Any] = {
     "size_mm": (20.0, 20.0, 4.0),
     "k_solid_w_m_k": 385.0,          # Copper solid
     "fluid": "water",
@@ -33,7 +33,7 @@ LOCKED_BENCHMARK_CONDITIONS: Dict[str, Any] = {
 }
 
 # All six locked unseen shifting heat maps from benchmark_shifting_hotspots.json
-UNSEEN_SHIFTING_HEAT_MAP_NAMES: Tuple[str, ...] = (
+UNSEEN_SHIFTING_HEAT_MAP_NAMES: tuple[str, ...] = (
     "unseen_downstream_strip",
     "unseen_edge_mid_bot",
     "unseen_edge_mid_top",
@@ -43,7 +43,7 @@ UNSEEN_SHIFTING_HEAT_MAP_NAMES: Tuple[str, ...] = (
 )
 
 
-def get_unseen_shifting_heat_maps() -> Dict[str, Dict[str, Any]]:
+def get_unseen_shifting_heat_maps() -> dict[str, dict[str, Any]]:
     """
     Return the six locked unseen shifting heat-map specifications.
 
@@ -166,9 +166,9 @@ def generate_unseen_heat_map_flux(
 
 
 def extract_per_map_temperatures(
-    candidate: Dict[str, Any],
-    required_maps: Tuple[str, ...] = UNSEEN_SHIFTING_HEAT_MAP_NAMES,
-) -> Dict[str, float]:
+    candidate: dict[str, Any],
+    required_maps: tuple[str, ...] = UNSEEN_SHIFTING_HEAT_MAP_NAMES,
+) -> dict[str, float]:
     """
     Extract per-map peak temperatures without collapsing regressions into an average.
 
@@ -205,9 +205,9 @@ def _make_benchmark_candidate(
     dp_pa: float,
     q_lpm: float,
     wetted_area_cm2: float,
-    per_map_temperatures_k: Optional[Dict[str, float]] = None,
+    per_map_temperatures_k: dict[str, float] | None = None,
     evidence_tier: str = "EXPLORATORY_DARCY",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Build a normalized candidate record for the shifting-hotspot benchmark.
 
@@ -245,8 +245,8 @@ def _make_benchmark_candidate(
 
 
 def get_reference_18_candidate_benchmark(
-    benchmark_path: Optional[str] = None,
-) -> Dict[str, Any]:
+    benchmark_path: str | None = None,
+) -> dict[str, Any]:
     """
     Load a solver-generated shifting-hotspot benchmark dataset from disk.
 
@@ -263,7 +263,7 @@ def get_reference_18_candidate_benchmark(
     return load_shifting_hotspot_benchmark(str(resolved))
 
 
-def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
+def load_shifting_hotspot_benchmark(benchmark_path: str) -> dict[str, Any]:
     """
     Load a shifting-hotspot benchmark from JSON or CSV while preserving all
     per-map temperatures without hiding regressions inside an average.
@@ -331,7 +331,7 @@ def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
     raise ValueError(f"Unsupported benchmark file format: {path.suffix}")
 
 
-def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
+def reconstruct_geometry_from_metadata(metadata: dict[str, Any]) -> np.ndarray:
     """
     Reconstruct 3D geometry from Stage 3 metadata.
     
@@ -390,7 +390,7 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
     return volume
 
 
-def load_stage4_summary(stage4_dir: str) -> Dict[str, Any]:
+def load_stage4_summary(stage4_dir: str) -> dict[str, Any]:
     """
     Load Stage 4 summary file.
     
@@ -411,7 +411,7 @@ def load_stage4_summary(stage4_dir: str) -> Dict[str, Any]:
     return summary
 
 
-def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
+def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> dict[str, Any]:
     """
     Load a single Stage 4 candidate with flow results.
     
@@ -479,9 +479,9 @@ def load_stage4_candidate(stage4_dir: str, candidate_id: str) -> Dict[str, Any]:
 
 def select_candidates_for_thermal(
     stage4_dir: str,
-    top_k: Optional[int] = None,
-    family_filter: Optional[str] = None
-) -> List[str]:
+    top_k: int | None = None,
+    family_filter: str | None = None
+) -> list[str]:
     """
     Select candidates for thermal validation.
     
@@ -519,9 +519,9 @@ def select_candidates_for_thermal(
 
 def load_candidates_for_thermal(
     stage4_dir: str,
-    top_k: Optional[int] = None,
-    family_filter: Optional[str] = None
-) -> List[Dict[str, Any]]:
+    top_k: int | None = None,
+    family_filter: str | None = None
+) -> list[dict[str, Any]]:
     """
     Load multiple candidates for thermal validation.
     

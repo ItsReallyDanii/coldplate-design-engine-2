@@ -4,9 +4,9 @@ Generates baseline geometries across parameter ranges and evaluates them.
 """
 
 import itertools
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
-from typing import List, Dict, Any
+from typing import Any
 from .schemas import (
     SweepConfig, BaselineParams, BaselineFamily,
     EvaluationResult, SweepManifest
@@ -23,8 +23,8 @@ from .io import (
 
 def generate_param_combinations(
     family: BaselineFamily,
-    param_ranges: Dict[str, List[Any]]
-) -> List[Dict[str, Any]]:
+    param_ranges: dict[str, list[Any]]
+) -> list[dict[str, Any]]:
     """Generate all combinations of parameters for a family.
     
     Args:
@@ -54,7 +54,7 @@ def generate_param_combinations(
     return combinations
 
 
-def run_sweep(config: SweepConfig, verbose: bool = True) -> List[EvaluationResult]:
+def run_sweep(config: SweepConfig, verbose: bool = True) -> list[EvaluationResult]:
     """Run parameter sweep.
     
     Args:
@@ -162,7 +162,7 @@ def run_sweep(config: SweepConfig, verbose: bool = True) -> List[EvaluationResul
     
     # Create and save manifest
     manifest = SweepManifest(
-        timestamp=datetime.now(timezone.utc).isoformat(),
+        timestamp=datetime.now(UTC).isoformat(),
         git_sha=get_git_sha(),
         config=config,
         num_evaluations=eval_count,
@@ -180,7 +180,7 @@ def run_sweep(config: SweepConfig, verbose: bool = True) -> List[EvaluationResul
     return all_results
 
 
-def run_smoke_test(output_dir: str = "results/stage1_2d_smoke") -> List[EvaluationResult]:
+def run_smoke_test(output_dir: str = "results/stage1_2d_smoke") -> list[EvaluationResult]:
     """Run a quick smoke test with minimal parameters.
     
     Args:
