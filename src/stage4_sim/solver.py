@@ -661,7 +661,9 @@ def compute_velocity_field(
         fluid_viscosity_pa_s: Fluid dynamic viscosity (Pa·s)
         
     Returns:
-        Dictionary with velocity components (vx, vy, vz) in m/s
+        Dictionary with cell-centered velocity components (vx, vy, vz) and
+        exact staggered Darcy face velocities (vx_f, vy_f, vz_f, vz_in, vz_out)
+        in m/s
     """
     # Convert voxel size to meters
     dx = voxel_size_mm / 1000.0
@@ -672,6 +674,12 @@ def compute_velocity_field(
     vx = np.zeros_like(p, dtype=np.float64)
     vy = np.zeros_like(p, dtype=np.float64)
     vz = np.zeros_like(p, dtype=np.float64)
+
+    vx_f = np.zeros((max(nx - 1, 0), ny, nz), dtype=np.float64)
+    vy_f = np.zeros((nx, max(ny - 1, 0), nz), dtype=np.float64)
+    vz_f = np.zeros((nx, ny, max(nz - 1, 0)), dtype=np.float64)
+    vz_in = np.zeros((nx, ny), dtype=np.float64)
+    vz_out = np.zeros((nx, ny), dtype=np.float64)
 
     # X-direction face velocities
     if nx > 1:
@@ -696,11 +704,18 @@ def compute_velocity_field(
         vz[:, :, 1:-1] = 0.5 * (vz_f[:, :, :-1] + vz_f[:, :, 1:])
         vz[:, :, 0] = vz_f[:, :, 0]
         vz[:, :, -1] = vz_f[:, :, -1]
+        vz_in = vz_f[:, :, 0].copy()
+        vz_out = vz_f[:, :, -1].copy()
 
     return {
         'vx': vx,
         'vy': vy,
-        'vz': vz
+        'vz': vz,
+        'vx_f': vx_f,
+        'vy_f': vy_f,
+        'vz_f': vz_f,
+        'vz_in': vz_in,
+        'vz_out': vz_out,
     }
 
 
@@ -872,10 +887,16 @@ def run_flow_simulation(
     p_ref = 0.0
     prev_pressure: Optional[np.ndarray] = None
     pressure = np.full(shape, outlet_p, dtype=np.float64)
+    nx, ny, nz = shape
     velocity = {
         'vx': np.zeros(shape, dtype=np.float64),
         'vy': np.zeros(shape, dtype=np.float64),
         'vz': np.zeros(shape, dtype=np.float64),
+        'vx_f': np.zeros((max(nx - 1, 0), ny, nz), dtype=np.float64),
+        'vy_f': np.zeros((nx, max(ny - 1, 0), nz), dtype=np.float64),
+        'vz_f': np.zeros((nx, ny, max(nz - 1, 0)), dtype=np.float64),
+        'vz_in': np.zeros((nx, ny), dtype=np.float64),
+        'vz_out': np.zeros((nx, ny), dtype=np.float64),
     }
 
     # Precompute reusable interior SPD CSR pattern only for multi-iteration turbulent CG solves
@@ -985,11 +1006,7 @@ def run_flow_simulation(
             # (pressure, velocity) at P_pump = target_power for this outer iterate.
             iter_scale = float(np.sqrt(target_power / p_meas))
             pressure = outlet_p + iter_scale * (pressure - outlet_p)
-            velocity = {
-                'vx': velocity['vx'] * iter_scale,
-                'vy': velocity['vy'] * iter_scale,
-                'vz': velocity['vz'] * iter_scale,
-            }
+            velocity = {comp: arr * iter_scale for comp, arr in velocity.items()}
             dp_current = dp_meas * iter_scale
             q_meas = q_meas * iter_scale
             p_meas = dp_current * q_meas
@@ -1061,11 +1078,7 @@ def run_flow_simulation(
                     if p_polish > 0.0:
                         polish_scale = float(np.sqrt(target_power / p_polish))
                         pressure = outlet_p + polish_scale * (pressure - outlet_p)
-                        velocity = {
-                            'vx': velocity['vx'] * polish_scale,
-                            'vy': velocity['vy'] * polish_scale,
-                            'vz': velocity['vz'] * polish_scale,
-                        }
+                        velocity = {comp: arr * polish_scale for comp, arr in velocity.items()}
                         dp_current = dp_polish * polish_scale
             outer_converged = True
             break

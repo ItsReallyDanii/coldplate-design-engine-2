@@ -58,13 +58,18 @@ def save_candidate_results(
     pressure_path = candidate_dir / "pressure_field.npy"
     np.save(pressure_path, pressure)
     
-    # Save velocity field (optional)
+    # Save velocity field (cell-centered plus optional staggered Darcy face velocities)
     velocity = result['simulation_result']['velocity']
     velocity_path = candidate_dir / "velocity_field.npz"
-    np.savez_compressed(velocity_path, 
-                        vx=velocity['vx'], 
-                        vy=velocity['vy'], 
-                        vz=velocity['vz'])
+    velocity_arrays = {
+        'vx': velocity['vx'],
+        'vy': velocity['vy'],
+        'vz': velocity['vz'],
+    }
+    for face_key in ('vx_f', 'vy_f', 'vz_f', 'vz_in', 'vz_out'):
+        if face_key in velocity and velocity[face_key] is not None:
+            velocity_arrays[face_key] = velocity[face_key]
+    np.savez_compressed(velocity_path, **velocity_arrays)
     
     return {
         'metrics': str(metrics_path),
