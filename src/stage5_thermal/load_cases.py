@@ -331,12 +331,36 @@ def load_shifting_hotspot_benchmark(benchmark_path: str) -> Dict[str, Any]:
     raise ValueError(f"Unsupported benchmark file format: {path.suffix}")
 
 
+def _resolve_control_dimensions(
+    metadata: Dict[str, Any],
+    params: Dict[str, Any],
+    default_resolution: int,
+) -> Tuple[int, int, int]:
+    """Resolve (nx, ny, nz) dimensions for synthetic control volumes from metadata."""
+    dims = metadata.get('dimensions')
+    if isinstance(dims, dict) and all(k in dims for k in ('nx', 'ny', 'nz')):
+        return int(dims['nx']), int(dims['ny']), int(dims['nz'])
+    if isinstance(dims, (list, tuple)) and len(dims) == 3:
+        return int(dims[0]), int(dims[1]), int(dims[2])
+
+    shape = metadata.get('shape')
+    if isinstance(shape, (list, tuple)) and len(shape) == 3:
+        return int(shape[0]), int(shape[1]), int(shape[2])
+
+    if all(k in params for k in ('nx', 'ny', 'nz')):
+        return int(params['nx']), int(params['ny']), int(params['nz'])
+
+    return default_resolution, default_resolution, default_resolution
+
+
 def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
     """
     Reconstruct 3D geometry from Stage 3 metadata.
     
-    Supports TPMS families (diamond, gyroid, primitive) and non-TPMS channel
-    baselines (3d_straight_channel, 3d_serpentine_channel, 3d_pin_fin).
+    Supports TPMS families (diamond, gyroid, primitive), non-TPMS channel
+    baselines (3d_straight_channel, 3d_serpentine_channel, 3d_pin_fin), and
+    Stage 4 control geometries (uniform_channel, single_obstruction).
+    Accepts both ``type`` and ``geometry_type`` keys.
     
     Args:
         metadata: Volume metadata from Stage 3 provenance
@@ -344,7 +368,8 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
     Returns:
         Reconstructed volume array (uint8, 1=fluid, 0=solid)
     """
-    geom_type = str(metadata.get('type', '')).lower()
+    raw_type = metadata.get('type') or metadata.get('geometry_type') or ''
+    geom_type = str(raw_type).lower()
     # Merge top-level metadata with stage2_params so both raw channels3d/tpms3d
     # metadata and promoted metadata work seamlessly.
     stage2_params = metadata.get('stage2_params', {})
@@ -369,6 +394,21 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
         volume, _ = tpms3d.generate_primitive_3d(
             params, grid_config, height_mm, resolution
         )
+    elif 'uniform_channel' in geom_type:
+        # Stage 4 G5 negative control: all-fluid duct
+        nx, ny, nz = _resolve_control_dimensions(metadata, params, resolution)
+        volume = np.ones((nx, ny, nz), dtype=np.uint8)
+    elif 'single_obstruction' in geom_type:
+        # Stage 4 G6 positive control: central solid block (x=[40%,60%], y=[40%,60%], z=[20%,80%])
+        nx, ny, nz = _resolve_control_dimensions(metadata, params, resolution)
+        volume = np.ones((nx, ny, nz), dtype=np.uint8)
+        x_start = int(nx * 0.40)
+        x_end = int(nx * 0.60)
+        y_start = int(ny * 0.40)
+        y_end = int(ny * 0.60)
+        z_start = int(nz * 0.20)
+        z_end = int(nz * 0.80)
+        volume[x_start:x_end, y_start:y_end, z_start:z_end] = 0
     elif 'straight' in geom_type:
         # 3D straight channel baseline
         volume, _ = channels3d.generate_straight_channel_3d(
@@ -385,7 +425,7 @@ def reconstruct_geometry_from_metadata(metadata: Dict[str, Any]) -> np.ndarray:
             params, grid_config, height_mm, resolution
         )
     else:
-        raise ValueError(f"Unsupported geometry type: {metadata.get('type', '')}")
+        raise ValueError(f"Unsupported geometry type: {raw_type}")
     
     return volume
 
