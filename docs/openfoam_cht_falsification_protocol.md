@@ -3,8 +3,8 @@
 ## 1. Objective
 Test whether 3D Navier-Stokes secondary flows and vortex impingement in TPMS lattices overcome their hydraulic resistance penalty at matched pumping power and overturn the `EXPLORATORY_DARCY` straight-channel-first ranking:
 - Low power (`P_pump = 0.03 W`): `straight_ch_20_d50` baseline
-- Nominal power (`P_pump = 0.15 W`): `straight_ch_10_d50` baseline
-- Optional high-power check (`P_pump = 0.50 W`): `straight_ch_10_d50` baseline
+- Nominal power (`P_pump = 0.15 W`): `straight_ch_20_d50` baseline
+- Optional high-power check (`P_pump = 0.50 W`): `straight_ch_20_d50` baseline
 
 ## 2. Locked Physical and Operating Envelope
 All compared geometries MUST hold every parameter below constant (verified by `stage5_thermal.compare.verify_constant_benchmark_envelope`):
@@ -56,8 +56,8 @@ from stage4_cfd.cht_gate import evaluate_external_cht_results
 
 study = evaluate_external_cht_results({
     "low_power_0p03w": records_0p03w,   # reference auto-resolves to straight_ch_20_d50
-    "nominal_0p15w": records_0p15w,     # reference auto-resolves to straight_ch_10_d50
-    # "high_power_0p50w": records_0p50w,  # optional 0.50 W check -> straight_ch_10_d50
+    "nominal_0p15w": records_0p15w,     # reference auto-resolves to straight_ch_20_d50
+    # "high_power_0p50w": records_0p50w,  # optional 0.50 W check -> straight_ch_20_d50
 })
 ```
 

@@ -1,0 +1,870 @@
+{
+  "schema_version": "1.0.0",
+  "generator": "scripts/generate_power_regime_benchmark.py",
+  "git_commit": "be5a8168c332982660ddec5724e9e75c84a7722c",
+  "evidence_tier": "EXPLORATORY_DARCY",
+  "solver_configuration": {
+    "stage4_friction_model": "turbulent_dw",
+    "stage5_baseplate_thickness_mm": 1.0,
+    "domain_size_mm": [
+      20.0,
+      20.0,
+      4.0
+    ],
+    "voxel_size_mm": 0.5,
+    "grid_shape_zyx": [
+      8,
+      40,
+      40
+    ],
+    "k_solid_w_m_k": 385.0,
+    "k_fluid_w_m_k": 0.607,
+    "rho_fluid_kg_m3": 997.0,
+    "mu_fluid_pa_s": 0.00089,
+    "cp_fluid_j_kg_k": 4180.0,
+    "inlet_temperature_c": 25.0,
+    "total_heat_load_w": 100.0,
+    "max_pressure_drop_pa": 30000.0
+  },
+  "unseen_heat_maps": [
+    "unseen_downstream_strip",
+    "unseen_edge_mid_bot",
+    "unseen_edge_mid_top",
+    "unseen_corner_inlet_bot",
+    "unseen_corner_outlet_top",
+    "unseen_dual_diagonal"
+  ],
+  "regimes": {
+    "low_power_0p03w": {
+      "benchmark_name": "calibrated_equal_power_0.03W",
+      "regime_id": "low_power_0p03w",
+      "target_pumping_power_w": 0.03,
+      "evidence_tier": "EXPLORATORY_DARCY",
+      "conditions": {
+        "size_mm": [
+          20.0,
+          20.0,
+          4.0
+        ],
+        "k_solid_w_m_k": 385.0,
+        "fluid": "water",
+        "inlet_temperature_c": 25.0,
+        "total_heat_load_w": 100.0,
+        "pumping_power_w": 0.03,
+        "max_pressure_drop_pa": 30000.0,
+        "pumping_power_tolerance": 0.02
+      },
+      "unseen_heat_maps": [
+        "unseen_downstream_strip",
+        "unseen_edge_mid_bot",
+        "unseen_edge_mid_top",
+        "unseen_corner_inlet_bot",
+        "unseen_corner_outlet_top",
+        "unseen_dual_diagonal"
+      ],
+      "n_candidates": 6,
+      "candidates": [
+        {
+          "candidate_id": "straight_ch_20_d50",
+          "family": "straight_channel",
+          "W_unseen_k": 29.526,
+          "pressure_drop_pa": 823.638,
+          "flow_rate_lpm": 2.185426,
+          "flow_rate_m3_s": 3.642376778097442e-05,
+          "pumping_power_w": 0.03,
+          "wetted_area_cm2": 36.0,
+          "hydraulic_diameter_m": 0.00088889,
+          "reynolds_number": 906.729,
+          "re_p95": 906.729,
+          "re_max": 906.729,
+          "poiseuille_number": 82.3591,
+          "area_method": "voxel",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "laminar",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 14.9558,
+            "unseen_edge_mid_bot": 27.3758,
+            "unseen_edge_mid_top": 26.9164,
+            "unseen_corner_inlet_bot": 29.5158,
+            "unseen_corner_outlet_top": 29.526,
+            "unseen_dual_diagonal": 12.6126
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.03,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "straight_ch_10_d50",
+          "family": "straight_channel",
+          "W_unseen_k": 36.7611,
+          "pressure_drop_pa": 489.2507,
+          "flow_rate_lpm": 3.679096,
+          "flow_rate_m3_s": 6.131826133995433e-05,
+          "pumping_power_w": 0.03,
+          "wetted_area_cm2": 20.0,
+          "hydraulic_diameter_m": 0.0016,
+          "reynolds_number": 2747.6093,
+          "re_p95": 2747.6093,
+          "re_max": 2747.6093,
+          "poiseuille_number": 72.9361,
+          "area_method": "voxel",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "transitional",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 18.6775,
+            "unseen_edge_mid_bot": 33.9255,
+            "unseen_edge_mid_top": 32.7661,
+            "unseen_corner_inlet_bot": 36.7611,
+            "unseen_corner_outlet_top": 35.9604,
+            "unseen_dual_diagonal": 15.6683
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.03,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "primitive_p4_t00",
+          "family": "tpms_primitive",
+          "W_unseen_k": 46.8746,
+          "pressure_drop_pa": 755.7766,
+          "flow_rate_lpm": 2.381656,
+          "flow_rate_m3_s": 3.969427142756312e-05,
+          "pumping_power_w": 0.03,
+          "wetted_area_cm2": 12.6779,
+          "hydraulic_diameter_m": 0.00236908,
+          "reynolds_number": 3048.7736,
+          "re_p95": 8282.8369,
+          "re_max": 10100.317,
+          "poiseuille_number": 64.0,
+          "area_method": "marching_cubes",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "transitional",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 27.3895,
+            "unseen_edge_mid_bot": 42.6796,
+            "unseen_edge_mid_top": 42.6848,
+            "unseen_corner_inlet_bot": 46.6425,
+            "unseen_corner_outlet_top": 46.8746,
+            "unseen_dual_diagonal": 22.3601
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.03,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "gyroid_p3_t00",
+          "family": "tpms_gyroid",
+          "W_unseen_k": 46.1709,
+          "pressure_drop_pa": 609.741,
+          "flow_rate_lpm": 2.952073,
+          "flow_rate_m3_s": 4.920122183842537e-05,
+          "pumping_power_w": 0.03,
+          "wetted_area_cm2": 11.3366,
+          "hydraulic_diameter_m": 0.00284874,
+          "reynolds_number": 4445.4207,
+          "re_p95": 10376.2898,
+          "re_max": 13456.3838,
+          "poiseuille_number": 64.0,
+          "area_method": "marching_cubes",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "turbulent",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 25.5452,
+            "unseen_edge_mid_bot": 38.7042,
+            "unseen_edge_mid_top": 36.4903,
+            "unseen_corner_inlet_bot": 46.1709,
+            "unseen_corner_outlet_top": 45.4265,
+            "unseen_dual_diagonal": 20.675
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.03,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "diamond_p3_t00",
+          "family": "tpms_diamond",
+          "W_unseen_k": 43.697,
+          "pressure_drop_pa": 638.7878,
+          "flow_rate_lpm": 2.817837,
+          "flow_rate_m3_s": 4.696395381569185e-05,
+          "pumping_power_w": 0.03,
+          "wetted_area_cm2": 12.7176,
+          "hydraulic_diameter_m": 0.00247532,
+          "reynolds_number": 4246.8628,
+          "re_p95": 6504.5498,
+          "re_max": 9006.4511,
+          "poiseuille_number": 64.0,
+          "area_method": "marching_cubes",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "turbulent",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 23.3674,
+            "unseen_edge_mid_bot": 35.3363,
+            "unseen_edge_mid_top": 36.246,
+            "unseen_corner_inlet_bot": 43.697,
+            "unseen_corner_outlet_top": 42.4971,
+            "unseen_dual_diagonal": 19.0874
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.03,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "serpentine_3p_true",
+          "family": "serpentine",
+          "W_unseen_k": 43.3661,
+          "pressure_drop_pa": 2471.6301,
+          "flow_rate_lpm": 0.728264,
+          "flow_rate_m3_s": 1.2137738344850245e-05,
+          "pumping_power_w": 0.03,
+          "wetted_area_cm2": 7.975,
+          "hydraulic_diameter_m": 0.00218182,
+          "reynolds_number": 4783.0454,
+          "re_p95": 5061.6722,
+          "re_max": 5749.899,
+          "poiseuille_number": 64.0,
+          "area_method": "voxel",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "turbulent",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 29.791,
+            "unseen_edge_mid_bot": 38.0311,
+            "unseen_edge_mid_top": 37.7397,
+            "unseen_corner_inlet_bot": 43.1485,
+            "unseen_corner_outlet_top": 43.3661,
+            "unseen_dual_diagonal": 23.3609
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.03,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        }
+      ]
+    },
+    "nominal_0p15w": {
+      "benchmark_name": "calibrated_equal_power_0.15W",
+      "regime_id": "nominal_0p15w",
+      "target_pumping_power_w": 0.15,
+      "evidence_tier": "EXPLORATORY_DARCY",
+      "conditions": {
+        "size_mm": [
+          20.0,
+          20.0,
+          4.0
+        ],
+        "k_solid_w_m_k": 385.0,
+        "fluid": "water",
+        "inlet_temperature_c": 25.0,
+        "total_heat_load_w": 100.0,
+        "pumping_power_w": 0.15,
+        "max_pressure_drop_pa": 30000.0,
+        "pumping_power_tolerance": 0.02
+      },
+      "unseen_heat_maps": [
+        "unseen_downstream_strip",
+        "unseen_edge_mid_bot",
+        "unseen_edge_mid_top",
+        "unseen_corner_inlet_bot",
+        "unseen_corner_outlet_top",
+        "unseen_dual_diagonal"
+      ],
+      "n_candidates": 6,
+      "candidates": [
+        {
+          "candidate_id": "straight_ch_20_d50",
+          "family": "straight_channel",
+          "W_unseen_k": 25.6837,
+          "pressure_drop_pa": 1841.7106,
+          "flow_rate_lpm": 4.886761,
+          "flow_rate_m3_s": 8.144602075492547e-05,
+          "pumping_power_w": 0.15,
+          "wetted_area_cm2": 36.0,
+          "hydraulic_diameter_m": 0.00088889,
+          "reynolds_number": 2027.5077,
+          "re_p95": 2027.5077,
+          "re_max": 2027.5077,
+          "poiseuille_number": 82.3591,
+          "area_method": "voxel",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "laminar",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 12.751,
+            "unseen_edge_mid_bot": 24.0368,
+            "unseen_edge_mid_top": 23.6141,
+            "unseen_corner_inlet_bot": 25.6837,
+            "unseen_corner_outlet_top": 25.6011,
+            "unseen_dual_diagonal": 10.8212
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.15,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "straight_ch_10_d50",
+          "family": "straight_channel",
+          "W_unseen_k": 29.2882,
+          "pressure_drop_pa": 1506.2776,
+          "flow_rate_lpm": 5.974994,
+          "flow_rate_m3_s": 9.958323495717179e-05,
+          "pumping_power_w": 0.15,
+          "wetted_area_cm2": 20.0,
+          "hydraulic_diameter_m": 0.0016,
+          "reynolds_number": 4462.2241,
+          "re_p95": 4462.2241,
+          "re_max": 4462.2241,
+          "poiseuille_number": 72.9361,
+          "area_method": "voxel",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "turbulent",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 14.4396,
+            "unseen_edge_mid_bot": 27.516,
+            "unseen_edge_mid_top": 26.5431,
+            "unseen_corner_inlet_bot": 29.2882,
+            "unseen_corner_outlet_top": 28.794,
+            "unseen_dual_diagonal": 12.1814
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.15,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "primitive_p4_t00",
+          "family": "tpms_primitive",
+          "W_unseen_k": 36.9068,
+          "pressure_drop_pa": 2109.6471,
+          "flow_rate_lpm": 4.266116,
+          "flow_rate_m3_s": 7.110193964380112e-05,
+          "pumping_power_w": 0.15,
+          "wetted_area_cm2": 12.6779,
+          "hydraulic_diameter_m": 0.00236908,
+          "reynolds_number": 5492.4422,
+          "re_p95": 14844.828,
+          "re_max": 18028.1575,
+          "poiseuille_number": 64.0,
+          "area_method": "marching_cubes",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "turbulent",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 20.5976,
+            "unseen_edge_mid_bot": 34.6288,
+            "unseen_edge_mid_top": 34.6325,
+            "unseen_corner_inlet_bot": 36.6944,
+            "unseen_corner_outlet_top": 36.9068,
+            "unseen_dual_diagonal": 17.0194
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.15,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "gyroid_p3_t00",
+          "family": "tpms_gyroid",
+          "W_unseen_k": 36.9136,
+          "pressure_drop_pa": 1698.781,
+          "flow_rate_lpm": 5.297916,
+          "flow_rate_m3_s": 8.829860745387724e-05,
+          "pumping_power_w": 0.15,
+          "wetted_area_cm2": 11.3366,
+          "hydraulic_diameter_m": 0.00284874,
+          "reynolds_number": 7949.8898,
+          "re_p95": 18621.5728,
+          "re_max": 24110.2184,
+          "poiseuille_number": 64.0,
+          "area_method": "marching_cubes",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "turbulent",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 19.4171,
+            "unseen_edge_mid_bot": 31.1634,
+            "unseen_edge_mid_top": 30.0341,
+            "unseen_corner_inlet_bot": 36.3322,
+            "unseen_corner_outlet_top": 36.9136,
+            "unseen_dual_diagonal": 15.7734
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.15,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "diamond_p3_t00",
+          "family": "tpms_diamond",
+          "W_unseen_k": 35.6002,
+          "pressure_drop_pa": 1782.8133,
+          "flow_rate_lpm": 5.048201,
+          "flow_rate_m3_s": 8.413668619381914e-05,
+          "pumping_power_w": 0.15,
+          "wetted_area_cm2": 12.7176,
+          "hydraulic_diameter_m": 0.00247532,
+          "reynolds_number": 7578.8531,
+          "re_p95": 11659.1901,
+          "re_max": 16181.0767,
+          "poiseuille_number": 64.0,
+          "area_method": "marching_cubes",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "turbulent",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 17.8647,
+            "unseen_edge_mid_bot": 29.1675,
+            "unseen_edge_mid_top": 29.7166,
+            "unseen_corner_inlet_bot": 35.6002,
+            "unseen_corner_outlet_top": 34.366,
+            "unseen_dual_diagonal": 14.7397
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.15,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "serpentine_3p_true",
+          "family": "serpentine",
+          "W_unseen_k": 32.6503,
+          "pressure_drop_pa": 6820.0804,
+          "flow_rate_lpm": 1.319633,
+          "flow_rate_m3_s": 2.1993875555449016e-05,
+          "pumping_power_w": 0.15,
+          "wetted_area_cm2": 7.975,
+          "hydraulic_diameter_m": 0.00218182,
+          "reynolds_number": 8659.8322,
+          "re_p95": 9180.9537,
+          "re_max": 10650.5615,
+          "poiseuille_number": 64.0,
+          "area_method": "voxel",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "turbulent",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 20.4888,
+            "unseen_edge_mid_bot": 29.3125,
+            "unseen_edge_mid_top": 29.0307,
+            "unseen_corner_inlet_bot": 32.5577,
+            "unseen_corner_outlet_top": 32.6503,
+            "unseen_dual_diagonal": 16.0222
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.15,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        }
+      ]
+    },
+    "high_power_0p50w": {
+      "benchmark_name": "calibrated_equal_power_0.50W",
+      "regime_id": "high_power_0p50w",
+      "target_pumping_power_w": 0.5,
+      "evidence_tier": "EXPLORATORY_DARCY",
+      "conditions": {
+        "size_mm": [
+          20.0,
+          20.0,
+          4.0
+        ],
+        "k_solid_w_m_k": 385.0,
+        "fluid": "water",
+        "inlet_temperature_c": 25.0,
+        "total_heat_load_w": 100.0,
+        "pumping_power_w": 0.5,
+        "max_pressure_drop_pa": 30000.0,
+        "pumping_power_tolerance": 0.02
+      },
+      "unseen_heat_maps": [
+        "unseen_downstream_strip",
+        "unseen_edge_mid_bot",
+        "unseen_edge_mid_top",
+        "unseen_corner_inlet_bot",
+        "unseen_corner_outlet_top",
+        "unseen_dual_diagonal"
+      ],
+      "n_candidates": 6,
+      "candidates": [
+        {
+          "candidate_id": "straight_ch_20_d50",
+          "family": "straight_channel",
+          "W_unseen_k": 21.3791,
+          "pressure_drop_pa": 4032.9662,
+          "flow_rate_lpm": 7.438694,
+          "flow_rate_m3_s": 0.00012397822871234668,
+          "pumping_power_w": 0.5,
+          "wetted_area_cm2": 36.0,
+          "hydraulic_diameter_m": 0.00088889,
+          "reynolds_number": 3086.2995,
+          "re_p95": 3086.2995,
+          "re_max": 3086.2995,
+          "poiseuille_number": 82.3591,
+          "area_method": "voxel",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "transitional",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 10.3762,
+            "unseen_edge_mid_bot": 20.316,
+            "unseen_edge_mid_top": 19.9889,
+            "unseen_corner_inlet_bot": 21.3791,
+            "unseen_corner_outlet_top": 21.1986,
+            "unseen_dual_diagonal": 8.9744
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.5,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "straight_ch_10_d50",
+          "family": "straight_channel",
+          "W_unseen_k": 23.8826,
+          "pressure_drop_pa": 3211.5784,
+          "flow_rate_lpm": 9.341201,
+          "flow_rate_m3_s": 0.00015568668719530716,
+          "pumping_power_w": 0.5,
+          "wetted_area_cm2": 20.0,
+          "hydraulic_diameter_m": 0.0016,
+          "reynolds_number": 6976.163,
+          "re_p95": 6976.163,
+          "re_max": 6976.163,
+          "poiseuille_number": 72.9361,
+          "area_method": "voxel",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "turbulent",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 11.5331,
+            "unseen_edge_mid_bot": 22.8466,
+            "unseen_edge_mid_top": 22.1235,
+            "unseen_corner_inlet_bot": 23.8826,
+            "unseen_corner_outlet_top": 23.5862,
+            "unseen_dual_diagonal": 9.8812
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.5,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "primitive_p4_t00",
+          "family": "tpms_primitive",
+          "W_unseen_k": 30.1505,
+          "pressure_drop_pa": 4531.4266,
+          "flow_rate_lpm": 6.620432,
+          "flow_rate_m3_s": 0.00011034052753521147,
+          "pumping_power_w": 0.5,
+          "wetted_area_cm2": 12.6779,
+          "hydraulic_diameter_m": 0.00236908,
+          "reynolds_number": 8521.9155,
+          "re_p95": 23040.9254,
+          "re_max": 27964.9812,
+          "poiseuille_number": 64.0,
+          "area_method": "marching_cubes",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "turbulent",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 16.2807,
+            "unseen_edge_mid_bot": 29.27,
+            "unseen_edge_mid_top": 29.2706,
+            "unseen_corner_inlet_bot": 29.956,
+            "unseen_corner_outlet_top": 30.1505,
+            "unseen_dual_diagonal": 13.846
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.5,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "gyroid_p3_t00",
+          "family": "tpms_gyroid",
+          "W_unseen_k": 31.0901,
+          "pressure_drop_pa": 3649.9391,
+          "flow_rate_lpm": 8.219315,
+          "flow_rate_m3_s": 0.0001369885885721398,
+          "pumping_power_w": 0.5,
+          "wetted_area_cm2": 11.3366,
+          "hydraulic_diameter_m": 0.00284874,
+          "reynolds_number": 12325.5683,
+          "re_p95": 28884.7568,
+          "re_max": 37385.3268,
+          "poiseuille_number": 64.0,
+          "area_method": "marching_cubes",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "turbulent",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 15.6137,
+            "unseen_edge_mid_bot": 26.2745,
+            "unseen_edge_mid_top": 25.8946,
+            "unseen_corner_inlet_bot": 29.7165,
+            "unseen_corner_outlet_top": 31.0901,
+            "unseen_dual_diagonal": 12.9021
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.5,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "diamond_p3_t00",
+          "family": "tpms_diamond",
+          "W_unseen_k": 29.6742,
+          "pressure_drop_pa": 3820.7531,
+          "flow_rate_lpm": 7.851855,
+          "flow_rate_m3_s": 0.0001308642517410134,
+          "pumping_power_w": 0.5,
+          "wetted_area_cm2": 12.7176,
+          "hydraulic_diameter_m": 0.00247532,
+          "reynolds_number": 11783.4903,
+          "re_p95": 18119.5268,
+          "re_max": 25124.0747,
+          "poiseuille_number": 64.0,
+          "area_method": "marching_cubes",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "turbulent",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 14.4423,
+            "unseen_edge_mid_bot": 25.0405,
+            "unseen_edge_mid_top": 25.3287,
+            "unseen_corner_inlet_bot": 29.6742,
+            "unseen_corner_outlet_top": 28.7397,
+            "unseen_dual_diagonal": 12.0648
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.5,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        },
+        {
+          "candidate_id": "serpentine_3p_true",
+          "family": "serpentine",
+          "W_unseen_k": 27.0974,
+          "pressure_drop_pa": 14612.8273,
+          "flow_rate_lpm": 2.052991,
+          "flow_rate_m3_s": 3.421651326437879e-05,
+          "pumping_power_w": 0.5,
+          "wetted_area_cm2": 7.975,
+          "hydraulic_diameter_m": 0.00218182,
+          "reynolds_number": 13469.6477,
+          "re_p95": 14277.8099,
+          "re_max": 16576.1188,
+          "poiseuille_number": 64.0,
+          "area_method": "voxel",
+          "friction_model": "turbulent_dw",
+          "flow_regime": "turbulent",
+          "per_map_temperatures_k": {
+            "unseen_downstream_strip": 16.0372,
+            "unseen_edge_mid_bot": 24.8601,
+            "unseen_edge_mid_top": 24.5907,
+            "unseen_corner_inlet_bot": 27.036,
+            "unseen_corner_outlet_top": 27.0974,
+            "unseen_dual_diagonal": 12.7054
+          },
+          "evidence_tier": "EXPLORATORY_DARCY",
+          "conditions": {
+            "size_mm": [
+              20.0,
+              20.0,
+              4.0
+            ],
+            "k_solid_w_m_k": 385.0,
+            "fluid": "water",
+            "inlet_temperature_c": 25.0,
+            "total_heat_load_w": 100.0,
+            "pumping_power_w": 0.5,
+            "max_pressure_drop_pa": 30000.0,
+            "pumping_power_tolerance": 0.02
+          }
+        }
+      ]
+    }
+  }
+}

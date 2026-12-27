@@ -305,6 +305,8 @@ def _compute_smooth_interior_wetted_area(
     fluid_mask: np.ndarray,
     dx: float,
     n_interior_faces: int,
+    spacing_m: Optional[Tuple[float, float, float]] = None,
+    raw_voxel_area_m2: Optional[float] = None,
 ) -> float:
     """
     Compute smooth interior wetted area via marching cubes on a lightly smoothed
@@ -314,7 +316,13 @@ def _compute_smooth_interior_wetted_area(
     if n_interior_faces <= 0:
         return 0.0
 
-    fallback_area = (2.0 / 3.0) * float(n_interior_faces) * (dx ** 2)
+    sx, sy, sz = spacing_m if spacing_m is not None else (dx, dx, dx)
+    voxel_area = (
+        float(raw_voxel_area_m2)
+        if raw_voxel_area_m2 is not None
+        else float(n_interior_faces) * (dx ** 2)
+    )
+    fallback_area = (2.0 / 3.0) * voxel_area
     if fluid_mask.ndim != 3 or min(fluid_mask.shape) < 2:
         return fallback_area
 
@@ -322,14 +330,21 @@ def _compute_smooth_interior_wetted_area(
         from scipy.ndimage import gaussian_filter
         from skimage.measure import marching_cubes, mesh_surface_area
 
-        smooth_field = gaussian_filter(fluid_mask.astype(np.float32), sigma=0.75)
+        if spacing_m is None:
+            sigma: Union[float, Tuple[float, float, float]] = 0.75
+        else:
+            # Keep physical smoothing scale invariant across coarse/fine refinements
+            sigma_m = 0.00025
+            sigma = (sigma_m / sx, sigma_m / sy, sigma_m / sz)
+
+        smooth_field = gaussian_filter(fluid_mask.astype(np.float32), sigma=sigma)
         if float(np.min(smooth_field)) >= 0.5 or float(np.max(smooth_field)) <= 0.5:
             return fallback_area
 
         verts, faces, _, _ = marching_cubes(
             smooth_field,
             level=0.5,
-            spacing=(dx, dx, dx),
+            spacing=(sx, sy, sz),
         )
         if len(verts) == 0 or len(faces) == 0:
             return fallback_area
@@ -347,6 +362,7 @@ def compute_hydraulic_diameter(
     voxel_size_mm: float = 0.1,
     include_outer_walls: bool = True,
     area_method: str = "voxel",
+    voxel_spacing_mm: Optional[Tuple[float, float, float]] = None,
 ) -> float:
     """
     Compute candidate hydraulic diameter D_h = 4 * V_fluid / A_wetted in meters.
@@ -369,11 +385,13 @@ def compute_hydraulic_diameter(
 
     Args:
         fluid_mask: Boolean array (True=fluid, False=solid)
-        voxel_size_mm: Physical size of each voxel in mm
+        voxel_size_mm: Physical size of each voxel in mm (used for isotropic grids)
         include_outer_walls: If True (default), include exterior fluid faces on
             the four lateral duct walls (x=0, x=-1, y=0, y=-1).
         area_method: Interior wetted-area estimator in
             ``{'voxel', 'marching_cubes', 'smooth', 'cauchy_crofton'}``.
+        voxel_spacing_mm: Optional anisotropic voxel spacing ``(dx_mm, dy_mm, dz_mm)``.
+            When None, uses isotropic ``(voxel_size_mm, voxel_size_mm, voxel_size_mm)``.
 
     Returns:
         Hydraulic diameter in meters
@@ -385,7 +403,12 @@ def compute_hydraulic_diameter(
         )
 
     fluid_mask = np.asarray(fluid_mask, dtype=bool)
-    dx = voxel_size_mm / 1000.0
+    if voxel_spacing_mm is not None:
+        dx_m, dy_m, dz_m = (float(s) / 1000.0 for s in voxel_spacing_mm)
+        dx = float((dx_m * dy_m * dz_m) ** (1.0 / 3.0))
+    else:
+        dx = voxel_size_mm / 1000.0
+        dx_m = dy_m = dz_m = dx
     n_fluid = int(np.sum(fluid_mask))
 
     if n_fluid == 0:
@@ -396,14 +419,23 @@ def compute_hydraulic_diameter(
     faces_y = int(np.sum(fluid_mask[:, :-1, :] != fluid_mask[:, 1:, :])) if fluid_mask.shape[1] > 1 else 0
     faces_z = int(np.sum(fluid_mask[:, :, :-1] != fluid_mask[:, :, 1:])) if fluid_mask.shape[2] > 1 else 0
     n_interior_faces = faces_x + faces_y + faces_z
+    raw_voxel_area = (
+        float(faces_x) * (dy_m * dz_m)
+        + float(faces_y) * (dx_m * dz_m)
+        + float(faces_z) * (dx_m * dy_m)
+    )
 
     if method == "voxel":
-        a_interior = float(n_interior_faces) * (dx ** 2)
+        a_interior = raw_voxel_area
     elif method == "cauchy_crofton":
-        a_interior = (2.0 / 3.0) * float(n_interior_faces) * (dx ** 2)
+        a_interior = (2.0 / 3.0) * raw_voxel_area
     else:
         a_interior = _compute_smooth_interior_wetted_area(
-            fluid_mask, dx, n_interior_faces
+            fluid_mask,
+            dx,
+            n_interior_faces,
+            spacing_m=(dx_m, dy_m, dz_m),
+            raw_voxel_area_m2=raw_voxel_area,
         )
 
     a_outer = 0.0
@@ -412,17 +444,17 @@ def compute_hydraulic_diameter(
         # Inlet (z=0) and outlet (z=-1) are open flow boundaries and are not counted.
         outer_x = int(np.sum(fluid_mask[0, :, :])) + int(np.sum(fluid_mask[-1, :, :]))
         outer_y = int(np.sum(fluid_mask[:, 0, :])) + int(np.sum(fluid_mask[:, -1, :]))
-        a_outer = float(outer_x + outer_y) * (dx ** 2)
+        a_outer = float(outer_x) * (dy_m * dz_m) + float(outer_y) * (dx_m * dz_m)
 
     a_wetted = a_interior + a_outer
     if a_wetted > 0.0:
-        v_fluid = n_fluid * (dx ** 3)
+        v_fluid = n_fluid * (dx_m * dy_m * dz_m)
         return float(4.0 * v_fluid / a_wetted)
 
     # Fallback when wetted area == 0 (e.g., all-fluid duct with include_outer_walls=False)
     nx, ny, _ = fluid_mask.shape
-    lx = nx * dx
-    ly = ny * dx
+    lx = nx * dx_m
+    ly = ny * dy_m
     return float(2.0 * lx * ly / (lx + ly))
 
 

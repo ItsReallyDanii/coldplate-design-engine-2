@@ -526,8 +526,8 @@ class TestExploratoryHeuristicIsolationAndTemperatureRise:
 
     def test_heuristic_benchmark_emits_exploratory_heuristic_and_true_delta_t(self):
         heuristic_run = cht_gate.run_matched_power_cht_gate_benchmark(
-            coarse_grid=(12, 24, 4),
-            fine_grid=(16, 24, 8),
+            coarse_grid=(12, 40, 4),
+            fine_grid=(16, 40, 8),
             command="pytest tests/test_two_regime_cht_gate.py -k heuristic",
         )
 
@@ -1025,7 +1025,7 @@ class TestCrossoverRegimeCHTGate:
         r003 = cht_gate.get_cht_regime_config(0.03)
         assert r003["regime_id"] == "low_power_003w"
         assert r003["default_reference_candidate"] == "straight_ch_20_d50"
-        assert r003["reference_w_unseen_k"] == pytest.approx(31.04)
+        assert r003["reference_w_unseen_k"] == pytest.approx(29.53)
         assert r003["tpms_escalation_allowed"] is True
         assert r003["crossover_policy"] == "ALLOW_WITH_CROSSOVER_CHECK"
         assert len(r003["crossover_thresholds"]) == 3
@@ -1033,7 +1033,7 @@ class TestCrossoverRegimeCHTGate:
         r015 = cht_gate.get_cht_regime_config(0.15)
         assert r015["regime_id"] == "mid_power_015w"
         assert r015["default_reference_candidate"] == "straight_ch_20_d50"
-        assert r015["reference_w_unseen_k"] == pytest.approx(26.17)
+        assert r015["reference_w_unseen_k"] == pytest.approx(25.68)
         assert r015["tpms_escalation_allowed"] is True
         assert r015["crossover_policy"] == "ALLOW_WITH_CROSSOVER_CHECK"
         assert len(r015["crossover_thresholds"]) == 3
@@ -1313,7 +1313,7 @@ class TestCrossoverRegimeCHTGate:
     def test_heuristic_benchmark_at_003w_uses_straight_ch_20_d50_and_stays_exploratory(self):
         res = cht_gate.run_matched_power_cht_gate_benchmark(
             target_pumping_power_w=0.03,
-            coarse_grid=(12, 24, 4),
+            coarse_grid=(12, 40, 4),
             fine_grid=(16, 40, 8),
         )
         assert res["status"] == "COMPLETED"
@@ -1328,7 +1328,7 @@ class TestCrossoverRegimeCHTGate:
     def test_heuristic_benchmark_at_050w_uses_straight_ch_20_d50_and_stays_exploratory(self):
         res = cht_gate.run_matched_power_cht_gate_benchmark(
             target_pumping_power_w=0.50,
-            coarse_grid=(12, 24, 4),
+            coarse_grid=(12, 40, 4),
             fine_grid=(16, 40, 8),
         )
         assert res["status"] == "COMPLETED"
@@ -1802,3 +1802,190 @@ class TestWUnseenConsistencyValidation:
                 external_cht_json=str(ext_bad),
                 output_dir=str(tmp_path / "out_bad_cht"),
             )
+
+
+class TestCHTGatePhysicsAlignmentAndSolverBenchmarks:
+    """Verify Nyquist resolution, PR #93 physics delegation, low-power crossover, and solver-backed JSON benchmarks."""
+
+    def test_nyquist_guard_rejects_aliased_straight_channels(self):
+        with pytest.raises(ValueError, match="Nyquist"):
+            cht_gate.build_matched_power_geometry("straight_ch_20_d50", nx=16, ny=24, nz=8)
+        with pytest.raises(ValueError, match="Nyquist"):
+            cht_gate.build_matched_power_geometry("straight_ch_10_d50", nx=16, ny=18, nz=8)
+        # Nyquist-safe resolution succeeds and realizes exact contiguous channel count
+        geom20 = cht_gate.build_matched_power_geometry("straight_ch_20_d50", nx=40, ny=40, nz=8)
+        fluid_y = geom20["volume"][0, :, geom20["shape"][2] // 2].astype(bool)
+        realized = int(np.sum(np.diff(np.concatenate(([0], fluid_y.astype(int), [0]))) == 1))
+        assert realized == 20
+        assert geom20["poiseuille_number"] == pytest.approx(82.36, abs=0.05)
+
+    @pytest.mark.parametrize("power_w", [0.03, 0.15, 0.50])
+    def test_default_grids_pass_grid_independence_ceiling_across_regimes_and_tpms(self, power_w):
+        candidates = (
+            "straight_ch_20_d50",
+            "primitive_p4_t00",
+            "gyroid_p3_t00",
+            "diamond_p3_t00",
+            "diamond_p4_t00",
+        )
+        res = cht_gate.run_matched_power_cht_gate_benchmark(
+            candidates=candidates,
+            target_pumping_power_w=power_w,
+        )
+        assert res["status"] == "COMPLETED"
+        assert res["evidence_tier"] == stage5_compare.EVIDENCE_TIER_HEURISTIC
+        assert res["pumping_power_check"]["matched"] is True
+        for cand in res["candidates"]:
+            assert cand["grid_independence_error_pct"] <= 3.0, (
+                f"{cand['candidate_id']} at {power_w} W exceeded 3.0% grid error: "
+                f"{cand['grid_independence_error_pct']:.2f}%"
+            )
+
+    def test_cht_gate_delegates_poiseuille_marching_cubes_and_uniform_water_k(self):
+        from stage4_sim import mesh_or_grid as stage4_mesh
+
+        # Shah-London Po(AR) matches stage4_sim.mesh_or_grid exactly
+        for cid, expected_po in (("straight_ch_10_d50", 72.94), ("straight_ch_20_d50", 82.36)):
+            geom = cht_gate.build_matched_power_geometry(cid, nx=40, ny=40, nz=8)
+            assert geom["poiseuille_number"] == pytest.approx(expected_po, abs=0.05)
+            flow = cht_gate._solve_matched_power_flow(geom, target_pumping_power_w=0.15)
+            assert flow["poiseuille_number"] == pytest.approx(expected_po, abs=0.05)
+            assert flow["poiseuille_number"] != pytest.approx(64.0)
+
+        # TPMS wetted area and hydraulic diameter delegate to stage4_sim.mesh_or_grid marching_cubes
+        tpms_geom = cht_gate.build_matched_power_geometry("diamond_p3_t00", nx=40, ny=40, nz=8)
+        assert tpms_geom["area_method"] == "marching_cubes"
+        vol_bool = tpms_geom["volume"].astype(bool)
+        spacing_mm = (
+            tpms_geom["dx_mm"],
+            tpms_geom["dy_mm"],
+            tpms_geom["dz_mm"],
+        )
+        h_eq_mm = float((spacing_mm[0] * spacing_mm[1] * spacing_mm[2]) ** (1.0 / 3.0))
+        d_h_m = stage4_mesh.compute_hydraulic_diameter(
+            vol_bool,
+            voxel_size_mm=h_eq_mm,
+            include_outer_walls=False,
+            area_method="marching_cubes",
+            voxel_spacing_mm=spacing_mm,
+        )
+        assert tpms_geom["hydraulic_diameter_m"] == pytest.approx(d_h_m, rel=1e-6)
+        voxel_vol_m3 = (spacing_mm[0] * 1e-3) * (spacing_mm[1] * 1e-3) * (spacing_mm[2] * 1e-3)
+        expected_area_cm2 = (4.0 * float(np.sum(vol_bool)) * voxel_vol_m3 / d_h_m) * 1e4
+        assert tpms_geom["wetted_area_cm2"] == pytest.approx(expected_area_cm2, rel=1e-6)
+
+        # Uniform WATER_K_W_M_K across all families (no 3.5x TPMS conductivity hack)
+        for cid in ("straight_ch_20_d50", "diamond_p3_t00", "gyroid_p3_t00", "primitive_p4_t00"):
+            g = cht_gate.build_matched_power_geometry(cid, nx=20, ny=40, nz=8)
+            fl = cht_gate._solve_matched_power_flow(g, target_pumping_power_w=0.15)
+            op = cht_gate._build_cht_linear_operator(g, fl)
+            assert op["k_fluid_eff"] == pytest.approx(cht_gate.WATER_K_W_M_K, rel=1e-12)
+
+    def test_low_power_003w_crossover_thresholds_distinguish_gyroid_from_diamond(self):
+        # Gyroid does NOT cross over at (E_f=1.5, E_Nu=2.5) or (E_f=3.0, E_Nu=3.0)
+        g_mod = cht_gate.evaluate_crossover_threshold(
+            e_nu=2.5, e_f=1.5, target_pumping_power_w=0.03, candidate_id="gyroid_p4_t00", family="tpms_gyroid"
+        )
+        assert g_mod["meets_crossover_threshold"] is False
+        assert g_mod["matched_threshold_tier"] is None
+
+        g_str = cht_gate.evaluate_crossover_threshold(
+            e_nu=3.0, e_f=3.0, target_pumping_power_w=0.03, candidate_id="gyroid_p4_t00", family="tpms_gyroid"
+        )
+        assert g_str["meets_crossover_threshold"] is False
+        assert g_str["matched_threshold_tier"] is None
+
+        # Gyroid DOES cross over at (E_f=5.0, E_Nu=4.0)
+        g_agg = cht_gate.evaluate_crossover_threshold(
+            e_nu=4.0, e_f=5.0, target_pumping_power_w=0.03, candidate_id="gyroid_p4_t00", family="tpms_gyroid"
+        )
+        assert g_agg["meets_crossover_threshold"] is True
+        assert g_agg["matched_threshold_tier"] == "E_Nu >= 4.0 with E_f <= 5.0"
+
+        # Diamond crosses over at all three enhancement tiers
+        for e_f, e_nu, expected_tier in (
+            (1.5, 2.5, "E_Nu >= 2.5 with E_f <= 1.5"),
+            (3.0, 3.0, "E_Nu >= 3.0 with E_f <= 3.0"),
+            (5.0, 4.0, "E_Nu >= 4.0 with E_f <= 5.0"),
+        ):
+            d_eval = cht_gate.evaluate_crossover_threshold(
+                e_nu=e_nu,
+                e_f=e_f,
+                target_pumping_power_w=0.03,
+                candidate_id="diamond_p4_t00",
+                family="tpms_diamond",
+            )
+            assert d_eval["meets_crossover_threshold"] is True
+            assert d_eval["matched_threshold_tier"] == expected_tier
+
+    def test_calibrated_benchmark_artifact_latency_no_synthetic_scaling_and_live_solver_match(self):
+        import time
+        from scripts import generate_power_regime_benchmark as gen_bench
+
+        # Warm cache once, then measure repeated calls < 50 ms
+        _ = load_cases.get_calibrated_power_regime_benchmark(0.15)
+        for p_w in (0.03, 0.15, 0.50):
+            t0 = time.perf_counter()
+            bench = load_cases.get_calibrated_power_regime_benchmark(p_w)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            assert elapsed_ms < 50.0, f"Benchmark load at {p_w} W took {elapsed_ms:.2f} ms"
+            assert bench["evidence_tier"] == stage5_compare.EVIDENCE_TIER_DARCY
+            # Verify no synthetic -0.25 * idx staircase in per-map temperatures
+            for cand in bench["candidates"]:
+                vals = [cand["per_map_temperatures_k"][m] for m in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES]
+                diffs = [round(vals[i] - vals[i + 1], 4) for i in range(len(vals) - 1)]
+                assert not all(abs(d - 0.25) < 1e-3 for d in diffs), (
+                    f"Synthetic -0.25*idx staircase detected in {cand['candidate_id']} at {p_w} W"
+                )
+
+        # Verify dP and Q are NOT pure laminar sqrt(P / 0.15) rescalings
+        b003 = {c["candidate_id"]: c for c in load_cases.get_calibrated_power_regime_benchmark(0.03)["candidates"]}
+        b015 = {c["candidate_id"]: c for c in load_cases.get_calibrated_power_regime_benchmark(0.15)["candidates"]}
+        b050 = {c["candidate_id"]: c for c in load_cases.get_calibrated_power_regime_benchmark(0.50)["candidates"]}
+        laminar_scale_050 = float(np.sqrt(0.50 / 0.15))
+        dp_ratio_050 = b050["straight_ch_10_d50"]["pressure_drop_pa"] / b015["straight_ch_10_d50"]["pressure_drop_pa"]
+        assert abs(dp_ratio_050 - laminar_scale_050) > 0.05, (
+            f"Expected turbulent_dw non-laminar scaling, got dP ratio {dp_ratio_050:.4f} vs sqrt(0.50/0.15)={laminar_scale_050:.4f}"
+        )
+        assert b003["straight_ch_20_d50"]["W_unseen_k"] == pytest.approx(29.53, abs=0.02)
+        assert b015["straight_ch_20_d50"]["W_unseen_k"] == pytest.approx(25.68, abs=0.02)
+        assert b050["straight_ch_20_d50"]["W_unseen_k"] == pytest.approx(21.38, abs=0.02)
+
+        # CI drift guard: live Stage 4/5 solver matches JSON artifact within 0.01 K and 0.1% for dP, Q
+        live_artifact = gen_bench.compute_calibrated_power_regime_artifact(
+            regimes=(("nominal_0p15w", 0.15),),
+            candidate_ids=("straight_ch_20_d50", "diamond_p3_t00"),
+        )
+        live_by_id = {
+            c["candidate_id"]: c for c in live_artifact["regimes"]["nominal_0p15w"]["candidates"]
+        }
+        for cid in ("straight_ch_20_d50", "diamond_p3_t00"):
+            live = live_by_id[cid]
+            cached = b015[cid]
+            assert live["W_unseen_k"] == pytest.approx(cached["W_unseen_k"], abs=0.01)
+            assert live["pressure_drop_pa"] == pytest.approx(cached["pressure_drop_pa"], rel=1e-3)
+            assert live["flow_rate_lpm"] == pytest.approx(cached["flow_rate_lpm"], rel=1e-3)
+            for m in load_cases.UNSEEN_SHIFTING_HEAT_MAP_NAMES:
+                assert live["per_map_temperatures_k"][m] == pytest.approx(
+                    cached["per_map_temperatures_k"][m], abs=0.01
+                )
+
+    def test_cross_file_reference_candidate_consistency(self):
+        from pathlib import Path
+        from stage4_cfd import openfoam_protocol
+
+        repo_root = Path(__file__).resolve().parents[1]
+        doc_text = (repo_root / "docs" / "openfoam_cht_falsification_protocol.md").read_text(encoding="utf-8")
+        assert "straight_ch_20_d50" in doc_text
+        assert "0.03 W (`straight_ch_10_d50`)" not in doc_text
+        assert "straight_ch_10_d50` (0.03 W)" not in doc_text
+
+        for p_w in (0.03, 0.15, 0.50):
+            _, stage5_ref = stage5_compare.select_power_regime_reference(p_w)
+            cht_ref = cht_gate.get_cht_regime_config(p_w)["default_reference_candidate"]
+            assert stage5_ref == "straight_ch_20_d50"
+            assert cht_ref == "straight_ch_20_d50"
+        proto = openfoam_protocol.build_openfoam_cht_protocol()
+        for reg_name, reg_cfg in proto["regimes"].items():
+            assert reg_cfg["reference_candidate_id"] == "straight_ch_20_d50", reg_name
+
