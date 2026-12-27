@@ -291,7 +291,7 @@ def _reference_all_metric_values(
     resistance_proxy = (
         (wetted_perimeter / area) / (porosity_val + 1e-10) if area > 0 else np.inf
     )
-    tortuosity = _compute_tortuosity_proxy(mask, inlet_side, outlet_side)
+    tortuosity = _compute_tortuosity_proxy(mask)
     wall_contact_density = (wetted_perimeter / area) if area > 0 else 0.0
     spreading = _compute_spreading_proxy(mask)
 

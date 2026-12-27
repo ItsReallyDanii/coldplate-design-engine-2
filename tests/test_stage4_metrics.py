@@ -251,7 +251,7 @@ class TestComparison:
         matched = compare.verify_matched_conditions(results)
         comp = compare.compute_comparison_metrics(results)
         
-        summary = compare.generate_comparison_summary(results, comp, matched)
+        summary = compare.generate_comparison_summary(comp, matched)
         
         # Check it's a string
         assert isinstance(summary, str)

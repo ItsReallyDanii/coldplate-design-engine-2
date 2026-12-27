@@ -133,9 +133,7 @@ class TestManufacturability:
     
     def test_check_trapped_volumes(self):
         """Test trapped volume detection."""
-        result = manufacturability.check_trapped_volumes(
-            self.volume, self.voxel_size_mm
-        )
+        result = manufacturability.check_trapped_volumes(self.volume)
         
         assert 'num_fluid_components' in result
         assert 'has_trapped_volumes' in result
@@ -185,7 +183,7 @@ class TestScreening:
     def test_estimate_thermal_stress(self):
         """Test thermal stress estimation."""
         result = screening.estimate_thermal_stress(
-            25.0, self.geometry_info, self.material
+            25.0, self.material
         )
         
         assert 'sigma_thermal_effective_mpa' in result

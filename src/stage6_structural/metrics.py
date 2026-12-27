@@ -5,7 +5,6 @@ Computes and aggregates all structural and manufacturability metrics
 with HONEST labeling.
 """
 
-import numpy as np
 from typing import Dict, Any
 
 
@@ -13,8 +12,7 @@ def compute_all_structural_metrics(
     candidate_data: Dict[str, Any],
     structural_results: Dict[str, Any],
     manufacturability_results: Dict[str, Any],
-    material: Dict[str, Any],
-    volume: np.ndarray
+    material: Dict[str, Any]
 ) -> Dict[str, Any]:
     """
     Compute all structural metrics for a candidate.
@@ -27,7 +25,6 @@ def compute_all_structural_metrics(
         structural_results: Structural screening results
         manufacturability_results: Manufacturability check results
         material: Material properties
-        volume: Geometry volume array
         
     Returns:
         Complete metrics dictionary

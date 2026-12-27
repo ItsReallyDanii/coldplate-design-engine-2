@@ -347,7 +347,7 @@ def compute_all_metrics(mask: np.ndarray, inlet_side: str = "left", outlet_side:
     )
     
     # Tortuosity proxy (simple geometric measure)
-    tortuosity = _compute_tortuosity_proxy(mask, inlet_side, outlet_side)
+    tortuosity = _compute_tortuosity_proxy(mask)
     results["tortuosity_proxy"] = MetricResult(
         value=tortuosity,
         definition=definitions["tortuosity_proxy"]
@@ -394,7 +394,7 @@ def compute_all_metrics(mask: np.ndarray, inlet_side: str = "left", outlet_side:
     return results
 
 
-def _compute_tortuosity_proxy(mask: np.ndarray, inlet_side: str, outlet_side: str) -> float:
+def _compute_tortuosity_proxy(mask: np.ndarray) -> float:
     """Compute tortuosity proxy (simple geometric measure).
     
     This is a crude approximation based on the straight-line distance
