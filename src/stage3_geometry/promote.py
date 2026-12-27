@@ -65,6 +65,10 @@ def promote_candidate_to_3d(
             volume, metadata = channels3d.generate_straight_channel_3d(
                 gen_params, height_mm, resolution, **gen_kwargs
             )
+        elif family == 'manifold_straight_channel':
+            volume, metadata = channels3d.generate_manifold_straight_channel_3d(
+                gen_params, height_mm, resolution, **gen_kwargs
+            )
         elif family == 'serpentine_channel':
             volume, metadata = channels3d.generate_serpentine_channel_3d(
                 gen_params, height_mm, resolution, **gen_kwargs
@@ -115,6 +119,11 @@ def get_family_promotion_status() -> Dict[str, Dict[str, Any]]:
             'supported': True,
             'method': 'extruded_3d',
             'description': 'Straight channels extruded in Z direction'
+        },
+        'manifold_straight_channel': {
+            'supported': True,
+            'method': 'extruded_3d_manifold',
+            'description': 'Manifold-fed straight microchannels with distribution plenums and headers'
         },
         'serpentine_channel': {
             'supported': True,

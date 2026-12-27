@@ -241,20 +241,34 @@ def generate_manifold_straight_channel_3d(
     params: Dict[str, Any],
     height_mm: float = 2.0,
     resolution: int = 100,
+    baseplate_voxels: Optional[int] = None,
+    baseplate_thickness_mm: Optional[float] = None,
+    top_cap_voxels: Optional[int] = None,
+    top_cap_thickness_mm: Optional[float] = None,
+    voxel_size_mm: Optional[float] = None,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
     """Generate a manifold-fed 3D straight microchannel geometry.
 
     Wraps ``generate_straight_channel_3d`` with manifold distribution defaults
     (``manifold_zones=2``, ``manifold_plenum_fraction=0.10``) so parallel
     microchannels are fed via transverse distribution plenums and split-flow
-    headers while preserving vertical fins and optional solid baseplate.
+    headers while preserving vertical fins and optional solid baseplate/top cap.
     """
     merged = dict(params)
     merged.setdefault('num_channels', 20)
     merged.setdefault('channel_width_fraction', 0.5)
     merged.setdefault('manifold_zones', 2)
     merged.setdefault('manifold_plenum_fraction', 0.10)
-    return generate_straight_channel_3d(merged, height_mm=height_mm, resolution=resolution)
+    return generate_straight_channel_3d(
+        merged,
+        height_mm=height_mm,
+        resolution=resolution,
+        baseplate_voxels=baseplate_voxels,
+        baseplate_thickness_mm=baseplate_thickness_mm,
+        top_cap_voxels=top_cap_voxels,
+        top_cap_thickness_mm=top_cap_thickness_mm,
+        voxel_size_mm=voxel_size_mm,
+    )
 
 
 def generate_serpentine_channel_3d(

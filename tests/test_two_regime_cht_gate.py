@@ -1111,23 +1111,23 @@ class TestTwoRegimeExternalCHTFalsification:
 
         mesh = proto["mesh_independence"]
         assert mesh["coarse_grid"] == [160, 160, 32]
-        assert mesh["fine_grid"] == [240, 240, 48]
+        assert mesh["fine_grid"] == [320, 320, 64]
         assert mesh["coarse_voxel_mm"] == pytest.approx(0.125)
-        assert mesh["fine_voxel_mm"] == pytest.approx(20.0 / 240.0)
+        assert mesh["fine_voxel_mm"] == pytest.approx(20.0 / 320.0)
         assert mesh["coarse_cell_spacing_mm"] == {
             "x": pytest.approx(0.125),
             "y": pytest.approx(0.125),
             "z": pytest.approx(0.125),
         }
         assert mesh["fine_cell_spacing_mm"] == {
-            "x": pytest.approx(20.0 / 240.0),
-            "y": pytest.approx(20.0 / 240.0),
-            "z": pytest.approx(4.0 / 48.0),
+            "x": pytest.approx(20.0 / 320.0),
+            "y": pytest.approx(20.0 / 320.0),
+            "z": pytest.approx(4.0 / 64.0),
         }
         assert mesh["refinement_ratio"] == {
-            "x": pytest.approx(1.5),
-            "y": pytest.approx(1.5),
-            "z": pytest.approx(1.5),
+            "x": pytest.approx(2.0),
+            "y": pytest.approx(2.0),
+            "z": pytest.approx(2.0),
         }
         assert mesh["min_cells_per_feature"] == 4
         assert mesh["min_refinement_ratio"] == pytest.approx(1.5)
@@ -1138,8 +1138,8 @@ class TestTwoRegimeExternalCHTFalsification:
         assert sc20_coarse["cells_per_fluid_channel"] == pytest.approx(4.0)
         assert sc20_coarse["cells_per_solid_fin"] == pytest.approx(4.0)
         assert sc20_coarse["integer_channel_aligned"] is True
-        assert sc20_fine["cells_per_fluid_channel"] == pytest.approx(6.0)
-        assert sc20_fine["cells_per_solid_fin"] == pytest.approx(6.0)
+        assert sc20_fine["cells_per_fluid_channel"] == pytest.approx(8.0)
+        assert sc20_fine["cells_per_solid_fin"] == pytest.approx(8.0)
         assert sc20_fine["integer_channel_aligned"] is True
 
         assert case_spec["grid_cells"] == [240, 240, 48]
@@ -1152,7 +1152,7 @@ class TestTwoRegimeExternalCHTFalsification:
         assert case_spec["feature_resolution"]["min_cells_per_feature"] >= 4.0
 
         assert loaded["mesh_independence"]["coarse_grid"] == [160, 160, 32]
-        assert loaded["mesh_independence"]["fine_grid"] == [240, 240, 48]
+        assert loaded["mesh_independence"]["fine_grid"] == [320, 320, 64]
 
     def test_openfoam_default_grids_discretize_straight_ch_20_without_aliasing(self):
         from stage4_cfd import openfoam_protocol
@@ -1239,12 +1239,12 @@ class TestTwoRegimeExternalCHTFalsification:
         with pytest.raises(ValueError, match=r"refinement ratio on axis 'y'"):
             openfoam_protocol.build_openfoam_cht_protocol(
                 coarse_grid=(160, 160, 32),
-                fine_grid=(240, 200, 48),
+                fine_grid=(320, 160, 64),
             )
         with pytest.raises(ValueError, match=r"refinement ratio on axis 'z'"):
             openfoam_protocol.build_openfoam_cht_protocol(
                 coarse_grid=(160, 160, 32),
-                fine_grid=(240, 240, 40),
+                fine_grid=(320, 320, 40),
             )
 
         # generate_openfoam_case_spec applies the same validation guard
@@ -1264,6 +1264,56 @@ class TestTwoRegimeExternalCHTFalsification:
                 grid_level="fine",
                 grid_cells=(180, 180, 32),
             )
+
+    def test_canonical_candidate_registry_completeness_and_validation(self):
+        from stage4_cfd import openfoam_protocol
+
+        assert len(cht_gate.SUPPORTED_CHT_CANDIDATES) == 14
+        assert tuple(cht_gate.CHT_CANDIDATE_REGISTRY.keys()) == cht_gate.SUPPORTED_CHT_CANDIDATES
+        openfoam_protocol.validate_candidate_registry()
+
+        # Missing entry raises ValueError
+        incomplete = dict(cht_gate.CHT_CANDIDATE_REGISTRY)
+        incomplete.pop("manifold_straight_ch_20_d50")
+        with pytest.raises(ValueError, match="missing entries.*manifold_straight_ch_20_d50"):
+            openfoam_protocol.validate_candidate_registry(registry=incomplete)
+
+        # Missing reference Re raises ValueError
+        bad_re = {k: dict(v) for k, v in cht_gate.CHT_CANDIDATE_REGISTRY.items()}
+        bad_re["straight_ch_24_d50"]["reference_re_at_0p15w"] = None
+        with pytest.raises(ValueError, match="reference_re_at_0p15w"):
+            openfoam_protocol.validate_candidate_registry(registry=bad_re)
+
+    def test_all_14_supported_cht_candidates_generate_valid_coarse_and_fine_specs(self):
+        from stage4_cfd import openfoam_protocol
+
+        for cid in cht_gate.SUPPORTED_CHT_CANDIDATES:
+            coarse_spec = openfoam_protocol.generate_openfoam_case_spec(
+                cid, 0.15, "unseen_downstream_strip", grid_level="coarse"
+            )
+            fine_spec = openfoam_protocol.generate_openfoam_case_spec(
+                cid, 0.15, "unseen_downstream_strip", grid_level="fine"
+            )
+            c_grid = coarse_spec["grid_cells"]
+            f_grid = fine_spec["grid_cells"]
+
+            # Isotropic spacing and >= 4 cells per feature
+            for spec in (coarse_spec, fine_spec):
+                spacing = spec["cell_spacing_mm"]
+                assert spacing["x"] == pytest.approx(spacing["y"], rel=1e-9)
+                assert spacing["x"] == pytest.approx(spacing["z"], rel=1e-9)
+                assert spec["feature_resolution"]["min_cells_per_feature"] >= 4.0
+
+                reg = cht_gate.CHT_CANDIDATE_REGISTRY[cid]
+                if reg["n_channels"] is not None:
+                    half_periods = int(round(reg["n_channels"] / reg["duty_cycle"]))
+                    assert spec["grid_cells"][1] % half_periods == 0
+                    assert spec["feature_resolution"]["integer_channel_aligned"] is True
+                    assert spec["feature_resolution"]["family"] == reg["family"]
+
+            # Refinement ratio >= 1.5x on all axes
+            for idx in range(3):
+                assert f_grid[idx] / c_grid[idx] >= openfoam_protocol.MIN_REFINEMENT_RATIO - 1e-12
 
 
 def _make_regime_external_payload(
