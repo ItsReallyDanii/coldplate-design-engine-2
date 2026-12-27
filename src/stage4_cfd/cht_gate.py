@@ -39,8 +39,6 @@ INLET_TEMP_C = _PHYSICAL_ENVELOPE["inlet_temperature_c"]
 DOMAIN_SIZE_MM = _PHYSICAL_ENVELOPE["size_mm"]
 
 # Pumping-power crossover regime boundaries (W)
-CHT_CROSSOVER_MIN_POWER_W = 0.03
-CHT_CROSSOVER_MAX_POWER_W = 0.15
 CHT_HIGH_POWER_BLOCK_THRESHOLD_W = 0.50
 
 # Supported CHT gate candidate geometries (straight-channel baselines + TPMS families)

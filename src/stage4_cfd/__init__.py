@@ -8,8 +8,6 @@ two-grid (coarse vs fine) grid-independence error reporting.
 """
 
 from .cht_gate import (
-    CHT_CROSSOVER_MIN_POWER_W,
-    CHT_CROSSOVER_MAX_POWER_W,
     CHT_FALSIFICATION_CANDIDATES,
     CHT_HIGH_POWER_BLOCK_THRESHOLD_W,
     CHT_REGIME_CONFIGS,
@@ -33,8 +31,6 @@ from .openfoam_protocol import (
 )
 
 __all__ = [
-    "CHT_CROSSOVER_MAX_POWER_W",
-    "CHT_CROSSOVER_MIN_POWER_W",
     "CHT_FALSIFICATION_CANDIDATES",
     "CHT_HIGH_POWER_BLOCK_THRESHOLD_W",
     "CHT_REGIME_CONFIGS",
